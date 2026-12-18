@@ -78,7 +78,7 @@ fn focus_composer(
     id: DatabaseId,
     cx: &mut VisualTestContext,
 ) -> (Entity<TextInput>, gpui::FocusHandle) {
-    let field = shell.read_with(cx, |s, _| s.ask.threads[&id].field.clone());
+    let field = shell.read_with(cx, |s, _| s.ask.composer(id).unwrap().field.clone());
     let focus = field.read_with(cx, |input, cx| input.focus_handle(cx));
     cx.update(|window, cx| window.focus(&focus, cx));
     (field, focus)
@@ -153,7 +153,7 @@ fn turn(
 
 fn wait_for_answer(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
     let start = Instant::now();
-    while shell.read_with(cx, |s, _| s.ask.threads[&id].running.is_some()) {
+    while shell.read_with(cx, |s, _| s.ask.composer(id).unwrap().running.is_some()) {
         assert!(start.elapsed() < Duration::from_secs(30));
         cx.executor().advance_clock(Duration::from_millis(30));
         cx.run_until_parked();

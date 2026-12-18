@@ -14,8 +14,8 @@ pub use draft::{Draft, Rejection};
 pub use explain_failure::failure_question;
 pub use starters::{Starter, schema_starters};
 pub use turn::{
-    Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Preview, Progress, Question,
-    Request, Trace, Turn,
+    Answer, AskError, Attempt, Conversation, CorrectionPreview, MAX_ATTEMPTS, Outcome, Preview,
+    Progress, Question, Request, Trace, Turn,
 };
 
 use std::collections::BTreeMap;

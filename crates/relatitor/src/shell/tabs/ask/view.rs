@@ -209,7 +209,8 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         return div().into_any_element();
     };
     let id = db.id();
-    let Some(thread) = shell.ask.threads.get(&id) else {
+    let correction = shell.ask.correction(id);
+    let Some(thread) = shell.ask.composer(id) else {
         return div().child("Waiting for the database…").into_any_element();
     };
     let model = choice(shell);
@@ -230,14 +231,40 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     let muted = cx.theme().muted;
     let switches = sharing(shell, id);
     let running = thread.running.is_some();
-    let correcting = shell.ask.correcting(id);
+    let (reset, send_label, attachment) = if correction.is_some() {
+        let cancel = div()
+            .debug_selector(|| "ask-cancel-correction".into())
+            .child(
+                Button::new("ask-cancel-correction", "Cancel")
+                    .on_click(cx.listener(|s, _, window, cx| s.cancel_correction(window, cx))),
+            );
+        let label = format!("Failed Query · {}", db.database().name);
+        let hint = "Edit the masked statement and diagnostic. Review context before sending. \
+                    Samples, parameter values, previous rows and history stay local.";
+        let attachment = column()
+            .flex_none()
+            .debug_selector(|| "ask-failure-attachment".into())
+            .child(HEADING.text(label))
+            .when(thread.answer.is_none() && thread.review.is_none(), |el| {
+                el.child(SMALL.apply(div()).text_color(muted).child(hint))
+            });
+        (cancel.into_any_element(), "Suggest fix", Some(attachment))
+    } else {
+        let new = Button::new("ask-new", "New question")
+            .on_click(cx.listener(|s, _, _, cx| s.new_question(cx)));
+        let label = if thread.questions.is_empty() {
+            "Ask"
+        } else {
+            "Follow up"
+        };
+        (new.into_any_element(), label, None)
+    };
     let cannot_review = thread.ready_text(cx).is_none() || switches.is_none() || model.is_none();
     let disabled = cannot_review
-        || (correcting && thread.review.is_none())
-        || thread
-            .review
-            .as_ref()
-            .is_some_and(|review| !review.preview.ready())
+        || match &thread.review {
+            Some(review) => !review.preview().ready(),
+            None => correction.is_some(),
+        }
         || readiness != AskReadiness::Ready;
     let mut controls = column()
         .id("ask-controls")
@@ -245,9 +272,10 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
         .pr(px(8.))
         .overflow_y_scroll()
         .flex_none()
-        .when((panel && thread.table.is_some()) || correcting, |el| {
-            el.flex_shrink_1().min_h_0()
-        })
+        .when(
+            (panel && thread.table.is_some()) || correction.is_some(),
+            |el| el.flex_shrink_1().min_h_0(),
+        )
         .max_h(gpui::relative(if thread.table.is_some() {
             0.60
         } else {
@@ -265,22 +293,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                         .child(name),
                 )
                 .child(provider_settings::setup_button(id, readiness, cx))
-                .map(|r| {
-                    if correcting {
-                        r.child(
-                            div()
-                                .debug_selector(|| "ask-cancel-correction".into())
-                                .child(Button::new("ask-cancel-correction", "Cancel").on_click(
-                                    cx.listener(|s, _, window, cx| s.cancel_correction(window, cx)),
-                                )),
-                        )
-                    } else {
-                        r.child(
-                            Button::new("ask-new", "New question")
-                                .on_click(cx.listener(|s, _, _, cx| s.new_question(cx))),
-                        )
-                    }
-                })
+                .child(reset)
                 .child(
                     div().debug_selector(|| "ask-review-context".into()).child(
                         Button::new(
@@ -296,20 +309,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                     ),
                 ),
         )
-        .when(correcting, |v| {
-            let label = format!("Failed Query · {}", db.database().name);
-            let hint = "Edit the masked statement and diagnostic. Review context before sending. \
-                        Samples, parameter values, previous rows and history stay local.";
-            v.child(
-                column()
-                    .flex_none()
-                    .debug_selector(|| "ask-failure-attachment".into())
-                    .child(HEADING.text(label))
-                    .when(thread.answer.is_none() && thread.review.is_none(), |el| {
-                        el.child(SMALL.apply(div()).text_color(muted).child(hint))
-                    }),
-            )
-        })
+        .children(attachment)
         .when_some(
             thread.review.as_ref().zip(model.as_ref()),
             |v, (review, model)| {
@@ -317,7 +317,6 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                     id,
                     &format!("{} · {provider} · {}", db.database().name, model.model),
                     review,
-                    correcting,
                     cx,
                 ))
             },
@@ -340,15 +339,8 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                                 .on_click(cx.listener(|s, _, _, cx| s.stop_ask(cx))),
                         )
                     } else {
-                        let label = if correcting {
-                            "Suggest fix"
-                        } else if thread.questions.is_empty() {
-                            "Ask"
-                        } else {
-                            "Follow up"
-                        };
                         r.child(
-                            Button::new("ask-send", label)
+                            Button::new("ask-send", send_label)
                                 .kind(ButtonKind::Primary)
                                 .disabled(disabled)
                                 .on_click(cx.listener(|s, _, _, cx| s.send_question(cx))),
@@ -373,37 +365,40 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                             move |s, _, window, cx| {
                                 s.route.toggle_ask();
                                 s.select_tab(DatabaseTab::Ask, cx);
-                                window.focus(&s.ask.threads[&id].field.focus_handle(cx), cx);
+                                if let Some(composer) = s.ask.composer(id) {
+                                    window.focus(&composer.field.focus_handle(cx), cx);
+                                }
                             },
                         )),
                     )
                 }),
-        )
-        .when_some(switches.filter(|_| !correcting), |v, s| {
-            v.child(SMALL.apply(div()).text_color(muted).child(disclosure(s)))
-        })
-        .when(
-            !correcting
-                && (!panel || shell.route.scope() != relatitor_core::shell::Scope::Settings),
-            |v| v.child(provider_settings::sharing(shell, cx)),
         );
-    if !panel
-        && !correcting
-        && thread.questions.is_empty()
-        && thread.review.is_none()
-        && let Some((catalog, patterns)) = shell.overview.cached_schema(db)
-    {
-        let starters = schema_starters(catalog, patterns);
-        if !starters.is_empty() {
-            controls = controls
-                .on_action(cx.listener(move |s, _: &ToggleStarterSchema, _, cx| {
-                    s.toggle_starter_schema(id, cx);
-                }))
-                .child(starter_questions(id, thread, starters, cx));
+    if correction.is_none() {
+        controls = controls
+            .when_some(switches, |v, s| {
+                v.child(SMALL.apply(div()).text_color(muted).child(disclosure(s)))
+            })
+            .when(
+                !panel || shell.route.scope() != relatitor_core::shell::Scope::Settings,
+                |v| v.child(provider_settings::sharing(shell, cx)),
+            );
+        if !panel
+            && thread.questions.is_empty()
+            && thread.review.is_none()
+            && let Some((catalog, patterns)) = shell.overview.cached_schema(db)
+        {
+            let starters = schema_starters(catalog, patterns);
+            if !starters.is_empty() {
+                controls = controls
+                    .on_action(cx.listener(move |s, _: &ToggleStarterSchema, _, cx| {
+                        s.toggle_starter_schema(id, cx);
+                    }))
+                    .child(starter_questions(id, thread, starters, cx));
+            }
         }
-    }
-    if let Some(question) = thread.questions.last() {
-        controls = controls.child(HEADING.text(question.clone()));
+        if let Some(question) = thread.questions.last() {
+            controls = controls.child(HEADING.text(question.clone()));
+        }
     }
     if let Some(job) = &thread.running {
         controls = controls.child(progress(job.turn.progress()));
@@ -413,7 +408,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     }
     let mut toolbar = None;
     if let Some(answer) = &thread.answer {
-        controls = controls.child(trace_view(shell, id, thread, &answer.trace, cx));
+        controls = controls.child(trace_view(correction, id, thread, &answer.trace, cx));
         match &answer.outcome {
             Err(error) => controls = controls.child(error.to_string()),
             Ok(Outcome::Suggestion) => {
@@ -446,7 +441,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                         Button::new("ask-approve", "Review in edit mode…")
                             .on_click(cx.listener(|s, _, _, cx| s.review_ask_write(cx))),
                     ));
-                if correcting {
+                if correction.is_some() {
                     toolbar = Some(review);
                 } else {
                     controls = controls.child(review);
@@ -477,7 +472,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                             r.child(div().debug_selector(|| "ask-switch-view".into()).child(
                                 Button::new("ask-graph", label).on_click(cx.listener(
                                     move |s, _, _, cx| {
-                                        if let Some(thread) = s.ask.threads.get_mut(&id) {
+                                        if let Some(thread) = s.ask.composer_mut(id) {
                                             thread.graph = panel || !thread.graph;
                                             if panel {
                                                 s.route.toggle_ask();
@@ -668,7 +663,7 @@ pub(super) fn diagnostic(trace: &Trace, index: usize) -> String {
 
 fn step(id: DatabaseId, ix: usize, name: String, cx: &mut Context<Shell>) -> Button {
     Button::new(("ask-step", ix), name).on_click(cx.listener(move |s, _, _, cx| {
-        if let Some(thread) = s.ask.threads.get_mut(&id) {
+        if let Some(thread) = s.ask.composer_mut(id) {
             thread.expanded = (thread.expanded != Some(ix)).then_some(ix);
             thread.show_diagnostics = false;
             cx.notify();
@@ -677,7 +672,7 @@ fn step(id: DatabaseId, ix: usize, name: String, cx: &mut Context<Shell>) -> But
 }
 
 fn trace_view(
-    shell: &Shell,
+    correction: Option<&super::correction::Correction>,
     id: DatabaseId,
     thread: &Thread,
     trace: &Trace,
@@ -741,7 +736,7 @@ fn trace_view(
                         .debug_selector(|| "ask-toggle-diagnostics".into())
                         .child(Button::new("ask-diagnostics", label).on_click(cx.listener(
                             move |s, _, _, cx| {
-                                if let Some(thread) = s.ask.threads.get_mut(&id) {
+                                if let Some(thread) = s.ask.composer_mut(id) {
                                     thread.show_diagnostics = !thread.show_diagnostics;
                                     cx.notify();
                                 }
@@ -772,7 +767,7 @@ fn trace_view(
                 )),
         );
     if let Some(draft) = final_draft {
-        if let Some(c) = shell.ask.correction.as_ref().filter(|c| c.id == id) {
+        if let Some(c) = correction {
             view = view.child(HEADING.text("Checked with EXPLAIN · not run"));
             if let Some((_, diff)) = &c.diff {
                 view = view.child(

@@ -10,6 +10,64 @@ const EDITED: &str = "RETURN 'local unsent edit'";
 const FIX: &str =
     r#"{"statement":"MATCH (p:Person {name:$name}) RETURN p LIMIT 1","params":{"name":"example"}}"#;
 
+fn ordinary_thread(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> Entity<TextInput> {
+    shell.update(cx, |s, cx| {
+        s.select_tab(DatabaseTab::Ask, cx);
+        s.change_preferences(
+            id,
+            |p| {
+                p.ai_data = AiDataSwitches {
+                    sample_values: true,
+                    result_rows: true,
+                }
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    turn(
+        shell,
+        id,
+        "unrelated history",
+        Arc::new(RecordedClient::new([RecordedReply::text(GRAPH)])),
+        cx,
+    );
+    shell.update(cx, |s, cx| {
+        s.ask.threads[&id]
+            .field
+            .update(cx, |f, cx| f.set_text("previous draft", cx));
+        s.select_tab(DatabaseTab::Query, cx);
+        s.ask.threads[&id].field.clone()
+    })
+}
+
+fn assert_ordinary(shell: &Shell, id: DatabaseId, original: &Entity<TextInput>, cx: &gpui::App) {
+    let thread = &shell.ask.threads[&id];
+    assert_eq!(&thread.field, original);
+    assert_eq!(thread.field.read(cx).text(), "previous draft");
+    assert_eq!(thread.questions, ["unrelated history"]);
+    assert!(matches!(
+        thread.answer.as_ref().unwrap().outcome,
+        Ok(Outcome::Rows(_))
+    ));
+    assert!(thread.table.is_some());
+    assert_eq!(
+        shell
+            .workspace()
+            .get(id)
+            .unwrap()
+            .graph(DatabaseTab::Ask)
+            .unwrap()
+            .nodes()
+            .len(),
+        2
+    );
+}
+
 fn failed_query(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
     shell.update(cx, |s, cx| {
         s.open_in_query(
@@ -70,40 +128,20 @@ fn explain_failure_reviews_only_the_failed_attempt_and_replaces_with_undo(cx: &m
         let id = open_query(&shell, &path, cx);
         let client = Arc::new(RecordedClient::new([FIX, FIX].map(RecordedReply::text)));
         let store = configure_model(&shell, &path, client.clone(), cx);
-        shell.update(cx, |s, cx| {
-            s.select_tab(DatabaseTab::Ask, cx);
-            s.change_preferences(
-                id,
-                |p| {
-                    p.ai_data = AiDataSwitches {
-                        sample_values: true,
-                        result_rows: true,
-                    }
-                },
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        turn(
-            &shell,
-            id,
-            "unrelated history",
-            Arc::new(RecordedClient::new([RecordedReply::text(GRAPH)])),
-            cx,
-        );
+        let ordinary = ordinary_thread(&shell, id, cx);
         let editor = shell.update(cx, |s, cx| {
-            s.ask.threads[&id]
-                .field
-                .update(cx, |f, cx| f.set_text("previous draft", cx));
-            s.select_tab(DatabaseTab::Query, cx);
             s.run_label_sample(id, "Person", cx);
             s.query.get(id).unwrap().editor.clone()
         });
         settle_runner(&shell, id, cx);
         failed_query(&shell, id, cx);
         begin(cx);
+        shell.read_with(cx, |s, cx| {
+            assert_ordinary(s, id, &ordinary, cx);
+            assert_ne!(s.ask.composer(id).unwrap().field, ordinary);
+        });
         press(keys("cmd-enter", "ctrl-enter"), cx);
-        assert!(shell.read_with(cx, |s, _| s.ask.threads[&id].running.is_none()));
+        assert!(shell.read_with(cx, |s, _| s.ask.composer(id).unwrap().running.is_none()));
         press("shift-tab shift-tab enter", cx);
         assert!(cx.debug_bounds("ask-failure-attachment").is_none());
         assert!(client.take_requests().is_empty());
@@ -116,11 +154,14 @@ fn explain_failure_reviews_only_the_failed_attempt_and_replaces_with_undo(cx: &m
                 let db = s.workspace().get(id).unwrap();
                 assert_eq!(db.graph(DatabaseTab::Query).unwrap().nodes().len(), 25);
                 assert_eq!(db.query_failure().unwrap().request.statement, FAILED);
-                let request = s.ask.threads[&id]
+                let request = s
+                    .ask
+                    .composer(id)
+                    .unwrap()
                     .review
                     .as_ref()
                     .unwrap()
-                    .preview
+                    .preview()
                     .request()
                     .unwrap()
                     .unwrap();
@@ -158,7 +199,8 @@ fn explain_failure_reviews_only_the_failed_attempt_and_replaces_with_undo(cx: &m
                 matches!(&client.take_requests()[..], [RecordedRequest::Prompt(p)] if *p == expected)
             );
             shell.read_with(cx, |s, cx| {
-                let answer = s.ask.threads[&id].answer.as_ref().unwrap();
+                assert_ordinary(s, id, &ordinary, cx);
+                let answer = s.ask.composer(id).unwrap().answer.as_ref().unwrap();
                 assert!(matches!(answer.outcome, Ok(Outcome::Suggestion)));
                 assert!(answer.trace.run_time.is_none());
                 let (_, diff) = s.ask.correction.as_ref().unwrap().diff.as_ref().unwrap();
@@ -201,7 +243,7 @@ fn explain_failure_reviews_only_the_failed_attempt_and_replaces_with_undo(cx: &m
             }
             shell.read_with(cx, |s, cx| {
                 assert_eq!(editor.read(cx).text(), EDITED);
-                assert_eq!(s.ask.threads[&id].field.read(cx).text(), "previous draft");
+                assert_ordinary(s, id, &ordinary, cx);
                 assert_eq!(
                     s.workspace()
                         .get(id)
@@ -232,6 +274,7 @@ fn explain_failure_switch_discards_late_reply_and_write_stops_for_review(cx: &mu
     let id = open_query(&shell, &path, cx);
     let client = Arc::new(RecordedClient::new([FIX, WRITE].map(RecordedReply::text)));
     let store = configure_model(&shell, &path, client.clone(), cx);
+    let ordinary = ordinary_thread(&shell, id, cx);
     failed_query(&shell, id, cx);
     begin(cx);
     review(&shell, id, cx);
@@ -248,6 +291,8 @@ fn explain_failure_switch_discards_late_reply_and_write_stops_for_review(cx: &mu
     cx.run_until_parked();
     shell.update(cx, |s, cx| {
         assert!(s.ask.correction.is_none());
+        assert_ordinary(s, id, &ordinary, cx);
+        assert_eq!(s.query.get(id).unwrap().editor.read(cx).text(), EDITED);
         assert!(!s.poll_ask(id, cx));
         assert!(s.ask.threads.get(&other).is_none_or(|t| t.answer.is_none()));
         s.activate_database(id, cx);
@@ -293,10 +338,24 @@ fn explain_failure_edit_cancels_the_pending_correction_and_requires_a_new_review
         let id = open_query(&shell, &path, cx);
         let (client, requests) = mpsc::channel();
         let store = configure_model(&shell, &path, Arc::new(Delayed(client)), cx);
+        let ordinary = ordinary_thread(&shell, id, cx);
         failed_query(&shell, id, cx);
         begin(cx);
         review(&shell, id, cx);
+        let (field, focus) = focus_composer(&shell, id, cx);
+        // Expand to the tab from the rail with the approved draft still open.
+        press("tab tab enter", cx);
+        assert!(
+            shell.read_with(cx, |s, _| s.route.is_showing(DatabaseTab::Ask)
+                && s.ask.composer(id).unwrap().field == field)
+        );
+        assert!(cx.update(|window, _| focus.is_focused(window)));
         let pending = send_and_hold(&requests, cx);
+        shell.read_with(cx, |s, cx| {
+            assert_ordinary(s, id, &ordinary, cx);
+            assert!(s.ask.threads[&id].running.is_none());
+            assert!(s.ask.correction(id).unwrap().composer.running.is_some());
+        });
         cx.simulate_input(" Keep the filter.");
         cx.run_until_parked();
         assert!(pending.cancel.is_cancelled());
@@ -305,7 +364,8 @@ fn explain_failure_edit_cancels_the_pending_correction_and_requires_a_new_review
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
         shell.update(cx, |s, cx| {
-            let thread = &s.ask.threads[&id];
+            assert_ordinary(s, id, &ordinary, cx);
+            let thread = s.ask.composer(id).unwrap();
             assert!(thread.running.is_none());
             assert!(thread.review.is_none());
             assert!(thread.answer.is_none());

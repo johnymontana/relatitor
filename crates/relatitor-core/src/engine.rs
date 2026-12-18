@@ -27,6 +27,8 @@ pub use embedded::BrowserEngine;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod literal;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod mask;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod ontology;
 #[cfg(test)]
 pub(crate) mod recording;

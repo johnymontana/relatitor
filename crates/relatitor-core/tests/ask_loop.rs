@@ -632,3 +632,78 @@ fn ask_preview_matches_recorded_initial_follow_up_and_truncated_prompts() {
         assert!(!r.context.as_str().contains("example.org"));
     });
 }
+
+#[test]
+fn explain_failure_isolated_review_stops_at_the_first_draft_or_plan() {
+    use relatitor_core::ask::CorrectionPreview;
+
+    let Some(session) = open("typed") else { return };
+    let mut q = question("Prior question");
+    q.switches = AiDataSwitches {
+        sample_values: true,
+        result_rows: true,
+    };
+    let prior = ask(&session, &client(&[PLACE]), &Conversation::default(), q);
+    assert!(matches!(prior.outcome, Ok(Outcome::Rows(_))));
+    let follow_up = || {
+        let mut q = question("Fix this statement");
+        q.switches = AiDataSwitches {
+            sample_values: true,
+            result_rows: true,
+        };
+        q
+    };
+    let inspect = |thread: &Conversation| {
+        let mut ordinary = thread.preview(&session, follow_up());
+        let start = Instant::now();
+        while !ordinary.poll() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let request = ordinary.request().unwrap().unwrap();
+        (
+            request.exchanges,
+            request.context.samples(),
+            request.context.rows(),
+        )
+    };
+    let shared = inspect(&prior.conversation);
+    assert!(shared.0 == 1 && shared.1 > 0 && shared.2 > 0);
+
+    let unreviewed = client(&[COUNT]);
+    assert!(
+        CorrectionPreview::new(&session, follow_up())
+            .check(unreviewed.clone())
+            .is_none()
+    );
+    assert!(unreviewed.take_requests().is_empty());
+
+    for reply in ["invalid output", MISS, COUNT, CREATE] {
+        let recorded = client(&[reply, COUNT]);
+        let mut review = CorrectionPreview::new(&session, follow_up());
+        let start = Instant::now();
+        while !review.poll() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let request = review.preview().request().unwrap().unwrap();
+        assert_eq!(request.thread, "[]");
+        assert_eq!(request.context.samples(), 0);
+        assert_eq!(request.context.rows(), 0);
+        let expected = request.prompt();
+        assert!(recorded.take_requests().is_empty());
+        let answer = finish(&session, &mut review.check(recorded.clone()).unwrap());
+        assert!(
+            matches!(&recorded.take_requests()[..], [RecordedRequest::Prompt(actual)] if *actual == expected)
+        );
+        assert_eq!(answer.trace.attempts.len(), 1);
+        assert!(answer.trace.run_time.is_none());
+        match reply {
+            COUNT => assert!(matches!(answer.outcome, Ok(Outcome::Suggestion))),
+            CREATE => assert!(matches!(answer.outcome, Ok(Outcome::NeedsApproval))),
+            _ => assert!(matches!(answer.outcome, Err(AskError::SuggestionRejected))),
+        }
+        assert_eq!(inspect(&answer.conversation).0, 0);
+    }
+    assert_eq!(inspect(&prior.conversation), shared);
+}
