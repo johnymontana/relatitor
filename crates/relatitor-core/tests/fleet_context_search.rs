@@ -436,7 +436,8 @@ fn identifier_search_preserves_hits_and_only_extends_the_chosen_context() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path().join("watched");
     agent_context(&dir).unwrap();
-    let targets = select(&dir);
+    let mut targets = select(&dir);
+    targets.truncate(2);
     let client = Arc::new(RecordedClient::new([RecordedReply::Embedding(embedding())]));
     let mut run = wait(
         Proposal::new(targets.clone(), "T-42", plan(&targets))
@@ -455,7 +456,12 @@ fn identifier_search_preserves_hits_and_only_extends_the_chosen_context() {
     );
     assert!(run.search_fields(1, vec![id.clone(); 2], None).is_err());
     run.search_fields(1, vec![id.clone()], None).unwrap();
+    assert!(run.searching_fields());
+    assert_eq!(run.pending(), 1);
+    run.withdraw(0, true);
+    assert_eq!(run.pending(), 1);
     let run = wait(run);
+    assert!(!run.searching_fields());
     let result = report(&run, 1);
     assert_eq!(result.text.len(), old_count + 1);
     assert!(!result.omitted.contains(&id));

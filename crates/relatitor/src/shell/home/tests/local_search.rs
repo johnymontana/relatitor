@@ -158,7 +158,7 @@ fn identifier_search_uses_keys_in_one_context_without_sending_text(cx: &mut Test
                 relatitor_core::search::FALLBACK_HITS
             );
             assert!(tab.overrides.is_empty());
-            assert!(tab.pending_send.is_none());
+            assert!(tab.job.is_none());
         });
         // A second scan's queued reply cannot attach to changed text.
         demo.click("fleet-fields-0");

@@ -45,9 +45,7 @@ impl Form {
                 false,
                 |s, _| {
                     if let Some(tab) = s.fleet.investigation_mut() {
-                        if let Some(job) = tab.job.take() {
-                            job.cancel();
-                        }
+                        tab.cancel_check();
                         tab.page = Page::Compare;
                         tab.notice = None;
                     }
