@@ -50,6 +50,14 @@ fn client(replies: &[&str]) -> Arc<RecordedClient> {
     })))
 }
 
+fn wait_for_preview(mut poll: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !poll() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn finish(session: &Session, turn: &mut Turn) -> Answer {
     let start = Instant::now();
     loop {
@@ -541,11 +549,7 @@ fn ask_preview_matches_recorded_initial_follow_up_and_truncated_prompts() {
                 check: &dyn Fn(&Request<'_>)| {
         let recorded = client(&[reply]);
         let mut preview = thread.preview(db, question);
-        let started = Instant::now();
-        while !preview.poll() {
-            assert!(started.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_for_preview(|| preview.poll());
         let request = preview.request().unwrap().unwrap();
         check(&request);
         let expected = request.prompt();
@@ -655,11 +659,7 @@ fn explain_failure_isolated_review_stops_at_the_first_draft_or_plan() {
     };
     let inspect = |thread: &Conversation| {
         let mut ordinary = thread.preview(&session, follow_up());
-        let start = Instant::now();
-        while !ordinary.poll() {
-            assert!(start.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_for_preview(|| ordinary.poll());
         let request = ordinary.request().unwrap().unwrap();
         (
             request.exchanges,
@@ -681,11 +681,7 @@ fn explain_failure_isolated_review_stops_at_the_first_draft_or_plan() {
     for reply in ["invalid output", MISS, COUNT, CREATE] {
         let recorded = client(&[reply, COUNT]);
         let mut review = CorrectionPreview::new(&session, follow_up());
-        let start = Instant::now();
-        while !review.poll() {
-            assert!(start.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        wait_for_preview(|| review.poll());
         let request = review.preview().request().unwrap().unwrap();
         assert_eq!(request.thread, "[]");
         assert_eq!(request.context.samples(), 0);
