@@ -118,23 +118,36 @@ struct Request {
     work: Work,
 }
 
+enum NextAction<'a> {
+    Reselect,
+    Inspect,
+    Preview(&'a NoteMapping),
+    ReviewTypes,
+    Stage(&'a Preview),
+}
+
 impl Step {
-    fn blocked(&self) -> bool {
+    fn next_action(&self) -> Option<NextAction<'_>> {
         match self {
-            Self::Pending(_) => true,
+            Self::Destination => Some(NextAction::Reselect),
+            Self::Draft => Some(NextAction::Inspect),
+            Self::Pending(_) => None,
             Self::Mapping {
                 vocabulary,
                 destination,
             } => match destination {
-                Destination::Unavailable => true,
-                Destination::Existing { mapping, .. } => vocabulary.validate(mapping).is_err(),
-                Destination::Proposal => false,
+                Destination::Unavailable => None,
+                Destination::Existing { mapping, .. } => vocabulary
+                    .validate(mapping)
+                    .ok()
+                    .map(|()| NextAction::Preview(mapping)),
+                Destination::Proposal => Some(NextAction::ReviewTypes),
             },
             Self::Preview {
                 preview,
                 acknowledged,
-            } => !acknowledged && preview.duplicates().next().is_some(),
-            _ => false,
+            } => (*acknowledged || preview.duplicates().next().is_none())
+                .then_some(NextAction::Stage(preview)),
         }
     }
 }
@@ -329,6 +342,21 @@ impl Form {
         }
     }
 
+    fn show_mapping(&mut self, vocabulary: Vocabulary) {
+        let destination = vocabulary
+            .links
+            .iter()
+            .find(|(_, properties)| properties.len() >= 3)
+            .or_else(|| vocabulary.links.first_key_value())
+            .map_or(Destination::Unavailable, |(step, _)| {
+                Destination::existing(&vocabulary, step)
+            });
+        self.step = Step::Mapping {
+            vocabulary: Box::new(vocabulary),
+            destination,
+        };
+    }
+
     fn show_preview(&mut self, preview: Box<Preview>) {
         self.task = preview.draft().task.clone();
         self.step = Step::Preview {
@@ -478,100 +506,82 @@ impl Shell {
         let Page::Clarification(form) = &mut tab.page else {
             return;
         };
-        if form.step.blocked() {
-            return;
-        }
-        if matches!(form.step, Step::Destination) {
-            if let Some(task) = tab.task {
-                self.open_record(task, true, cx);
-            }
-            return;
-        }
-        tab.notice = None;
-        let id = form.id;
-        let Some(session) = self
-            .route
-            .workspace()
-            .get(id)
-            .filter(|db| db.mode() == Mode::ReadOnlySnapshot)
-            .and_then(|db| db.session())
-        else {
-            tab.notice = Some(
-                "Finish any edits and open a read-only snapshot of the destination first.".into(),
-            );
+        let Some(action) = form.step.next_action() else {
             return;
         };
-        match &form.step {
-            Step::Pending(_) | Step::Destination => {}
-            Step::Preview { preview, .. } => {
+        let id = form.id;
+        let snapshot = |notice: &mut Option<String>| {
+            let session = self
+                .route
+                .workspace()
+                .get(id)
+                .filter(|db| db.mode() == Mode::ReadOnlySnapshot)
+                .and_then(|db| db.session());
+            *notice = session.is_none().then(|| {
+                "Finish any edits and open a read-only snapshot of the destination first.".into()
+            });
+            session
+        };
+        let mut prepare = || {
+            let session = snapshot(&mut tab.notice)?;
+            match form.draft(cx) {
+                Ok(draft) => Some((session, draft)),
+                Err(e) => {
+                    tab.notice = Some(e);
+                    None
+                }
+            }
+        };
+        match action {
+            NextAction::Reselect => {
+                if let Some(task) = tab.task {
+                    self.open_record(task, true, cx);
+                }
+            }
+            NextAction::Inspect => {
+                let Some((session, draft)) = prepare() else {
+                    return;
+                };
+                let read = draft.inspect(session);
+                self.read_clarification(Work::Inspect, read, Form::show_mapping, cx);
+            }
+            NextAction::Preview(mapping) => {
+                let Some((session, draft)) = prepare() else {
+                    return;
+                };
+                let read = draft.preview(session, mapping.clone());
+                self.read_clarification(
+                    Work::Preview,
+                    read,
+                    |f, preview| f.show_preview(Box::new(preview)),
+                    cx,
+                );
+            }
+            NextAction::ReviewTypes => {
+                let Some((_, draft)) = prepare() else { return };
+                let mapping = form.proposal(cx);
+                let (request, previous) = form.begin(Work::Types);
+                self.review_clarification_types(
+                    id,
+                    &draft,
+                    &mapping,
+                    move |shell, id, result, cx| {
+                        shell.finish_type_review(id, request, previous, result, cx);
+                    },
+                    cx,
+                );
+            }
+            NextAction::Stage(preview) => {
+                if snapshot(&mut tab.notice).is_none() {
+                    return;
+                }
                 let proposal = Proposal::Clarification {
-                    preview: preview.clone(),
+                    preview: Box::new(preview.clone()),
                     source: Box::new(form.source.clone()),
                     owner: form.wording.entity_id(),
                 };
                 self.activate_database(id, cx);
                 self.switch_edit(Some(proposal), cx);
-            }
-            Step::Draft | Step::Mapping { .. } => {
-                let draft = match form.draft(cx) {
-                    Ok(draft) => draft,
-                    Err(e) => {
-                        tab.notice = Some(e);
-                        return;
-                    }
-                };
-                if matches!(form.step, Step::Draft) {
-                    let read = draft.inspect(session);
-                    self.read_clarification(
-                        Work::Inspect,
-                        read,
-                        |f, vocab| {
-                            let destination = vocab
-                                .links
-                                .iter()
-                                .find(|(_, properties)| properties.len() >= 3)
-                                .or_else(|| vocab.links.first_key_value())
-                                .map_or(Destination::Unavailable, |(step, _)| {
-                                    Destination::existing(&vocab, step)
-                                });
-                            f.step = Step::Mapping {
-                                vocabulary: Box::new(vocab),
-                                destination,
-                            };
-                        },
-                        cx,
-                    );
-                } else if let Step::Mapping {
-                    destination: Destination::Existing { mapping, .. },
-                    ..
-                } = &form.step
-                {
-                    let read = draft.preview(session, mapping.clone());
-                    self.read_clarification(
-                        Work::Preview,
-                        read,
-                        |f, preview| f.show_preview(Box::new(preview)),
-                        cx,
-                    );
-                } else if matches!(
-                    form.step,
-                    Step::Mapping {
-                        destination: Destination::Proposal,
-                        ..
-                    }
-                ) {
-                    let mapping = form.proposal(cx);
-                    let (request, previous) = form.begin(Work::Types);
-                    self.review_clarification_types(
-                        id,
-                        &draft,
-                        &mapping,
-                        move |shell, id, result, cx| {
-                            shell.finish_type_review(id, request, previous, result, cx);
-                        },
-                        cx,
-                    );
-                }
             }
         }
     }

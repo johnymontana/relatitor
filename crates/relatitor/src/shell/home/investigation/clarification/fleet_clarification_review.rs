@@ -366,9 +366,10 @@ fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext)
         d.click("clarification-link-1");
         assert!(d.ui.debug_bounds("clarification-missing-fields").is_some());
         d.click("clarification-preview");
-        d.shell.update(d.ui, |s, _| {
+        d.shell.update(d.ui, |s, cx| {
+            s.advance_clarification(cx);
             let form = s.form().unwrap();
-            assert!(form.step.blocked());
+            assert!(form.step.next_action().is_none());
             let Step::Mapping {
                 vocabulary,
                 destination: Destination::Existing { mapping, .. },
@@ -401,8 +402,9 @@ fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext)
         assert!(d.ui.debug_bounds("clarification-field-picker").is_some());
         press("tab tab enter", d.ui); // Search, then Clear selection.
         assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
-        d.shell
-            .update(d.ui, |s, _| assert!(s.form().unwrap().step.blocked()));
+        d.shell.update(d.ui, |s, _| {
+            assert!(s.form().unwrap().step.next_action().is_none())
+        });
         press("enter", d.ui);
         press("escape", d.ui);
         assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
@@ -417,8 +419,12 @@ fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext)
         assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
         press("shift-tab enter", d.ui);
         press("tab tab enter", d.ui);
-        d.shell
-            .update(d.ui, |s, _| assert!(!s.form().unwrap().step.blocked()));
+        d.shell.update(d.ui, |s, _| {
+            assert!(matches!(
+                s.form().unwrap().step.next_action(),
+                Some(NextAction::Preview(_))
+            ))
+        });
         d.preview();
         d.shell.update(d.ui, |s, _| {
             let Step::Preview { preview, .. } = &s.form().unwrap().step else {
@@ -430,6 +436,51 @@ fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext)
             assert_eq!(mapping.excerpt, "excerpt");
         });
         assert_eq!(ontology(&mut d), before);
+    }
+}
+
+#[gpui::test]
+fn unavailable_mapping_waits_for_an_explicit_proposal(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(theme, &mut app, "");
+        d.map(WORDING);
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            let Step::Mapping { vocabulary, .. } = &form.step else {
+                panic!()
+            };
+            let mut empty = vocabulary.as_ref().clone();
+            empty.links.clear();
+            form.show_mapping(empty);
+            cx.notify();
+        });
+        d.ui.run_until_parked();
+        d.click("clarification-preview");
+        d.shell.update(d.ui, |s, cx| {
+            assert!(s.form().unwrap().step.next_action().is_none());
+            s.advance_clarification(cx);
+            assert!(matches!(
+                s.form().unwrap().step,
+                Step::Mapping {
+                    destination: Destination::Unavailable,
+                    ..
+                }
+            ));
+        });
+        d.click("clarification-propose");
+        d.shell.update(d.ui, |s, _| {
+            assert!(matches!(
+                s.form().unwrap().step.next_action(),
+                Some(NextAction::ReviewTypes)
+            ));
+        });
+        d.click("clarification-back");
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert!(matches!(form.step.next_action(), Some(NextAction::Inspect)));
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), EXCERPT);
+        });
     }
 }
 
