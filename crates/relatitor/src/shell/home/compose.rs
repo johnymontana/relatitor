@@ -16,12 +16,9 @@ use relatitor_core::explore::meaning::MODELS;
 use relatitor_core::fleet::compose::{
     self, Composed, Disclosure, Example, Exclusion, Plan, Source, StorePreview, Suggestion,
 };
-use relatitor_core::fleet::content::Mapping;
 use relatitor_core::model::{ModelClient, ProviderClient};
 use relatitor_core::session::CancelToken;
-use relatitor_core::settings::{
-    AcceptedMatch, Composition, CompositionSource, ModelProvider, SettingsStore,
-};
+use relatitor_core::settings::{AcceptedMatch, Composition, ModelProvider, SettingsStore};
 use relatitor_core::shell::DatabaseId;
 
 use super::setup::{column, row};
@@ -83,13 +80,6 @@ fn same(a: &AcceptedMatch, b: &AcceptedMatch) -> bool {
 }
 
 impl Panel {
-    fn mappings(&self) -> Vec<Vec<Mapping>> {
-        match &self.preview {
-            Some(Ok(stores)) => compose::name_mappings(&self.plan, stores),
-            _ => vec![Vec::new(); self.plan.sources.len()],
-        }
-    }
-
     fn is_accepted(&self, suggestion: &Suggestion) -> bool {
         let candidate = suggestion.accepted(SystemTime::now());
         self.accepted.iter().any(|a| same(a, &candidate))
@@ -115,44 +105,25 @@ impl Panel {
     }
 }
 
-/// What a compose or recompose reads and matches.
+/// What a compose or recompose reads, with the reviewed matches in its plan.
 #[derive(Clone)]
 pub(super) struct Job {
     ontology: String,
     plan: Plan,
-    mappings: Vec<Vec<Mapping>>,
-    accepted: Vec<AcceptedMatch>,
 }
 
 impl Job {
-    /// Blocking. Find the reviewed matches again in fresh candidates, then
-    /// compose. The source stores are only read.
+    /// Blocking. Read each source once, resolve the reviewed matches by name
+    /// in that read, and compose. The source stores are only read.
     fn run(&self, settings: Option<PathBuf>, cancel: &CancelToken) -> Result<Composed, String> {
-        let mut plan = self.plan.clone();
-        if !self.accepted.is_empty() {
-            let stores = compose::candidates(&plan, &self.mappings, settings.as_deref(), cancel)?;
-            plan.matches = compose::relocate(&self.accepted, &stores).0;
-        }
-        compose::compose(&plan, settings.as_deref(), cancel)
+        compose::compose(&self.plan, settings.as_deref(), cancel)
     }
 
     /// The record that keeps the reviewed matches for Recompose.
     fn composition(&self) -> Composition {
-        let now = SystemTime::now();
         Composition {
             ontology_name: self.ontology.clone(),
-            updated_at: now,
-            sources: self
-                .plan
-                .sources
-                .iter()
-                .map(|s| CompositionSource {
-                    path: s.row.path.clone(),
-                    checkpoint_lsn: s.row.metadata.as_ref().and_then(|m| m.checkpoint_lsn),
-                    composed_at: now,
-                })
-                .collect(),
-            matches: self.accepted.clone(),
+            matches: self.plan.matches.clone(),
         }
     }
 }
@@ -309,12 +280,11 @@ impl Shell {
             return;
         };
         let plan = panel.plan.clone();
-        let mappings = panel.mappings();
         let settings = self.fleet.sources.settings_path.clone();
         self.compose_job(
             "Reading match candidates…",
             move |cancel| {
-                let stores = compose::candidates(&plan, &mappings, settings.as_deref(), cancel)?;
+                let stores = compose::candidates(&plan, settings.as_deref(), cancel)?;
                 compose::disclose(stores, MODELS[0])
             },
             |shell, result, _| {
@@ -390,9 +360,10 @@ impl Shell {
         };
         let job = Job {
             ontology: panel.ontology.clone(),
-            plan: panel.plan.clone(),
-            mappings: panel.mappings(),
-            accepted: panel.accepted.clone(),
+            plan: Plan {
+                matches: panel.accepted.clone(),
+                ..panel.plan.clone()
+            },
         };
         let settings = self.fleet.sources.settings_path.clone();
         let store = self.persist.store.clone();
@@ -428,9 +399,7 @@ impl Shell {
     ) -> DatabaseId {
         let job = Job {
             ontology: "Agent Memory".into(),
-            mappings: compose::name_mappings(&example.plan, &composed.stores),
             plan: example.plan.clone(),
-            accepted: Vec::new(),
         };
         self.open_composed(composed, job, Some(Arc::new(example)), cx)
     }
@@ -611,19 +580,11 @@ impl Panel {
                 );
             }
             Semantic::Disclosed(disclosure) => {
-                let what = if disclosure.reuses_stored_vectors {
-                    format!(
-                        "Every database records {}, so stored vectors are reused. {} texts without a vector go to OpenAI.",
-                        disclosure.model,
-                        disclosure.texts.len()
-                    )
-                } else {
-                    format!(
-                        "Nothing has been sent. Sending goes to OpenAI ({}), one request for each of these {} texts.",
-                        disclosure.model,
-                        disclosure.texts.len()
-                    )
-                };
+                let what = format!(
+                    "Nothing has been sent. Sending goes to OpenAI ({}), one request for each of these {} texts.",
+                    disclosure.model,
+                    disclosure.texts.len()
+                );
                 section = section
                     .child(
                         div()

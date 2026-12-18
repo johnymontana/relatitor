@@ -151,8 +151,6 @@ impl FleetPreferences {
 pub struct Composition {
     /// Case-sensitive, as Fleet groups it.
     pub ontology_name: String,
-    pub updated_at: SystemTime,
-    pub sources: Vec<CompositionSource>,
     pub matches: Vec<AcceptedMatch>,
 }
 
@@ -164,14 +162,6 @@ impl Composition {
         hash.write(&[0]);
         format!("{:016x}", hash.0)
     }
-}
-
-/// One composed store: its canonical path and checkpoint when composed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompositionSource {
-    pub path: PathBuf,
-    pub checkpoint_lsn: Option<u64>,
-    pub composed_at: SystemTime,
 }
 
 /// A semantic suggestion the user accepted. Ends are ordered so that
@@ -187,13 +177,12 @@ pub struct AcceptedMatch {
     pub accepted_at: SystemTime,
 }
 
-/// One end of an accepted match: its canonical store path, the compared text
-/// from the Contents field mapping, and its unique-key values when known.
+/// One end of an accepted match: its canonical store path and the node's
+/// `name`, trimmed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchEnd {
     pub path: PathBuf,
     pub text: String,
-    pub keys_json: Option<String>,
 }
 
 /// 64-bit FNV-1a.

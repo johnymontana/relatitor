@@ -298,12 +298,22 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
     cx.simulate_new_path_selection(move |_| Some(target));
     wait(&shell, cx, "the save", |_| saved.exists());
 
+    assert!(
+        cx.debug_bounds("compose-missing").is_none(),
+        "every match found"
+    );
+
     // A source checkpoint marks the graph stale; Recompose reuses the matches.
+    // Ada renamed in A: her two matches with A are no longer found.
     let planner = example.plan.sources[0].row.path.clone();
     let db = relate::Database::open(planner.to_str().unwrap()).unwrap();
     db.connect()
         .unwrap()
         .query("CREATE (:Person {id: 9, name: 'Cy'})")
+        .unwrap();
+    db.connect()
+        .unwrap()
+        .query("MATCH (p:Person {name: 'Ada'}) SET p.name = 'Ada L.'")
         .unwrap();
     db.checkpoint().unwrap();
     drop(db);
@@ -324,4 +334,6 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
         assert_eq!(s.composed[&id].accepted().len(), 3);
         assert!(!s.composed[&id].is_stale());
     });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("compose-missing").is_some());
 }

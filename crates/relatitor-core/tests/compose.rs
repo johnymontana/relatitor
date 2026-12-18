@@ -1,7 +1,5 @@
 //! Graph composition across Fleet stores (docs/design/graph-composition),
 //! on fresh stores that share the ontology name Agent Memory.
-#[path = "support/fleet.rs"]
-mod fleet;
 mod support;
 
 use std::collections::BTreeSet;
@@ -9,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::fleet::compose::{
-    self, Composed, Exclusion, LabelQuorum, NODE_CAP_PER_STORE, NodeRef, Plan, Source,
+    self, Composed, Exclusion, LabelQuorum, NODE_CAP_PER_STORE, Plan, Source,
 };
-use relatitor_core::fleet::{Registry, Row, Sources, Status};
+use relatitor_core::fleet::{Registry, Row, Sources, Status, snapshots_opened};
 use relatitor_core::operate::clone::count_store;
 use relatitor_core::result::Value;
 use relatitor_core::session::{CancelToken, Params, RunOptions, Session, SessionKind};
+use relatitor_core::settings::{AcceptedMatch, MatchEnd};
 
 const ONTOLOGY: &str = "schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
 version: VERSION
@@ -108,14 +107,6 @@ fn text(value: &str) -> Value {
 
 fn letters(values: &[&str]) -> Value {
     Value::List(values.iter().map(|v| text(v)).collect())
-}
-
-fn node_id(path: &Path, statement: &str) -> i64 {
-    let session = fleet::open(path);
-    match fleet::one(&session, statement) {
-        Value::Integer(id) => id,
-        other => panic!("not an id: {other:?}"),
-    }
 }
 
 #[test]
@@ -264,6 +255,23 @@ fn names_that_differ_only_in_case_and_whitespace_match() {
     );
 }
 
+/// An accepted Concept match between the node named `left` in `a` and the
+/// node named `right` in `b`.
+fn accepted(a: &Path, left: &str, b: &Path, right: &str) -> AcceptedMatch {
+    let end = |path: &Path, text: &str| MatchEnd {
+        path: path.canonicalize().unwrap(),
+        text: text.into(),
+    };
+    AcceptedMatch {
+        label: "Concept".into(),
+        left: end(a, left),
+        right: end(b, right),
+        score: 0.9,
+        model: "text-embedding-3-small".into(),
+        accepted_at: std::time::UNIX_EPOCH,
+    }
+}
+
 #[test]
 fn a_supplied_match_merges_two_nodes() {
     let dir = tempfile::tempdir().unwrap();
@@ -289,21 +297,42 @@ fn a_supplied_match_merges_two_nodes() {
     };
     let unmatched = plan(&[&a, &b]);
     assert_eq!(concepts(&unmatched), [[letters(&["A"])], [letters(&["B"])]]);
-    let query = "MATCH (c:Concept) RETURN id(c) LIMIT 1";
     let matched = Plan {
-        matches: vec![(
-            NodeRef {
-                store: 0,
-                id: node_id(&a, query),
-            },
-            NodeRef {
-                store: 1,
-                id: node_id(&b, query),
-            },
-        )],
+        matches: vec![accepted(&a, "export API", &b, "legacy download endpoint")],
         ..unmatched
     };
     assert_eq!(concepts(&matched), [[letters(&["A", "B"])]]);
+}
+
+#[test]
+fn a_compose_with_accepted_matches_reads_each_store_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = store(
+        dir.path(),
+        "a",
+        "1.3.0",
+        "CREATE (:Concept {name: 'export API'})",
+    );
+    let b = store(
+        dir.path(),
+        "b",
+        "1.2.0",
+        "CREATE (:Concept {name: 'legacy download endpoint'})",
+    );
+    let paths = [a.canonicalize().unwrap(), b.canonicalize().unwrap()];
+    let before = paths.each_ref().map(|p| snapshots_opened(p));
+    let plan = Plan {
+        matches: vec![accepted(&a, "export API", &b, "legacy download endpoint")],
+        ..plan(&[&a, &b])
+    };
+    let composed = compose(&plan);
+    let after = paths.each_ref().map(|p| snapshots_opened(p));
+    assert_eq!(
+        [after[0] - before[0], after[1] - before[1]],
+        [1, 1],
+        "one snapshot read per source"
+    );
+    assert!(composed.missing.is_empty());
 }
 
 #[test]
@@ -442,9 +471,6 @@ fn the_example_composes_with_provenance_and_a_store_filter() {
     let previews = compose::preview(&example.plan, None, &CancelToken::new()).unwrap();
     assert!(previews.iter().all(|p| p.exclusion.is_none()));
     assert_eq!(previews[1].labels, ["Person", "Release", "Source"]);
-    let mappings = compose::name_mappings(&example.plan, &previews);
-    assert_eq!(mappings[1].len(), 3);
-    assert!(mappings.iter().flatten().all(|m| m.name == "name"));
 
     // Only one shared cached ontology name can be composed.
     let mut rows: Vec<Row> = example.plan.sources.iter().map(|s| s.row.clone()).collect();

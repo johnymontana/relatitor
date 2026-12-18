@@ -2,9 +2,10 @@
 //! session and publishes one result before taking the next queued target.
 //! Dropping the owner requests cancellation without joining on a UI thread.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc,
+    Arc, Mutex, PoisonError,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
@@ -19,6 +20,21 @@ use crate::engine::RelateEngine;
 use crate::session::{CancelToken, Location, Pending, Session, SessionError};
 
 const MAX_READERS: usize = 3;
+
+/// Snapshots opened per canonical path by Fleet reads in this process.
+static OPENED: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
+
+/// How many Fleet reads have opened a snapshot of `path` (canonical) in this
+/// process: lets a test check that a store is read once.
+#[doc(hidden)]
+pub fn snapshots_opened(path: &Path) -> usize {
+    let opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
+    opened
+        .as_ref()
+        .and_then(|o| o.get(path))
+        .copied()
+        .unwrap_or(0)
+}
 
 pub(super) enum Event<T> {
     Started(usize),
@@ -227,6 +243,12 @@ fn read<T>(
     {
         return Err(SessionError::Locked { path: current });
     }
+    *OPENED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_default()
+        .entry(current.clone())
+        .or_default() += 1;
     let session = Session::open_snapshot(&RelateEngine, &Location::Path(current))?;
     if cancel.is_cancelled() {
         return Err(SessionError::Cancelled);
