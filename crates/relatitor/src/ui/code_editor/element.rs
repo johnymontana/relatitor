@@ -28,7 +28,7 @@ use relatitor_core::cypher::{DisplayRows, Token, TokenKind, matching_bracket};
 
 use crate::theme::{ActiveTheme, Theme, with_alpha};
 
-use super::{CodeEditor, Layout, PADDING_Y, REVEAL_MARGIN_CHARS, max_scroll_x, reveal_x};
+use super::{CodeEditor, Layout, PADDING_Y, REVEAL_MARGIN_CHARS, Reveal, max_scroll_x, reveal_x};
 
 /// Space between the line numbers and the text.
 const GUTTER_GAP: f32 = 12.;
@@ -181,7 +181,44 @@ fn display_rows(
     rows
 }
 
+/// Scroll vertically to the measured caret row. The parent has already
+/// applied its old offset, so return the change for this frame's paint too.
+fn reveal_y(
+    editor: &CodeEditor,
+    y: Pixels,
+    line_height: Pixels,
+    rows_left: usize,
+    window: &Window,
+) -> Pixels {
+    let viewport = editor.scroll.bounds();
+    let height = viewport.size.height;
+    if height <= px(0.) {
+        return px(0.);
+    }
+    // Include the first few rows of a definition, leaving context above
+    // its heading when it has to move up into view.
+    let (body, above) = if editor.pending_reveal == Some(Reveal::Definition) {
+        let body = (line_height * rows_left.min(5) as f32).min(height);
+        (body, (height * 0.25).min(height - body))
+    } else {
+        (line_height, (height - line_height).max(px(0.)))
+    };
+    let delta = if y < viewport.top() {
+        viewport.top() - y
+    } else if y + body > viewport.bottom() {
+        viewport.top() + above - y
+    } else {
+        return px(0.);
+    };
+    let offset = editor.scroll.offset();
+    let next = (offset.y + delta).clamp(-editor.scroll.max_offset().y, px(0.));
+    editor.scroll.set_offset(point(offset.x, next));
+    window.pixel_snap(next) - window.pixel_snap(offset.y)
+}
+
 pub struct Prepaint {
+    /// Includes the scroll adjustment made after GPUI placed this element.
+    bounds: Bounds<Pixels>,
     rows: DisplayRows,
     lines: Vec<ShapedLine>,
     numbers: Vec<(usize, Pixels, ShapedLine)>,
@@ -299,7 +336,6 @@ impl Element for EditorElement {
         let widest = *widest;
         let gutter_right = bounds.left() + px(GUTTER_LEFT) + widest;
         let text_left = gutter_right + px(GUTTER_GAP);
-        let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
 
         let errors: Vec<_> = editor
             .syntax_errors
@@ -355,13 +391,26 @@ impl Element for EditorElement {
             content_width
         };
         let mut scroll_x = editor.scroll_x;
-        let reveal = editor.pending_reveal;
+        let reveal = editor.pending_reveal.is_some();
         if reveal {
             scroll_x = reveal_x(scroll_x, cursor_x, visible_width, margin);
         }
         scroll_x = scroll_x
             .min(max_scroll_x(content_width, visible_width))
             .max(px(0.));
+        let mut bounds = bounds;
+        // The measured row accounts for both line breaks and soft wraps.
+        let reflow = editor.wrap
+            && editor
+                .layout
+                .as_ref()
+                .is_none_or(|l| l.bounds.size.width != bounds.size.width);
+        if reveal || reflow {
+            let y = bounds.top() + px(PADDING_Y) + line_height * cursor_line as f32;
+            bounds.origin.y += reveal_y(editor, y, line_height, lines.len() - cursor_line, window);
+        }
+        let top = |line: usize| bounds.top() + px(PADDING_Y) + line_height * line as f32;
+
         // An arrow in the fixed gutter points to text hidden on either edge.
         if !editor.wrap {
             for (row, line) in lines.iter().enumerate() {
@@ -470,28 +519,10 @@ impl Element for EditorElement {
             None
         };
 
-        if editor.wrap
-            && (reveal
-                || editor
-                    .layout
-                    .as_ref()
-                    .is_none_or(|l| l.bounds.size.width != bounds.size.width))
-        {
-            let viewport = editor.scroll.bounds();
-            let y = top(cursor_line);
-            let delta = (viewport.top() - y).max(px(0.))
-                + (viewport.bottom() - y - line_height).min(px(0.));
-            if delta != px(0.) && viewport.size.height > px(0.) {
-                editor
-                    .scroll
-                    .set_offset(editor.scroll.offset() + point(px(0.), delta));
-                window.request_animation_frame();
-            }
-        }
         if reveal || scroll_x != editor.scroll_x {
             self.editor.update(cx, |editor, _| {
                 editor.scroll_x = scroll_x;
-                editor.pending_reveal = false;
+                editor.pending_reveal = None;
             });
         }
         if let Some((list, word)) = popup {
@@ -499,6 +530,7 @@ impl Element for EditorElement {
         }
 
         Prepaint {
+            bounds,
             rows,
             lines,
             numbers,
@@ -516,12 +548,13 @@ impl Element for EditorElement {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _bounds: Bounds<Pixels>,
         _widest: &mut Self::RequestLayoutState,
         prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        let bounds = prepaint.bounds;
         let focus_handle = self.editor.read(cx).focus_handle.clone();
         window.handle_input(
             &focus_handle,

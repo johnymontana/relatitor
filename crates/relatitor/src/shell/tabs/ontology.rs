@@ -28,7 +28,7 @@ use crate::shell::{
     Shell,
     registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
 };
-use crate::ui::code_editor::{CodeEditor, EditorEvent, SyntaxError};
+use crate::ui::code_editor::{CodeEditor, EditorEvent, Language, SyntaxError};
 
 const TAB: DatabaseTab = DatabaseTab::Ontology;
 
@@ -129,7 +129,9 @@ impl Studio {
     ) -> Self {
         let editor = cx.new(|cx| {
             CodeEditor::new(cx)
-                .yaml()
+                .language(Language::OntologyYaml)
+                .aria_label("Ontology YAML")
+                .fill_height()
                 .with_text(draft.document().source())
         });
         editor.update(cx, |editor, cx| editor.reveal(0..0, cx));
