@@ -15,7 +15,7 @@ use relatitor_core::{
     cli::SystemCli,
     operate::sync::{Connection, Login, Pull, PullPlan, PushPlan, PushReport},
     settings::{SecretKey, SecretValue},
-    shell::{DatabaseId, DatabaseTab, Mode},
+    shell::DatabaseId,
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -102,16 +102,7 @@ pub(super) fn ensure(s: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 }
 impl Shell {
     pub(crate) fn show_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.workspace().active_id() else {
-            return;
-        };
-        self.select_tab(DatabaseTab::Operate, cx);
-        if self.route().mode() == Mode::Remote {
-            return;
-        }
-        ensure(self, id, cx);
-        self.operate.jump(id, super::Section::Sync, cx);
-        cx.notify();
+        self.show_operate_section(super::Section::Sync, cx);
     }
 }
 fn summary(c: &Connection) -> String {

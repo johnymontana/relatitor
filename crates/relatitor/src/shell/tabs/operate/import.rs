@@ -17,7 +17,7 @@ use gpui::{
 use relatitor_core::{
     cli::SystemCli,
     operate::import::{Checked, Plan, Report, Source},
-    shell::{DatabaseId, DatabaseTab},
+    shell::DatabaseId,
 };
 use std::path::PathBuf;
 
@@ -103,16 +103,7 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
 }
 impl Shell {
     pub(crate) fn show_import(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.workspace().active_id() else {
-            return;
-        };
-        self.select_tab(DatabaseTab::Operate, cx);
-        if self.route().mode() == relatitor_core::shell::Mode::Remote {
-            return;
-        }
-        ensure(self, id, cx);
-        self.operate.jump(id, super::Section::Import, cx);
-        cx.notify();
+        self.show_operate_section(super::Section::Import, cx);
     }
 }
 

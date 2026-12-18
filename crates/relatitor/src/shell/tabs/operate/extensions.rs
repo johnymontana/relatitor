@@ -16,7 +16,7 @@ use relatitor_core::{
         clone::{StoreCounts, elapsed_words},
         extensions::{self, Package, Review},
     },
-    shell::{DatabaseId, DatabaseTab, Mode},
+    shell::DatabaseId,
 };
 use std::{
     path::PathBuf,
@@ -124,15 +124,9 @@ pub(super) fn ensure(s: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 }
 impl Shell {
     pub(crate) fn show_extensions(&mut self, cx: &mut Context<Shell>) {
-        let Some(id) = self.workspace().active_id() else {
+        let Some(id) = self.show_operate_section(super::Section::Extensions, cx) else {
             return;
         };
-        self.select_tab(DatabaseTab::Operate, cx);
-        if self.route().mode() == Mode::Remote {
-            return;
-        }
-        ensure(self, id, cx);
-        self.operate.jump(id, super::Section::Extensions, cx);
         if self
             .operate
             .extensions
