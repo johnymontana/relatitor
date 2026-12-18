@@ -28,7 +28,9 @@ use crate::shell::{
     Shell,
     registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
 };
-use crate::ui::code_editor::{CodeEditor, EditorEvent, Language, SyntaxError};
+use crate::ui::code_editor::{
+    CodeEditor, DiagnosticPresentation, EditorEvent, Language, SyntaxError,
+};
 
 const TAB: DatabaseTab = DatabaseTab::Ontology;
 
@@ -296,9 +298,13 @@ impl Shell {
                             })
                             .collect();
                         studio.problems = problems;
-                        studio
-                            .editor
-                            .update(cx, |editor, cx| editor.set_syntax_errors(errors, cx));
+                        studio.editor.update(cx, |editor, cx| {
+                            editor.set_syntax_errors(
+                                errors,
+                                DiagnosticPresentation::UnderlinesOnly,
+                                cx,
+                            )
+                        });
                     }
                 }
                 cx.notify();

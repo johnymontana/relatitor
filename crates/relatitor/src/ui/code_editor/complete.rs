@@ -274,7 +274,7 @@ impl CodeEditor {
         let range = self.completion.replace.clone();
         self.completion.close();
         self.history.seal();
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         self.replace(Some(range), &insert, false, cx);
         self.history.seal();
         self.edited(window);

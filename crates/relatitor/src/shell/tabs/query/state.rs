@@ -12,7 +12,7 @@ use super::params::ParamsPanel;
 use super::views::{ResultView, ResultViews};
 use crate::query_runner::{QueryRunner, RunEvent};
 use crate::shell::Shell;
-use crate::ui::code_editor::{CodeEditor, EditorEvent};
+use crate::ui::code_editor::{CodeEditor, DiagnosticPresentation, EditorEvent};
 use crate::ui::text_input::{InputEvent, TextInput};
 
 /// The statement a new Query tab starts with.
@@ -82,8 +82,9 @@ impl QueryTab {
         self.show_result_statement = false;
         self.summary = None;
         self.notice = None;
-        self.editor
-            .update(cx, |editor, cx| editor.set_syntax_error(None, cx));
+        self.editor.update(cx, |editor, cx| {
+            editor.set_syntax_error(None, DiagnosticPresentation::InlineSummary, cx)
+        });
         self.views = Default::default();
     }
 

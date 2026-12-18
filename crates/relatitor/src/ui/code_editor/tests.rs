@@ -5,15 +5,16 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     ClipboardItem, Entity, FocusHandle, Modifiers, ScrollDelta, ScrollEvent, Subscription,
-    TestAppContext, VisualTestContext, font,
+    TestAppContext, VisualTestContext, font, size,
 };
 use relatitor_core::cypher::{ErrorPosition, TokenKind};
 use relatitor_core::settings::ThemeChoice;
 
 use super::buffer::{Change, EditorBuffer};
-use super::element::{error_range, line_runs, token_colour};
+use super::element::{build_gutter, error_range, line_runs, token_colour};
 use super::find::{find_all, next_from, previous_from};
 use super::history::{CAPACITY, COALESCE, Edit, UndoStack};
+use super::layout::{max_scroll_x, reveal_x};
 use super::*;
 use crate::theme::{self, Theme};
 use crate::typography::MONO_FAMILY;
@@ -30,36 +31,40 @@ const WITH_STRING: &str = "WHERE e.name = 'Ada' AND m.id = $id";
 
 #[test]
 fn up_and_down_keep_the_goal_column() {
+    let step = |buffer: &mut EditorBuffer, direction, select| {
+        let (target, goal) = buffer.logical_vertical_target(direction);
+        buffer.apply_vertical_target(target, Some(goal), select);
+    };
     let mut buffer = EditorBuffer::new("MATCH (n)\nRETURN\nWITH n LIMIT 1");
     buffer.move_to(8); // MATCH (n|)
-    buffer.down();
+    step(&mut buffer, 1, false);
     assert_eq!(
         buffer.cursor(),
         buffer.line_range(1).end,
         "short line: its end"
     );
-    buffer.down();
+    step(&mut buffer, 1, false);
     assert_eq!(
         buffer.column_of(buffer.cursor()),
         8,
         "the goal column is kept"
     );
-    buffer.up();
-    buffer.up();
+    step(&mut buffer, -1, false);
+    step(&mut buffer, -1, false);
     assert_eq!(buffer.cursor(), 8);
-    buffer.up();
+    step(&mut buffer, -1, false);
     assert_eq!(
         buffer.cursor(),
         0,
         "up from the first line goes to the start"
     );
     buffer.end();
-    buffer.down();
-    buffer.down();
-    buffer.down();
+    step(&mut buffer, 1, false);
+    step(&mut buffer, 1, false);
+    step(&mut buffer, 1, false);
     assert_eq!(buffer.cursor(), buffer.text().len());
     buffer.move_to(2);
-    buffer.select_down();
+    step(&mut buffer, 1, true);
     assert_eq!(buffer.selected_text(), "TCH (n)\nRE");
 }
 
@@ -755,6 +760,113 @@ fn tab_indents_and_escape_then_tab_leaves(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tab_escape_traverses_in_either_direction_once(cx: &mut TestAppContext) {
+    let (host, cx) = open("RETURN 1", cx);
+    let after = host.read_with(cx, |host, _| host.after.clone());
+    cx.simulate_keystrokes("home tab escape shift-tab");
+    assert!(cx.update(|window, _| after.is_focused(window)));
+    assert_eq!(text(&host, cx), "  RETURN 1");
+    cx.simulate_keystrokes("tab shift-tab");
+    assert_eq!(
+        text(&host, cx),
+        "RETURN 1",
+        "Shift-Tab outdents after the one-shot traversal"
+    );
+    cx.simulate_keystrokes("escape left tab");
+    assert_eq!(
+        text(&host, cx),
+        "  RETURN 1",
+        "moving the caret clears the one-shot traversal"
+    );
+}
+
+#[gpui::test]
+fn typed_create_json_editor_wraps_caps_height_and_traverses(cx: &mut TestAppContext) {
+    let source = format!(r#"{{"name":"{}"}}"#, "café🙂".repeat(160));
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (host, cx) = open_with(&mut app, |e| {
+            e.language(Language::Json)
+                .aria_label("Properties (JSON object)")
+                .tab_traversal()
+                .soft_wrap()
+                .max_lines(12)
+                .with_text(&source)
+        });
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.simulate_resize(size(px(320.), px(800.)));
+        cx.simulate_accessibility_activation();
+        assert!(cx.update(|w, _| {
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains("Properties (JSON object)")
+        }));
+        let editor = editor(&host, cx);
+        editor.read_with(cx, |e, _| {
+            let layout = e.layout.as_ref().expect("drawn");
+            assert!(layout.lines.len() > 12);
+            assert_eq!(e.scroll.bounds().size.height, height_for_lines(12));
+            assert_eq!(e.scroll_x, px(0.));
+        });
+        let after = host.read_with(cx, |host, _| host.after.clone());
+        for keys in ["escape tab", "tab shift-tab", "tab tab"] {
+            cx.simulate_keystrokes(keys);
+            assert!(cx.update(|window, _| after.is_focused(window)));
+            assert_eq!(text(&host, cx), source);
+        }
+        assert_eq!(editor.read_with(cx, |e, _| e.undo_depth()), 0);
+    }
+}
+
+#[gpui::test]
+fn diagnostic_presentation_is_independent_of_language_and_preserves_undo(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        for (language, source) in [
+            (Language::Cypher, "RETURN 1"),
+            (Language::OntologyYaml, "nodes: []"),
+            (Language::Json, r#"{"name":"Ada"}"#),
+        ] {
+            let mut app = cx.new_app();
+            let (host, cx) = open_with(&mut app, |e| e.language(language).with_text(source));
+            cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+            cx.simulate_input("!");
+            let editor = editor(&host, cx);
+            let problem = "Diagnostic presentation test";
+            for (presentation, inline) in [
+                (DiagnosticPresentation::InlineSummary, true),
+                (DiagnosticPresentation::UnderlinesOnly, false),
+            ] {
+                editor.update(cx, |e, cx| {
+                    e.set_syntax_errors(
+                        vec![
+                            SyntaxError {
+                                position: ErrorPosition::at_offset(e.text(), 0),
+                                message: problem.into(),
+                            },
+                            SyntaxError {
+                                position: ErrorPosition::at_offset(e.text(), 1),
+                                message: "Second diagnostic".into(),
+                            },
+                        ],
+                        presentation,
+                        cx,
+                    )
+                });
+                cx.run_until_parked();
+                assert_eq!(cx.debug_bounds("code-editor-diagnostic").is_some(), inline);
+                assert_eq!(
+                    editor.read_with(cx, |e, _| (e.syntax_errors.len(), e.undo_depth())),
+                    (2, 1)
+                );
+            }
+            cx.simulate_keystrokes(&command("z"));
+            assert_eq!(text(&host, cx), source);
+            assert!(editor.read_with(cx, |e, _| e.syntax_error().is_none()));
+        }
+    }
+}
+
+#[gpui::test]
 fn language_highlights_source_independently_of_label_and_tab_traversal(cx: &mut TestAppContext) {
     for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
         for (language, label, source, first, comment) in [
@@ -851,6 +963,7 @@ fn an_edit_clears_the_syntax_error(cx: &mut TestAppContext) {
                 position: ErrorPosition::at_offset(&text, 9),
                 message: "parse error".into(),
             }),
+            DiagnosticPresentation::InlineSummary,
             cx,
         )
     });
@@ -1070,7 +1183,7 @@ fn a_click_after_a_sideways_scroll_lands_where_it_points(cx: &mut TestAppContext
         let x = layout.text_origin_x() + layout.lines[0].x_for_index(target);
         (
             x,
-            line_top(layout, 0),
+            layout.row_top(0),
             layout.text_left,
             layout.bounds.right(),
         )
@@ -1377,6 +1490,7 @@ fn query_wrap_keeps_unicode_selection_hit_testing_and_underlines(cx: &mut TestAp
                 position: ErrorPosition::at_offset(&text, error),
                 message: "parse error".into(),
             }),
+            DiagnosticPresentation::InlineSummary,
             cx,
         );
     });
@@ -1392,7 +1506,8 @@ fn query_wrap_keeps_unicode_selection_hit_testing_and_underlines(cx: &mut TestAp
         );
         let range = error_range(&text, &e.tokens, e.syntax_error().unwrap().position.offset);
         let mut underlined = String::new();
-        for row in layout.rows.ranges() {
+        for source in layout.rows.rows() {
+            let row = &source.range;
             let mut at = row.start;
             for run in line_runs(
                 &text,
@@ -1410,7 +1525,7 @@ fn query_wrap_keeps_unicode_selection_hit_testing_and_underlines(cx: &mut TestAp
             }
         }
         assert_eq!(underlined, "RETURNN");
-        layout.rows.ranges()[1].start
+        layout.rows.rows()[1].range.start
     });
     cx.simulate_keystrokes("home shift-down");
     assert_eq!(editor.read_with(cx, |e, _| e.selection()), 0..second);
@@ -1434,6 +1549,55 @@ fn query_wrap_keeps_unicode_selection_hit_testing_and_underlines(cx: &mut TestAp
     cx.simulate_click(target, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(editor.read_with(cx, |e, _| e.cursor()), error);
+}
+
+#[gpui::test]
+fn query_wrap_pointer_and_vertical_movement_agree_at_unicode_endpoints(cx: &mut TestAppContext) {
+    let statement = format!("{}\ncafé‐{}", "W".repeat(25), "é".repeat(90));
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (host, cx) = open_with(&mut app, |e| e.soft_wrap().with_text(&statement));
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.simulate_resize(size(px(340.), px(800.)));
+        cx.simulate_keystrokes("home up up up up up up end");
+        let editor = editor(&host, cx);
+        let (target, expected, boundary, next_start) = editor.read_with(cx, |e, _| {
+            let layout = e.layout.as_ref().unwrap();
+            let cursor = statement.find('\n').unwrap();
+            assert_eq!(e.cursor(), cursor);
+            let row = layout.rows.row_of(cursor) + 1;
+            let boundary = layout.rows.rows()[row].range.end;
+            assert!(layout.rows.ends_at_soft_break(row));
+            assert!(
+                layout.row_x(row - 1, cursor) > layout.lines[row].width,
+                "target row: {:?}",
+                layout.lines[row].text
+            );
+            let expected = e.buffer.previous_boundary(boundary);
+            assert!(
+                statement[expected..boundary].len() > 1 || statement[..expected].ends_with('é')
+            );
+            let point = point(
+                layout.text_origin_x() + layout.row_x(row - 1, cursor),
+                layout.row_top(row) + layout.line_height / 2.,
+            );
+            (
+                point,
+                expected,
+                boundary,
+                layout.caret_bounds(boundary).unwrap().center(),
+            )
+        });
+        cx.simulate_keystrokes("shift-down");
+        assert_eq!(
+            editor.read_with(cx, |e, _| e.selection()),
+            statement.find('\n').unwrap()..expected
+        );
+        cx.simulate_click(target, Modifiers::none());
+        assert_eq!(editor.read_with(cx, |e, _| e.cursor()), expected);
+        cx.simulate_click(next_start, Modifiers::none());
+        assert_eq!(editor.read_with(cx, |e, _| e.cursor()), boundary);
+    }
 }
 
 #[gpui::test]
@@ -1513,6 +1677,38 @@ fn query_wrap_keeps_a_moving_unicode_caret_visible_in_both_modes(cx: &mut TestAp
             assert!(offset < px(0.));
             assert_eq!(editor.read_with(cx, |e, _| e.cursor()), statement.len());
             assert_eq!(scroll_x(&editor, cx) > px(0.), !wrap);
+            cx.update(|window, cx| {
+                let e = editor.read(cx);
+                let layout = e.layout.as_ref().unwrap();
+                let style = window.text_style();
+                let font_size = style.font_size.to_pixels(window.rem_size());
+                let labels = build_gutter(layout, wrap, |label| {
+                    let run = style.to_run(label.len());
+                    window
+                        .text_system()
+                        .shape_line(label.into(), font_size, &[run], None)
+                });
+                let numbers = labels
+                    .iter()
+                    .filter(|label| label.glyph.text.starts_with(|c: char| c.is_ascii_digit()));
+                let expected = layout
+                    .rows
+                    .rows()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row, source)| {
+                        Some((source.line_number?.to_string(), layout.row_top(row)))
+                    });
+                assert!(
+                    numbers
+                        .map(|label| (label.glyph.text.to_string(), label.origin.y))
+                        .eq(expected)
+                );
+                assert_eq!(
+                    labels.iter().any(|label| label.glyph.text.as_ref() == "←"),
+                    !wrap
+                );
+            });
             if wrap {
                 cx.simulate_resize(size(px(300.), px(600.)));
                 cx.run_until_parked();

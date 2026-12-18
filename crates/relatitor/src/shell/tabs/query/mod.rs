@@ -70,7 +70,7 @@ pub use views::ResultView;
 use crate::query_runner::{RunState, run_query};
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
-use crate::ui::code_editor::{EditorHeight, height_for_lines};
+use crate::ui::code_editor::{DiagnosticPresentation, EditorHeight, height_for_lines};
 
 /// The Query tab of every open database that has shown it.
 #[derive(Default)]
@@ -388,7 +388,9 @@ impl Shell {
             return;
         }
         self.ask.end_correction(id);
-        editor.update(cx, |editor, cx| editor.set_syntax_error(None, cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_syntax_error(None, DiagnosticPresentation::InlineSummary, cx)
+        });
         if let Some(tab) = self.query.get_mut(id) {
             tab.pending = Some(pending);
             tab.notice = None;
@@ -500,15 +502,17 @@ impl Shell {
                 tab.view = presentation.view;
                 tab.summary = presentation.summary;
                 tab.show_result_statement = false;
-                tab.editor
-                    .update(cx, |editor, cx| editor.set_syntax_error(None, cx));
+                tab.editor.update(cx, |editor, cx| {
+                    editor.set_syntax_error(None, DiagnosticPresentation::InlineSummary, cx)
+                });
                 db.set_result(ResultSlot::Ready(Box::new(result)));
                 views::on_result(self, id, presentation.ranked, cx);
             }
             Err(failure) => {
                 let syntax = messages::underline(&failure, tab.editor.read(cx).text());
-                tab.editor
-                    .update(cx, |editor, cx| editor.set_syntax_error(syntax, cx));
+                tab.editor.update(cx, |editor, cx| {
+                    editor.set_syntax_error(syntax, DiagnosticPresentation::InlineSummary, cx)
+                });
                 db.set_query_failure(*failure);
             }
         }
