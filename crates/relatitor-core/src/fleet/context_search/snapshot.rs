@@ -94,47 +94,10 @@ pub(super) fn read(
     let mut found = report.text_matches(session, cancel, &fields, sources, text)?;
     report.semantic_matches(&mut found);
     for candidate in found {
-        if cancel.is_cancelled() {
-            return Err(SessionError::Cancelled);
-        }
-        let (trace, graph_error) = match wait(
-            evidence::trace_candidate(
-                session,
-                candidate.node.clone(),
-                valid.cloned(),
-                report
-                    .mapping_issue
-                    .clone()
-                    .or_else(|| report.mapping.as_ref().err().cloned()),
-            ),
-            cancel,
-        ) {
-            Ok(trace) => (trace, None),
-            Err(SessionError::Cancelled) => return Err(SessionError::Cancelled),
-            Err(e) => (
-                Trace {
-                    location: session.store().location.clone(),
-                    hit: Record::new(candidate.node, None),
-                    paths: Vec::new(),
-                    truncated: false,
-                    neighbours: Vec::new(),
-                    neighbours_truncated: false,
-                    mapping_issue: None,
-                },
-                Some(e.to_string()),
-            ),
-        };
-        report.limited |= trace.truncated || trace.neighbours_truncated || graph_error.is_some();
-        report.hits.push(Hit {
-            context: target.row.context_name(),
-            origin: report.origin.clone(),
-            passage: candidate
-                .passage
-                .unwrap_or_else(|| passage(&trace.hit, target, text)),
-            reasons: candidate.reasons,
-            trace,
-            graph_error,
-        });
+        let hit = candidate.into_hit(session, cancel, &report, target, text)?;
+        report.limited |=
+            hit.trace.truncated || hit.trace.neighbours_truncated || hit.graph_error.is_some();
+        report.hits.push(hit);
     }
     report.omitted = fields;
     report.update_coverage();
@@ -155,6 +118,51 @@ struct Candidate {
     passage: Option<String>,
 }
 
+impl Candidate {
+    fn into_hit(
+        self,
+        session: &Session,
+        cancel: &CancelToken,
+        report: &Report,
+        target: &Target,
+        text: &str,
+    ) -> Result<Hit, SessionError> {
+        if cancel.is_cancelled() {
+            return Err(SessionError::Cancelled);
+        }
+        let (trace, graph_error) = match wait(
+            evidence::trace_candidate(
+                session,
+                self.node.clone(),
+                report.applied_mapping.clone(),
+                report
+                    .mapping_issue
+                    .clone()
+                    .or_else(|| report.mapping.as_ref().err().cloned()),
+            ),
+            cancel,
+        ) {
+            Ok(trace) => (trace, None),
+            Err(SessionError::Cancelled) => return Err(SessionError::Cancelled),
+            Err(e) => (
+                Trace::record_only(session.store().location.clone(), self.node),
+                Some(e.to_string()),
+            ),
+        };
+
+        Ok(Hit {
+            context: target.row.context_name(),
+            origin: report.origin.clone(),
+            passage: self
+                .passage
+                .unwrap_or_else(|| passage(&trace.hit, target, text)),
+            reasons: self.reasons,
+            trace,
+            graph_error,
+        })
+    }
+}
+
 fn add(found: &mut Vec<Candidate>, node: Node, reason: Reason, passage: Option<String>) {
     if let Some(existing) = found.iter_mut().find(|hit| hit.node.id == node.id) {
         existing.reasons.push(reason);
@@ -168,44 +176,6 @@ fn add(found: &mut Vec<Candidate>, node: Node, reason: Reason, passage: Option<S
 }
 
 impl Report {
-    fn update_coverage(&mut self) {
-        self.omitted.retain(|field| {
-            !self
-                .text
-                .iter()
-                .any(|r| r.matches.is_ok() && covers(&r.source, field))
-        });
-        self.partial = self.limited
-            || !self.omitted.is_empty()
-            || self.text.is_empty()
-            || self
-                .text
-                .iter()
-                .any(|read| read.matches.is_err() || read.capped);
-    }
-
-    /// Never reorder earlier hits. Selection and citation positions refer
-    /// to them. Across snapshots the whole record must agree, not just its id.
-    pub(super) fn extend_fields(&mut self, more: Report) {
-        for hit in more.hits {
-            if let Some(old) = self
-                .hits
-                .iter_mut()
-                .find(|old| old.trace.hit.node == hit.trace.hit.node)
-            {
-                old.reasons.extend(hit.reasons);
-            } else {
-                self.hits.push(hit);
-            }
-        }
-        for read in more.text {
-            self.text.retain(|old| old.source != read.source);
-            self.text.push(read);
-        }
-        self.limited |= more.limited;
-        self.update_coverage();
-    }
-
     fn semantic_matches(&mut self, found: &mut Vec<Candidate>) {
         let indexes = match &self.meaning {
             Ok(indexes) => indexes,
@@ -248,70 +218,82 @@ impl Report {
         let mut found = Vec::new();
         self.limited |= sources.len() > MAX_TEXT_READS;
         for source in sources.into_iter().take(MAX_TEXT_READS) {
-            if cancel.is_cancelled() {
-                return Err(SessionError::Cancelled);
-            }
-            let (plan, limit) = match &source {
-                SearchSource::Index(i) => (SearchPlan::Fulltext(vec![i.clone()]), HITS_PER_INDEX),
-                SearchSource::Scan(s) => (SearchPlan::Contains(vec![s.clone()]), FALLBACK_HITS),
-            };
-            // One plan per source preserves separate reasons and partial results.
-            let mut read = TextRead {
-                source,
-                limit,
-                matches: Ok(0),
-                capped: false,
-            };
-            if matches!(&read.source, SearchSource::Scan(_))
-                && !fields.iter().any(|f| covers(&read.source, f))
-            {
-                read.matches = Err("No observed string values in this field.".into());
-            } else {
-                let result = wait(
-                    search::search_nodes(
-                        session,
-                        plan,
-                        text.into(),
-                        Default::default(),
-                        RunOptions::background(),
-                    ),
-                    cancel,
+            let (read, hits, limited) = read_source(session, cancel, fields, source, text)?;
+            self.limited |= limited;
+            for hit in hits {
+                add(
+                    &mut found,
+                    hit.node,
+                    Reason::Text {
+                        field: Field::new(&hit.label, &hit.property),
+                        index: hit.index,
+                        score: hit.score,
+                    },
+                    Some(hit.snippet),
                 );
-                match result {
-                    Err(SessionError::Cancelled) => return Err(SessionError::Cancelled),
-                    Err(e) => read.matches = Err(e.to_string()),
-                    Ok(result) => {
-                        read.capped = result.capped;
-                        let mut count = 0;
-                        for hit in result.hits {
-                            // The shared CONTAINS scan also casts non-strings.
-                            // A mixed field contributes only its actual text.
-                            if !matches!(
-                                hit.node.properties.get(&hit.property),
-                                Some(Value::String(_))
-                            ) {
-                                self.limited = true;
-                                continue;
-                            }
-                            count += 1;
-                            add(
-                                &mut found,
-                                hit.node,
-                                Reason::Text {
-                                    field: Field::new(&hit.label, &hit.property),
-                                    index: hit.index,
-                                    score: hit.score,
-                                },
-                                Some(hit.snippet),
-                            );
-                        }
-                        read.matches = Ok(count);
-                    }
-                }
             }
             self.text.push(read);
         }
         Ok(found)
+    }
+}
+
+fn read_source(
+    session: &Session,
+    cancel: &CancelToken,
+    fields: &[Field],
+    source: SearchSource,
+    text: &str,
+) -> Result<(TextRead, Vec<search::NodeHit>, bool), SessionError> {
+    if cancel.is_cancelled() {
+        return Err(SessionError::Cancelled);
+    }
+    let (plan, limit) = match &source {
+        SearchSource::Index(i) => (SearchPlan::Fulltext(vec![i.clone()]), HITS_PER_INDEX),
+        SearchSource::Scan(s) => (SearchPlan::Contains(vec![s.clone()]), FALLBACK_HITS),
+    };
+    // One plan per source preserves separate reasons and partial results.
+    let mut read = TextRead {
+        source,
+        limit,
+        matches: Ok(0),
+        capped: false,
+    };
+    if matches!(&read.source, SearchSource::Scan(_))
+        && !fields.iter().any(|f| covers(&read.source, f))
+    {
+        read.matches = Err("No observed string values in this field.".into());
+        return Ok((read, vec![], false));
+    }
+    match wait(
+        search::search_nodes(
+            session,
+            plan,
+            text.into(),
+            Default::default(),
+            RunOptions::background(),
+        ),
+        cancel,
+    ) {
+        Err(SessionError::Cancelled) => Err(SessionError::Cancelled),
+        Err(e) => {
+            read.matches = Err(e.to_string());
+            Ok((read, vec![], false))
+        }
+        Ok(mut result) => {
+            read.capped = result.capped;
+            // CONTAINS also casts non-strings. Keep actual text only.
+            let total = result.hits.len();
+            result.hits.retain(|hit| {
+                matches!(
+                    hit.node.properties.get(&hit.property),
+                    Some(Value::String(_))
+                )
+            });
+            read.matches = Ok(result.hits.len());
+            let limited = total != result.hits.len();
+            Ok((read, result.hits, limited))
+        }
     }
 }
 
@@ -366,7 +348,7 @@ fn scan(field: &Field) -> SearchSource {
     })
 }
 
-fn covers(source: &SearchSource, field: &Field) -> bool {
+pub(super) fn covers(source: &SearchSource, field: &Field) -> bool {
     match source {
         SearchSource::Scan(s) => s.label == field.label && s.property == field.property,
         SearchSource::Index(i) => {

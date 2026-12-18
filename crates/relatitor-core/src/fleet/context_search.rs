@@ -4,7 +4,7 @@
 
 mod snapshot;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{
     Arc,
@@ -196,6 +196,44 @@ pub struct Report {
 }
 
 impl Report {
+    fn update_coverage(&mut self) {
+        self.omitted.retain(|field| {
+            !self
+                .text
+                .iter()
+                .any(|r| r.matches.is_ok() && snapshot::covers(&r.source, field))
+        });
+        self.partial = self.limited
+            || !self.omitted.is_empty()
+            || self.text.is_empty()
+            || self
+                .text
+                .iter()
+                .any(|read| read.matches.is_err() || read.capped);
+    }
+
+    /// Never reorder earlier hits. Selection and citation positions refer
+    /// to them. Across snapshots the whole record must agree, not just its id.
+    fn extend_fields(&mut self, more: Report) {
+        for hit in more.hits {
+            if let Some(old) = self
+                .hits
+                .iter_mut()
+                .find(|old| old.trace.hit.node == hit.trace.hit.node)
+            {
+                old.reasons.extend(hit.reasons);
+            } else {
+                self.hits.push(hit);
+            }
+        }
+        for read in more.text {
+            self.text.retain(|old| old.source != read.source);
+            self.text.push(read);
+        }
+        self.limited |= more.limited;
+        self.update_coverage();
+    }
+
     fn state(&self) -> State {
         let searched = self.text.iter().any(|r| r.matches.is_ok())
             || self
@@ -237,7 +275,14 @@ impl From<SessionError> for State {
 }
 
 #[derive(Debug)]
+pub enum Scope {
+    Initial,
+    SelectedFields,
+}
+
+#[derive(Debug)]
 pub struct Database {
+    pub scope: Scope,
     pub row: Row,
     pub state: State,
     pub report: Option<Report>,
@@ -247,24 +292,67 @@ pub struct Run {
     started_at: SystemTime,
     text: String,
     databases: Vec<Database>,
-    cancel: CancelToken,
     stage: Stage,
+}
+
+struct Preparation {
+    readers: mpsc::Receiver<std::io::Result<Reads<Report>>>,
+    cancel: Option<CancelToken>,
+}
+
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        if let Some(token) = self.cancel.take() {
+            token.cancel();
+        }
+    }
 }
 
 enum Stage {
     Preparing {
-        readers: mpsc::Receiver<std::io::Result<Reads<Report>>>,
-        pending: usize,
+        preparation: Preparation,
+        pending: BTreeSet<usize>,
     },
     Reading {
         pool: Reads<Report>,
-        pending: usize,
+        pending: BTreeSet<usize>,
     },
     Extending {
         index: usize,
         pool: Reads<Report>,
     },
     Finished,
+}
+
+/// The displayed selection may predate a worker refresh. A watcher
+/// delivery also has to match the refreshed checkpoint and writer state.
+pub struct MeaningSearch {
+    pub text: String,
+    pub targets: Vec<Row>,
+}
+
+fn matches_targets<'a>(
+    expected: impl ExactSizeIterator<Item = &'a Row>,
+    selected: &[Row],
+    watcher: bool,
+) -> bool {
+    expected.len() == selected.len()
+        && selected.iter().zip(expected).all(|(row, earlier)| {
+            if watcher {
+                row.same_observation(earlier)
+            } else {
+                row.complete_observation()
+                    && earlier.complete_observation()
+                    && row.same_store(earlier)
+                    && !row.saw_writer_since(earlier)
+            }
+        })
+}
+
+impl MeaningSearch {
+    pub fn eligible(&self, input: &str, selected: &[Row], watcher: bool) -> bool {
+        self.text == input && matches_targets(self.targets.iter(), selected, watcher)
+    }
 }
 
 /// Exact disclosure, including unavailable targets in display order.
@@ -304,11 +392,7 @@ impl Proposal {
     }
 
     pub fn matches(&self, rows: &[Row]) -> bool {
-        self.targets.len() == rows.len()
-            && rows
-                .iter()
-                .zip(&self.targets)
-                .all(|(row, target)| row.same_observation(&target.row))
+        matches_targets(self.targets.iter().map(|t| &t.row), rows, true)
     }
 
     /// Call on a worker after Send. Check every reviewed row before
@@ -392,6 +476,7 @@ impl Run {
         let databases = targets
             .iter()
             .map(|t| Database {
+                scope: Scope::Initial,
                 row: t.row.clone(),
                 state: State::Waiting,
                 report: None,
@@ -435,11 +520,13 @@ impl Run {
             started_at,
             text,
             stage: Stage::Preparing {
-                readers: rx,
-                pending: databases.len(),
+                preparation: Preparation {
+                    readers: rx,
+                    cancel: Some(cancel),
+                },
+                pending: (0..databases.len()).collect(),
             },
             databases,
-            cancel,
         })
     }
 
@@ -448,7 +535,7 @@ impl Run {
     }
     pub fn pending(&self) -> usize {
         match &self.stage {
-            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => *pending,
+            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => pending.len(),
             Stage::Extending { .. } => 1,
             Stage::Finished => 0,
         }
@@ -509,6 +596,7 @@ impl Run {
         .map_err(|error| error.to_string())?;
         self.started_at = started_at;
         self.stage = Stage::Extending { index, pool };
+        db.scope = Scope::SelectedFields;
         db.state = State::Waiting;
         Ok(())
     }
@@ -520,12 +608,17 @@ impl Run {
     /// Nonblocking. Completed stores remain visible when another one fails.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        if let Stage::Preparing { readers, pending } = &self.stage {
-            match readers.try_recv() {
+        if let Stage::Preparing {
+            preparation,
+            pending,
+        } = &mut self.stage
+        {
+            match preparation.readers.try_recv() {
                 Ok(Ok(pool)) => {
+                    preparation.cancel = None;
                     self.stage = Stage::Reading {
                         pool,
-                        pending: *pending,
+                        pending: std::mem::take(pending),
                     }
                 }
                 Err(TryRecvError::Empty) => return false,
@@ -538,7 +631,11 @@ impl Run {
         while let Stage::Reading { pool, .. } | Stage::Extending { pool, .. } = &self.stage {
             match pool.take() {
                 Ok(Event::Started(i)) => {
-                    if self.databases[i].state == State::Waiting {
+                    if match &self.stage {
+                        Stage::Reading { pending, .. } => pending.contains(&i),
+                        Stage::Extending { index, .. } => *index == i,
+                        _ => false,
+                    } {
                         self.databases[i].state = State::Reading;
                     }
                 }
@@ -578,25 +675,22 @@ impl Run {
     }
 
     fn finish(&mut self, index: usize, result: Result<Report, SessionError>) {
-        let db = &mut self.databases[index];
         match &mut self.stage {
             Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => {
-                if !matches!(db.state, State::Waiting | State::Reading) {
+                if !pending.remove(&index) {
                     return; // Already withdrawn or completed.
                 }
+                let db = &mut self.databases[index];
                 db.state = match result {
                     Ok(report) => db.report.insert(report).state(),
                     Err(error) => State::from(error),
                 };
-                *pending -= 1;
-                if *pending != 0 {
+                if !pending.is_empty() {
                     return;
-                }
-                if matches!(self.stage, Stage::Preparing { .. }) {
-                    self.cancel.cancel();
                 }
             }
             Stage::Extending { index: target, .. } if *target == index => {
+                let db = &mut self.databases[index];
                 db.state = match result {
                     Ok(report) => {
                         let previous = db.report.as_mut().expect("extending a completed report");
@@ -612,13 +706,11 @@ impl Run {
     }
 
     fn end(&mut self, state: State) -> bool {
-        match self.stage {
-            Stage::Extending { index, .. } => self.databases[index].state = state,
-            Stage::Preparing { .. } | Stage::Reading { .. } => {
-                for db in &mut self.databases {
-                    if matches!(db.state, State::Waiting | State::Reading) {
-                        db.state = state.clone();
-                    }
+        match &self.stage {
+            Stage::Extending { index, .. } => self.databases[*index].state = state,
+            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => {
+                for &index in pending {
+                    self.databases[index].state = state.clone();
                 }
             }
             Stage::Finished => return false,
@@ -632,16 +724,9 @@ impl Run {
         // request must not add queued hits to it after the query changed.
         if !self.searching_fields() {
             self.poll();
-            self.cancel.cancel();
         }
         // Dropping an extension cancels its own reader only.
         self.end(State::Stopped);
-    }
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        self.cancel.cancel();
     }
 }
 
@@ -732,7 +817,7 @@ mod tests {
             run.withdraw(1, true);
             assert!(!run.poll());
             assert!(!run.searching_fields());
-            assert!(!run.cancel.is_cancelled());
+
             assert_eq!(run.pending(), 0);
             assert_eq!(run.databases[0].state, first);
             assert_eq!(run.databases[1].state, state);
@@ -788,15 +873,18 @@ mod tests {
             databases: rows
                 .into_iter()
                 .map(|row| Database {
+                    scope: Scope::Initial,
                     row,
                     state: State::Waiting,
                     report: None,
                 })
                 .collect(),
-            cancel: CancelToken::new(),
             stage: Stage::Preparing {
-                readers,
-                pending: 2,
+                preparation: Preparation {
+                    readers,
+                    cancel: Some(CancelToken::new()),
+                },
+                pending: BTreeSet::from([0, 1]),
             },
         };
         let assert_stopped = |run: &Run| {

@@ -27,7 +27,9 @@ use gpui::{
 use relatitor_core::{
     fleet::{
         Row, Status,
-        context_search::{self, Database, Hit, Proposal, Reason, Report, Run, State, Target},
+        context_search::{
+            self, Database, Hit, MeaningSearch, Proposal, Reason, Report, Run, State, Target,
+        },
         evidence::{Link, Mapping, Outcome, Record},
         meaning,
         references::{Issue, RecordRef},
@@ -103,32 +105,21 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
 const REVIEW_AGAIN: &str = "Search changed. Review again before sending.";
 const MAPPING_WARNING: &str = "Could not read saved mappings. Review generic results.";
 
-struct Check {
-    token: CancelToken,
-    meaning: Option<MeaningSearch>,
+enum Check {
+    Local(CancelToken),
+    Meaning(CancelToken, MeaningSearch),
 }
 
-struct MeaningSearch {
-    text: String,
-    targets: Vec<Row>,
-}
-
-impl MeaningSearch {
-    fn eligible(&self, tab: &Investigation, selected: &[Row], watcher: bool, cx: &App) -> bool {
-        tab.unavailable.is_empty()
-            && self.targets.len() == tab.rows.len()
-            && self.text == tab.query.read(cx).text()
-            && self.targets.len() == selected.len()
-            && selected.iter().zip(&self.targets).all(|(row, expected)| {
-                // Only a new watcher delivery supersedes the worker's fresher
-                // file facts. Always require the same files and writer history.
-                if watcher {
-                    row.same_observation(expected)
-                } else {
-                    row.same_store(expected) && !row.saw_writer_since(expected)
-                }
-            })
-    }
+enum SearchJob<W, F> {
+    Local {
+        work: W,
+        finish: F,
+    },
+    Meaning {
+        search: MeaningSearch,
+        work: W,
+        finish: F,
+    },
 }
 
 enum Page {
@@ -151,6 +142,7 @@ pub(super) struct Investigation {
     run: Option<Run>,
     text: String,
     list: VirtualListState,
+    results_id: Arc<()>,
     entries: Vec<(usize, usize)>,
     coverage_list: VirtualListState,
     expanded_coverage: Vec<usize>,
@@ -233,6 +225,7 @@ impl Fleet {
                 fields: None,
                 run: None,
                 text: String::new(),
+                results_id: Arc::new(()),
                 entries: vec![],
                 coverage_list: VirtualListState::measured(0),
                 expanded_coverage: vec![],
@@ -305,7 +298,7 @@ impl Fleet {
         }
 
         if let Some(search) = tab.meaning_check() {
-            if !search.eligible(tab, &self.table.targets(), from_watcher, cx) {
+            if !tab.eligible(search, &self.table.targets(), from_watcher, cx) {
                 tab.withdraw_consent();
             }
         } else if from_watcher
@@ -323,12 +316,22 @@ impl Investigation {
     }
 
     fn meaning_check(&self) -> Option<&MeaningSearch> {
-        self.job.as_ref()?.meaning.as_ref()
+        match self.job.as_ref()? {
+            Check::Local(_) => None,
+            Check::Meaning(_, search) => Some(search),
+        }
+    }
+
+    fn eligible(&self, search: &MeaningSearch, selected: &[Row], watcher: bool, cx: &App) -> bool {
+        self.unavailable.is_empty()
+            && search.targets.len() == self.rows.len()
+            && search.eligible(self.query.read(cx).text(), selected, watcher)
+            && search.eligible(self.query.read(cx).text(), &self.rows, false)
     }
 
     fn cancel_check(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.token.cancel();
+        if let Some(Check::Local(token) | Check::Meaning(token, _)) = self.job.take() {
+            token.cancel();
         }
     }
 
@@ -419,6 +422,7 @@ impl Investigation {
 
     fn sync(&mut self) {
         let Some(run) = &self.run else { return };
+        self.results_id = Arc::new(());
         self.entries.clear();
         for (db, result) in run.databases().iter().enumerate() {
             if let Some(report) = &result.report {
@@ -466,18 +470,21 @@ impl Shell {
         let settings = self.persist.store.clone();
         let path = settings.as_ref().map(|s| s.store_path());
         self.schedule_search(
-            None,
-            move |_| context_search::refresh(selected, settings.as_ref(), &overrides),
-            move |tab, (mut targets, failed), cx| {
-                if failed {
-                    tab.notice = Some(MAPPING_WARNING.into());
-                }
-                // A returned path still needs a new selection.
-                for (&i, status) in &tab.unavailable {
-                    targets[i] = Target::from(tab.rows[i].clone());
-                    targets[i].row.status = status.clone();
-                }
-                tab.start(Run::start(targets, path.as_deref(), &text), text, cx);
+            SearchJob::Local {
+                work: move |_| context_search::refresh(selected, settings.as_ref(), &overrides),
+                finish: move |tab: &mut Investigation,
+                              (mut targets, failed): (Vec<Target>, bool),
+                              cx: &mut Context<Self>| {
+                    if failed {
+                        tab.notice = Some(MAPPING_WARNING.into());
+                    }
+                    // A returned path still needs a new selection.
+                    for (&i, status) in &tab.unavailable {
+                        targets[i] = Target::from(tab.rows[i].clone());
+                        targets[i].row.status = status.clone();
+                    }
+                    tab.start(Run::start(targets, path.as_deref(), &text), text, cx);
+                },
             },
             cx,
         );
@@ -495,26 +502,30 @@ impl Shell {
             .cloned()
             .unwrap_or_else(AppSecrets::memory);
         self.schedule_search(
-            Some(MeaningSearch {
-                text: text.clone(),
-                targets: selected.clone(),
-            }),
-            move |stop| {
-                let (targets, failed) =
-                    context_search::refresh(selected, settings.as_ref(), &overrides);
-                let rows = targets.iter().map(|t| t.row.clone()).collect::<Vec<_>>();
-                let plan =
-                    meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop);
-                (Proposal::new(targets, &text, plan), failed)
-            },
-            |tab, (proposal, failed), _| match proposal {
-                Ok(p) => {
-                    if failed {
-                        tab.notice = Some(MAPPING_WARNING.into());
+            SearchJob::Meaning {
+                search: MeaningSearch {
+                    text: text.clone(),
+                    targets: selected.clone(),
+                },
+                work: move |stop| {
+                    let (targets, failed) =
+                        context_search::refresh(selected, settings.as_ref(), &overrides);
+                    let rows = targets.iter().map(|t| t.row.clone()).collect::<Vec<_>>();
+                    let plan =
+                        meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop);
+                    (Proposal::new(targets, &text, plan), failed)
+                },
+                finish: |tab: &mut Investigation,
+                         (proposal, failed): (Result<Proposal, String>, bool),
+                         _: &mut Context<Self>| match proposal {
+                    Ok(p) => {
+                        if failed {
+                            tab.notice = Some(MAPPING_WARNING.into());
+                        }
+                        tab.page = Page::Consent(p);
                     }
-                    tab.page = Page::Consent(p);
-                }
-                Err(error) => tab.notice = Some(error),
+                    Err(error) => tab.notice = Some(error),
+                },
             },
             cx,
         );
@@ -540,14 +551,18 @@ impl Shell {
         let targets = proposal.targets().iter().map(|t| t.row.clone()).collect();
         let path = self.persist.store.as_ref().map(|s| s.store_path());
         self.schedule_search(
-            Some(MeaningSearch {
-                text: text.clone(),
-                targets,
-            }),
-            move |stop| proposal.verify(path.as_deref(), stop),
-            move |tab, verified, cx| match verified {
-                Ok(approved) => tab.start(approved.submit(tab.client.clone()), text, cx),
-                Err(_) => tab.withdraw_consent(),
+            SearchJob::Meaning {
+                search: MeaningSearch {
+                    text: text.clone(),
+                    targets,
+                },
+                work: move |stop| proposal.verify(path.as_deref(), stop),
+                finish: move |tab: &mut Investigation,
+                              verified: Result<context_search::VerifiedSearch, String>,
+                              cx: &mut Context<Self>| match verified {
+                    Ok(approved) => tab.start(approved.submit(tab.client.clone()), text, cx),
+                    Err(_) => tab.withdraw_consent(),
+                },
             },
             cx,
         );
@@ -555,24 +570,38 @@ impl Shell {
 
     fn schedule_search<T: Send + 'static>(
         &mut self,
-        meaning: Option<MeaningSearch>,
-        work: impl FnOnce(CancelToken) -> T + Send + 'static,
-        finish: impl FnOnce(&mut Investigation, T, &mut Context<Self>) + 'static,
+        job: SearchJob<
+            impl FnOnce(CancelToken) -> T + Send + 'static,
+            impl FnOnce(&mut Investigation, T, &mut Context<Self>) + 'static,
+        >,
         cx: &mut Context<Self>,
     ) {
+        let selected = self.fleet.table.targets();
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
+        };
+        let token = CancelToken::new();
+        let (check, work, finish) = match job {
+            SearchJob::Local { work, finish } => (Check::Local(token.clone()), work, finish),
+            SearchJob::Meaning {
+                search,
+                work,
+                finish,
+            } => {
+                if !tab.eligible(&search, &selected, false, cx) {
+                    tab.notice = Some(REVIEW_AGAIN.into());
+                    cx.notify();
+                    return;
+                }
+                (Check::Meaning(token.clone(), search), work, finish)
+            }
         };
         if tab.busy() {
             tab.stop();
         }
         tab.fields = None;
         tab.notice = None;
-        let token = CancelToken::new();
-        tab.job = Some(Check {
-            token: token.clone(),
-            meaning,
-        });
+        tab.job = Some(check);
         self.fleet.check_investigation_selection(false, cx);
         cx.notify();
         cx.spawn(async move |this, cx| {

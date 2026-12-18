@@ -186,3 +186,30 @@ fn record_roles_keep_both_references_and_the_selected_route(cx: &mut TestAppCont
         assert!(recorded.take_requests().is_empty());
     }
 }
+
+#[gpui::test]
+fn unlabelled_neighbour_explains_missing_wording_and_binding(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut demo = example(theme, &mut app);
+        demo.ui.simulate_accessibility_activation();
+        demo.click("fleet-check-2");
+        let path = demo
+            .shell
+            .read_with(demo.ui, |s, _| s.fleet.table.targets()[0].path.clone());
+        change_store(&path, "MATCH (n:Note) REMOVE n.text, n:Note");
+        demo.search();
+        demo.read(|tab| {
+            let (_, _, hit) = tab.result_at(&tab.results_id, 0).unwrap();
+            assert!(results::link_text(&hit.trace.neighbours[0]).ends_with("Wording unavailable"));
+            assert!(matches!(
+                hit.neighbour_reference(0),
+                Err(Issue::Unverifiable)
+            ));
+        });
+        demo.click("fleet-select-0-0-near-0");
+        demo.click("fleet-search-compare");
+        let tree = demo.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains(inspect::unavailable(Issue::Unverifiable)));
+    }
+}

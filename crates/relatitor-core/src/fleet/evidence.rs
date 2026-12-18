@@ -200,13 +200,10 @@ fn trace_node(
     let id = node.id;
     let (neighbours, neighbours_truncated) = neighbours(runner, id, None, NEIGHBOUR_PAGE)?;
     let mut trace = Trace {
-        location,
-        hit: Record::new(node, None),
-        paths: Vec::new(),
-        truncated: false,
         neighbours,
         neighbours_truncated,
         mapping_issue,
+        ..Trace::record_only(location, node)
     };
     if let Some(mapping) = mapping.filter(|_| trace.mapping_issue.is_none()) {
         if !trace.hit.node.labels.contains(&mapping.claim.label)
@@ -232,6 +229,18 @@ fn trace_node(
 }
 
 impl Trace {
+    pub(super) fn record_only(location: Location, node: Node) -> Self {
+        Self {
+            location,
+            hit: Record::new(node, None),
+            paths: Vec::new(),
+            truncated: false,
+            neighbours: Vec::new(),
+            neighbours_truncated: false,
+            mapping_issue: None,
+        }
+    }
+
     // Depth is bounded by the validated mapping. Each branch yields at least
     // one path, so the path cap also bounds the number of expansions. Only
     // revisit checks are path-local: two references to D-17 both survive.

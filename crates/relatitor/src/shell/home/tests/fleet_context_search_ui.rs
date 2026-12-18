@@ -300,15 +300,10 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
         // time a second simulated click runs.
         demo.shell.update(demo.ui, |s, cx| {
             s.search_locally(cx);
-            let job = s
-                .fleet
-                .investigation()
-                .unwrap()
-                .job
-                .as_ref()
-                .unwrap()
-                .token
-                .clone();
+            let Some(Check::Local(job)) = &s.fleet.investigation().unwrap().job else {
+                panic!("expected local refresh")
+            };
+            let job = job.clone();
             s.stop_search(cx);
             assert!(job.is_cancelled());
         });
@@ -379,10 +374,7 @@ fn stop_syncs_completed_hits_into_the_results_list(cx: &mut TestAppContext) {
         demo.shell.update(demo.ui, |s, cx| {
             let tab = s.fleet.investigation_mut().unwrap();
             tab.run = Some(run);
-            tab.job = Some(Check {
-                token: pending_check.clone(),
-                meaning: None,
-            });
+            tab.job = Some(Check::Local(pending_check.clone()));
             cx.notify();
         });
         demo.ui.run_until_parked();
