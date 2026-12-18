@@ -99,7 +99,7 @@ impl Mapping {
             .filter_map(move |(role, key)| Some((role.requirement(mode)?, key)))
     }
 
-    pub(crate) fn check_required(&self, mode: Mode) -> Result<(), FieldIssue> {
+    pub(super) fn check_required(&self, mode: Mode) -> Result<(), FieldIssue> {
         if self.label.trim().is_empty() {
             return Err(FieldIssue::Invalid("Choose a label.".into()));
         }

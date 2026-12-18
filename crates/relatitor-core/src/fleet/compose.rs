@@ -16,7 +16,7 @@ pub use example::Example;
 pub use merge::{LabelQuorum, NAME_PROPERTY, NodeRef};
 pub use semantic::{
     Approval, Candidate, Disclosed, Disclosure, Endpoint, StoreCandidates, Suggestion,
-    accept_above, candidates, disclose, relocate,
+    accept_above, candidates, disclose,
 };
 
 use std::collections::BTreeSet;
@@ -27,7 +27,6 @@ use tempfile::TempDir;
 use super::{
     Row,
     compare::RANGE,
-    content::Mapping,
     context::source_letters,
     read::{Event, Reads, wait},
 };
@@ -36,6 +35,7 @@ use crate::ontology::{self, Document, DocumentMetadata};
 use crate::operate::clone::{CloneError, ClonePlan, CloneReport, run_clone};
 use crate::result::{self, Map, Value};
 use crate::session::{CancelToken, Location, Params, RunOptions, Session, SessionError};
+use crate::settings::{AcceptedMatch, StoreIdentity};
 use merge::{Rules, StoreData, StoreNode, StoreRel};
 
 /// Property names the composed graph reserves. A source that already uses
@@ -68,8 +68,9 @@ pub struct Plan {
     pub sources: Vec<Source>,
     /// How many stores make an element agreed. `None`: every composed store.
     pub quorum: Option<usize>,
-    /// Matches the caller reviewed, merged as if their keys matched.
-    pub matches: Vec<(NodeRef, NodeRef)>,
+    /// Matches the user accepted, found by store path, label and name in
+    /// the same read that composes, then merged as if their keys matched.
+    pub matches: Vec<AcceptedMatch>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,27 +104,6 @@ pub fn shared_ontology(rows: &[Row]) -> Option<&str> {
     let name = first.context.group_name()?;
     (RANGE.contains(&rows.len()) && rest.iter().all(|r| r.context.group_name() == Some(name)))
         .then_some(name)
-}
-
-/// Contents field mappings that compare each label's `name`, for the labels
-/// each source composes: the candidates of semantic matching.
-pub fn name_mappings(plan: &Plan, stores: &[StorePreview]) -> Vec<Vec<Mapping>> {
-    plan.sources
-        .iter()
-        .zip(stores)
-        .map(|(source, store)| {
-            store
-                .labels
-                .iter()
-                .filter(|l| source.labels.is_empty() || source.labels.contains(*l))
-                .map(|label| Mapping {
-                    label: label.clone(),
-                    name: NAME_PROPERTY.into(),
-                    ..Default::default()
-                })
-                .collect()
-        })
-        .collect()
 }
 
 /// Where a composed element came from: its store letters, its status and
@@ -222,6 +202,8 @@ pub fn preview(
 pub struct Composed {
     pub stores: Vec<StorePreview>,
     pub quorum: Vec<LabelQuorum>,
+    /// Accepted matches with an end no longer found by its name.
+    pub missing: Vec<AcceptedMatch>,
     checkpoints: Vec<(PathBuf, Option<u64>)>,
     path: PathBuf,
     _folder: TempDir,
@@ -277,7 +259,13 @@ pub fn compose(
             rules.add(document.model());
         }
         checkpoints.push((store.path.clone(), read.checkpoint));
-        data.push((i, store.letter.clone(), std::mem::take(&mut read.data)));
+        let path = StoreIdentity::from_path(&store.path, None).path;
+        data.push((
+            i,
+            store.letter.clone(),
+            path,
+            std::mem::take(&mut read.data),
+        ));
     }
     if data.is_empty() {
         return Err("No selected database can be composed.".into());
@@ -292,6 +280,7 @@ pub fn compose(
     Ok(Composed {
         stores,
         quorum: graph.quorum,
+        missing: graph.missing,
         checkpoints,
         path,
         _folder: folder,

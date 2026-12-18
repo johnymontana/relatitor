@@ -15,8 +15,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use relatitor_core::query::saved::{new_saved_query, params_of};
 use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
-    AcceptedMatch, AppSettings, ColourSlot, Composition, CompositionSource, DEFAULT_TIMEOUT_SECS,
-    DatabaseGuardrails, DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome, Lens,
+    AcceptedMatch, AppSettings, ColourSlot, Composition, DEFAULT_TIMEOUT_SECS, DatabaseGuardrails,
+    DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome, Lens,
     MAX_HISTORY_PER_DATABASE, MatchEnd, MemorySecrets, ModelChoice, ModelProvider, PropertyRef,
     RememberedRowLimit, RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery,
     SecretKey, SecretValue, Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity,
@@ -1790,34 +1790,16 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
     assert_eq!(store.composition("Agent Memory").unwrap(), None);
 
     let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
-    let end = |file: &str, text: &str, keys: Option<&str>| MatchEnd {
+    let end = |file: &str, text: &str| MatchEnd {
         path: dir.path().join(file),
         text: text.into(),
-        keys_json: keys.map(str::to_owned),
     };
     let composition = Composition {
         ontology_name: "Agent Memory".into(),
-        updated_at: at,
-        sources: vec![
-            CompositionSource {
-                path: dir.path().join("planner"),
-                checkpoint_lsn: Some(42),
-                composed_at: at,
-            },
-            CompositionSource {
-                path: dir.path().join("researcher"),
-                checkpoint_lsn: None,
-                composed_at: at,
-            },
-        ],
         matches: vec![AcceptedMatch {
             label: "Concept".into(),
-            left: end("planner", "export API", None),
-            right: end(
-                "researcher",
-                "legacy download endpoint",
-                Some(r#"{"id":"C-1"}"#),
-            ),
+            left: end("planner", "export API"),
+            right: end("researcher", "legacy download endpoint"),
             score: 0.86,
             model: "text-embedding-3-small".into(),
             accepted_at: at,
@@ -1847,13 +1829,9 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
         [[relate::Value::Int(14)]]
     );
     assert_eq!(
-        read_raw(
-            &path,
-            "MATCH (c:Composition)-[:HAS_SOURCE]->(s:CompositionSource) \
-             RETURN c.key, s.store_key ORDER BY s.path"
-        )
-        .len(),
-        2
+        read_raw(&path, "MATCH (c:Composition) RETURN size(keys(c))"),
+        [[relate::Value::Int(2)]],
+        "only key and ontology_name"
     );
     let theme = read_raw(&path, "MATCH (a:AppSettings) RETURN a.theme");
     assert_eq!(theme, [[relate::Value::String("light".into())]]);

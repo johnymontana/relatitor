@@ -49,7 +49,7 @@ impl Opened {
 
     #[cfg(test)]
     pub(in crate::shell) fn accepted(&self) -> &[relatitor_core::settings::AcceptedMatch] {
-        &self.job.accepted
+        &self.job.plan.matches
     }
 
     /// The name of the store with `letter`.
@@ -288,6 +288,24 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
                     .child(SMALL.text("Show on canvas"))
                     .children(filters),
             )
+            .when(!opened.composed.missing.is_empty(), |d| {
+                let names: Vec<String> = opened
+                    .composed
+                    .missing
+                    .iter()
+                    .map(|m| format!("{} “{}” ↔ “{}”", m.label, m.left.text, m.right.text))
+                    .collect();
+                d.child(
+                    SMALL
+                        .apply(div())
+                        .debug_selector(|| "compose-missing".into())
+                        .text_color(theme.warn)
+                        .child(format!(
+                            "Accepted matches no longer found, not merged: {}.",
+                            names.join(", ")
+                        )),
+                )
+            })
             .when_some(opened.notice.clone(), |d, notice| {
                 d.child(
                     SMALL

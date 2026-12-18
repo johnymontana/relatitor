@@ -8,24 +8,16 @@ use std::time::UNIX_EPOCH;
 
 use relatitor_core::fleet::compose::{
     self, Endpoint, NodeRef, Plan, Source, StoreCandidates, Suggestion, accept_above, disclose,
-    relocate,
 };
-use relatitor_core::fleet::content::Mapping;
 use relatitor_core::fleet::{Registry, Row, Sources};
 use relatitor_core::model::{Embedding, RecordedClient, RecordedReply, RecordedRequest, Usage};
 use relatitor_core::result::Value;
 use relatitor_core::session::{CancelToken, Params, RunOptions};
 
 const SMALL: &str = "text-embedding-3-small";
-const LARGE: &str = "text-embedding-3-large";
 
-/// Agent Memory with Concept, whose vectors record `MODEL` when given.
-fn ontology(model: Option<&str>) -> String {
-    let custom = model.map_or(String::new(), |m| {
-        format!("    extensions:\n      custom:\n        embedding_model: {m}\n")
-    });
-    format!(
-        "schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+/// Agent Memory with Concept.
+const ONTOLOGY: &str = "schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
 version: 1.2.0
 id: agent-memory
 name: Agent Memory
@@ -33,14 +25,12 @@ nodes:
   concept:
     label: Concept
     properties:
-      name: {{type: STRING}}
-{custom}"
-    )
-}
+      name: {type: STRING}
+";
 
-fn store(dir: &Path, file: &str, model: Option<&str>, script: &str) -> PathBuf {
+fn store(dir: &Path, file: &str, script: &str) -> PathBuf {
     let path = dir.join(file);
-    support::builder::build(&path, file, script, Some((file, &ontology(model)))).unwrap();
+    support::builder::build(&path, file, script, Some((file, ONTOLOGY))).unwrap();
     path
 }
 
@@ -68,19 +58,8 @@ fn plan(paths: &[&Path]) -> Plan {
     }
 }
 
-/// The Contents field mapping for Concept, with an optional vector property.
-fn concept(property: &str) -> Mapping {
-    Mapping {
-        label: "Concept".into(),
-        name: "name".into(),
-        property: property.into(),
-        ..Default::default()
-    }
-}
-
-fn read(plan: &Plan, property: &str) -> Vec<StoreCandidates> {
-    let mappings = vec![vec![concept(property)]; plan.sources.len()];
-    compose::candidates(plan, &mappings, None, &CancelToken::new()).unwrap()
+fn read(plan: &Plan) -> Vec<StoreCandidates> {
+    compose::candidates(plan, None, &CancelToken::new()).unwrap()
 }
 
 fn embedding(vector: &[f32]) -> RecordedReply {
@@ -110,25 +89,21 @@ fn the_design_example_merges_an_accepted_suggestion() {
     let a = store(
         dir.path(),
         "planner",
-        None,
         "CREATE (:Concept {name: 'export API'})",
     );
     let b = store(
         dir.path(),
         "researcher",
-        None,
         "CREATE (:Concept {name: 'legacy download endpoint'})",
     );
     let c = store(
         dir.path(),
         "coder",
-        None,
         "CREATE (:Concept {name: 'build cache'})",
     );
     let plan = plan(&[&a, &b, &c]);
-    let disclosure = disclose(read(&plan, ""), SMALL).unwrap();
+    let disclosure = disclose(read(&plan), SMALL).unwrap();
     assert_eq!(disclosure.model, SMALL);
-    assert!(!disclosure.reuses_stored_vectors);
     let listed: Vec<_> = disclosure
         .texts
         .iter()
@@ -181,7 +156,7 @@ fn the_design_example_merges_an_accepted_suggestion() {
     assert_eq!(accepted, std::slice::from_ref(best));
     let composed = compose::compose(
         &Plan {
-            matches: accepted.iter().map(Suggestion::pair).collect(),
+            matches: accepted.iter().map(|s| s.accepted(UNIX_EPOCH)).collect(),
             ..plan
         },
         None,
@@ -206,67 +181,6 @@ fn the_design_example_merges_an_accepted_suggestion() {
             [text("export API"), text("added"), letters(&["A", "B"])],
         ]
     );
-}
-
-#[test]
-fn stored_vectors_are_reused_when_every_store_records_the_same_model() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = store(
-        dir.path(),
-        "a",
-        Some(SMALL),
-        "CREATE (:Concept {name: 'export API', embedding: [1.0, 0.0]})",
-    );
-    let b = store(
-        dir.path(),
-        "b",
-        Some(SMALL),
-        "CREATE (:Concept {name: 'legacy download endpoint', embedding: [0.6, 0.8]})",
-    );
-    let disclosure = disclose(read(&plan(&[&a, &b]), "embedding"), LARGE).unwrap();
-    assert_eq!(disclosure.model, SMALL, "the recorded model");
-    assert!(disclosure.reuses_stored_vectors);
-    assert!(disclosure.texts.is_empty(), "nothing to send");
-    let client = RecordedClient::new([]);
-    let suggestions = disclosure
-        .approve()
-        .suggest(&client, &CancelToken::new())
-        .unwrap();
-    assert!(client.take_requests().is_empty());
-    assert_eq!(suggestions.len(), 1);
-    assert!((suggestions[0].score - 0.6).abs() < 1e-9);
-}
-
-#[test]
-fn one_model_embeds_every_candidate_when_stores_record_different_models() {
-    let dir = tempfile::tempdir().unwrap();
-    let a = store(
-        dir.path(),
-        "a",
-        Some(SMALL),
-        "CREATE (:Concept {name: 'export API', embedding: [1.0, 0.0]})",
-    );
-    let b = store(
-        dir.path(),
-        "b",
-        Some(LARGE),
-        "CREATE (:Concept {name: 'legacy download endpoint', embedding: [1.0, 0.0]})",
-    );
-    let stores = read(&plan(&[&a, &b]), "embedding");
-    assert_eq!(
-        stores.iter().map(|s| s.model).collect::<Vec<_>>(),
-        [Some(SMALL), Some(LARGE)]
-    );
-    let disclosure = disclose(stores, SMALL).unwrap();
-    assert!(!disclosure.reuses_stored_vectors);
-    assert_eq!(disclosure.texts.len(), 2, "stored vectors are ignored");
-    let client = RecordedClient::new([embedding(&[1.0, 0.0]), embedding(&[0.0, 1.0])]);
-    let suggestions = disclosure
-        .approve()
-        .suggest(&client, &CancelToken::new())
-        .unwrap();
-    assert!(client.take_requests() == sent(SMALL, &["export API", "legacy download endpoint"]));
-    assert_eq!(suggestions[0].score, 0.0, "scored by the one model only");
 }
 
 fn suggestion(score: f64) -> Suggestion {
@@ -300,22 +214,16 @@ fn accepting_above_a_threshold_keeps_exactly_the_scores_at_or_above_it() {
 }
 
 #[test]
-fn an_accepted_match_is_found_again_by_its_text() {
+fn a_match_whose_node_was_renamed_is_reported_and_not_merged() {
     let dir = tempfile::tempdir().unwrap();
-    let a = store(
-        dir.path(),
-        "a",
-        None,
-        "CREATE (:Concept {name: 'export API'})",
-    );
+    let a = store(dir.path(), "a", "CREATE (:Concept {name: 'export API'})");
     let b = store(
         dir.path(),
         "b",
-        None,
         "CREATE (:Concept {name: 'legacy download endpoint'})",
     );
     let plan = plan(&[&a, &b]);
-    let disclosure = disclose(read(&plan, ""), SMALL).unwrap();
+    let disclosure = disclose(read(&plan), SMALL).unwrap();
     let client = RecordedClient::new([embedding(&[1.0, 0.0]), embedding(&[1.0, 0.1])]);
     let suggestions = disclosure
         .approve()
@@ -325,14 +233,35 @@ fn an_accepted_match_is_found_again_by_its_text() {
     assert!(kept.left.path < kept.right.path);
     assert_eq!(kept.model, SMALL);
 
-    let fresh = read(&plan, "");
-    let (found, missing) = relocate(std::slice::from_ref(&kept), &fresh);
-    assert_eq!(found, [suggestions[0].pair()]);
-    assert!(missing.is_empty());
+    let sources = |plan: &Plan| {
+        let composed = compose::compose(plan, None, &CancelToken::new()).unwrap();
+        let session = composed.open().unwrap();
+        let rows = session
+            .run(
+                "MATCH (c:Concept) RETURN c.rt_sources ORDER BY c.name LIMIT 5",
+                Params::new(),
+                RunOptions::background(),
+            )
+            .wait()
+            .unwrap()
+            .rows;
+        (rows, composed.missing.clone())
+    };
+    let letters = |l: &[&str]| vec![Value::List(l.iter().map(|v| text(v)).collect())];
+    let matched = Plan {
+        matches: vec![kept.clone()],
+        ..plan.clone()
+    };
+    assert_eq!(sources(&matched), (vec![letters(&["A", "B"])], vec![]));
 
-    let mut changed = kept.clone();
-    changed.right.text = "download endpoint".into();
-    let (found, missing) = relocate(&[changed.clone()], &fresh);
-    assert!(found.is_empty());
-    assert_eq!(missing, [changed]);
+    let db = relate::Database::open(b.to_str().unwrap()).unwrap();
+    db.connect()
+        .unwrap()
+        .query("MATCH (c:Concept) SET c.name = 'download endpoint'")
+        .unwrap();
+    db.checkpoint().unwrap();
+    drop(db);
+    let (rows, missing) = sources(&matched);
+    assert_eq!(rows, [letters(&["B"]), letters(&["A"])], "not merged");
+    assert_eq!(missing, [kept], "reported");
 }
