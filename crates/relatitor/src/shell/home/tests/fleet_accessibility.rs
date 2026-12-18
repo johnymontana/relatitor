@@ -211,3 +211,81 @@ fn fleet_accessibility_filter_and_scroll_keep_the_target_visible(cx: &mut TestAp
         assert!(!empty.to_string().contains("Select Agent"));
     }
 }
+
+#[gpui::test]
+fn fleet_accessibility_follows_reordered_columns(cx: &mut TestAppContext) {
+    use super::table::{
+        GridColumn,
+        GridColumn::{Data, Select},
+        render_columns,
+    };
+    use relatitor_core::fleet::table::Column;
+
+    const COLUMNS: &[(GridColumn, &str, f32)] = &[
+        (Data(Column::Nodes), "Nodes", 120.),
+        (Select, "", 36.),
+        (Data(Column::Name), "Name", 210.),
+        (Data(Column::Path), "Path", 320.),
+    ];
+    struct Reordered(Entity<Shell>);
+    impl gpui::Render for Reordered {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.update(cx, |s, cx| render_columns(s, cx, COLUMNS))
+        }
+    }
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        app.update(|cx| {
+            theme::init_for_tests(theme, cx);
+            ui::init(cx);
+            cx.bind_keys(key_bindings());
+        });
+        let (grid, cx) = app.add_window_view(|window, cx| {
+            let shell = cx.new(|cx| {
+                let mut s = Shell::new(
+                    ShellLayout::default(),
+                    None,
+                    SurfacePolicy::Never,
+                    window,
+                    cx,
+                );
+                s.fleet.replace(snapshot(4), cx);
+                s
+            });
+            cx.observe(&shell, |_, _, cx| cx.notify()).detach();
+            Reordered(shell)
+        });
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        cx.simulate_accessibility_activation();
+        let shell = grid.read_with(cx, |g, _| g.0.clone());
+        let nodes = cx.debug_bounds("table-header-0").unwrap();
+        let title = cx.debug_bounds("table-header-title-0").unwrap();
+        assert!(title.left() - nodes.left() > nodes.right() - title.right());
+        assert!(COLUMNS[0].0.align_end());
+        assert!(!COLUMNS[3].0.align_end());
+
+        // Path sort puts watch-0's second store ahead of watch-1's first.
+        click(cx, "table-header-3", false);
+        click(cx, "table-header-1", false);
+        let path = cx.debug_bounds("table-header-3").unwrap();
+        let arrow = cx.debug_bounds("sorted-ascending").unwrap();
+        assert!(path.left() <= arrow.left() && arrow.right() <= path.right());
+        click(cx, "fleet-cell-1-2", false);
+        shell.read_with(cx, |s, _| {
+            let table = &s.fleet.table;
+            assert_eq!(table.sort().0, Column::Path);
+            assert_eq!(table.preview().unwrap().context_name(), "Agent 002");
+            assert!(table.selected().is_empty());
+            let tip = COLUMNS[3].0.tooltip(table, &table.entries()[1]);
+            assert_eq!(tip.as_deref(), Some("Agent 002 · /watch-0/store-002.rl"));
+        });
+        click(cx, "fleet-cell-2-1", false);
+        let state = tree(cx);
+        assert_eq!(active(&state)["label"], "Select Agent 001 · store-001.rl");
+        assert_eq!(active(&state)["toggled"], "True");
+        let preview = &by_name(&state, "Preview Agent 002 · store-002.rl")["aria"];
+        assert_eq!(preview["description"], "/watch-0/store-002.rl");
+        assert_eq!(preview["value"], "Current preview");
+    }
+}

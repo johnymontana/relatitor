@@ -47,19 +47,62 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
     )
 }
 
-const COLUMNS: [(Column, &str, f32); 11] = [
-    (Column::Name, "Context · filename", 210.),
-    (Column::Ontology, "Ontology", 202.),
-    (Column::Status, "Status", 144.),
-    (Column::Form, "Form", 92.),
-    (Column::Format, "Format", 96.),
-    (Column::Size, "On disk", 96.),
-    (Column::Nodes, "Nodes", 96.),
-    (Column::Relationships, "Relationships", 128.),
-    (Column::Checkpoint, "Last checkpoint", 136.),
-    (Column::Tags, "Tags", 156.),
-    (Column::Path, "Path", 320.),
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GridColumn {
+    Select,
+    Data(Column),
+}
+
+use GridColumn::{Data, Select};
+
+const COLUMNS: &[(GridColumn, &str, f32)] = &[
+    (Select, "", 36.),
+    (Data(Column::Name), "Context · filename", 210.),
+    (Data(Column::Ontology), "Ontology", 202.),
+    (Data(Column::Status), "Status", 144.),
+    (Data(Column::Form), "Form", 92.),
+    (Data(Column::Format), "Format", 96.),
+    (Data(Column::Size), "On disk", 96.),
+    (Data(Column::Nodes), "Nodes", 96.),
+    (Data(Column::Relationships), "Relationships", 128.),
+    (Data(Column::Checkpoint), "Last checkpoint", 136.),
+    (Data(Column::Tags), "Tags", 156.),
+    (Data(Column::Path), "Path", 320.),
 ];
+
+impl GridColumn {
+    pub(super) fn align_end(self) -> bool {
+        matches!(
+            self,
+            Data(Column::Size | Column::Nodes | Column::Relationships | Column::Checkpoint)
+        )
+    }
+
+    pub(super) fn tooltip(self, table: &Table, entry: &Entry) -> Option<String> {
+        match entry {
+            Entry::Store(index) => {
+                let row = &table.snapshot().rows[*index];
+                match self {
+                    Select => Some("Select · Shift-click for a range".to_owned()),
+                    Data(Column::Name | Column::Path) => {
+                        Some(format!("{} · {}", row.context_name(), row.path.display()))
+                    }
+                    Data(Column::Ontology) => Some(context::details(row)),
+                    Data(Column::Status) => Some(row.status_name()),
+                    _ => None,
+                }
+            }
+            Entry::Group { collapsed, .. } => {
+                let action = match self {
+                    Select => "Select",
+                    Data(_) if *collapsed => "Expand",
+                    Data(_) => "Collapse",
+                };
+                Some(format!("{action} {}", label(table, entry)))
+            }
+        }
+    }
+}
 
 pub fn number(n: Option<u64>) -> String {
     n.map_or_else(|| "Unknown".into(), |n| group_thousands(n as usize))
@@ -104,10 +147,9 @@ pub(super) fn checkmark(state: Toggled, cx: &App) -> gpui::Div {
         })
 }
 
-fn cell_content(table: &Table, i: usize, col: usize, cx: &App) -> AnyElement {
+fn cell_content(table: &Table, i: usize, column: Column, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let entry = &table.entries()[i];
-    let column = COLUMNS[col - 1].0;
     let index = match entry {
         Entry::Group {
             key,
@@ -261,15 +303,34 @@ fn cell_body(
     cell: gpui::Stateful<gpui::Div>,
     table: &Table,
     i: usize,
-    col: usize,
+    column: GridColumn,
     active: bool,
     cx: &App,
+    activate: &(impl Fn(bool, &mut Window, &mut App) + Clone + 'static),
 ) -> gpui::Stateful<gpui::Div> {
-    if col > 1 {
-        return cell.child(cell_content(table, i, col, cx));
-    }
     let entry = &table.entries()[i];
-    let name = label(table, entry);
+    let cell = match column {
+        Select => checkbox(cell, table, i, active, cx),
+        Data(Column::Name) => {
+            let name = label(table, entry);
+            let button = cell
+                .role(Role::Button)
+                .child(cell_content(table, i, Column::Name, cx));
+            match entry {
+                Entry::Group { collapsed, .. } => {
+                    let verb = if *collapsed { "Expand" } else { "Collapse" };
+                    button
+                        .aria_label(format!("{verb} {name}"))
+                        .aria_expanded(!collapsed)
+                }
+                Entry::Store(index) => button.aria_label(format!("Preview {name}")).when(
+                    table.preview() == Some(&table.snapshot().rows[*index]),
+                    |b| b.aria_value("Current preview"),
+                ),
+            }
+        }
+        Data(column) => return cell.child(cell_content(table, i, column, cx)),
+    };
     let cell = if let Entry::Store(i) = entry {
         let row = &table.snapshot().rows[*i];
         let path = row.path.display();
@@ -281,47 +342,44 @@ fn cell_body(
     } else {
         cell
     };
-    if col == 0 {
-        let count = table.checked(entry);
-        let mut name = format!("Select {name}");
-        let mixed =
-            matches!(entry, Entry::Group { members, .. } if count > 0 && count < members.len());
-        let state = if mixed {
-            Toggled::Mixed
-        } else if count == 0 {
-            Toggled::False
-        } else {
-            Toggled::True
-        };
-        if let Entry::Group { collapsed, .. } = entry {
-            // AccessKit macOS exposes mixed as true. Speak the exact
-            // group state too, including when the children are hidden.
-            let state = if *collapsed { "collapsed" } else { "expanded" };
-            let mixed = if mixed { "mixed · " } else { "" };
-            name.push_str(&format!(" · {state} · {mixed}{count} checked"));
-        }
-        cell.role(Role::CheckBox)
-            .aria_label(name)
-            .aria_toggled(state)
-            .when(active, |d| d.aria_active_descendant())
-            .child(checkmark(state, cx).debug_selector(move || format!("fleet-check-{i}")))
+    // Activate the source entry even if a partially clipped cell's centre
+    // is outside the viewport.
+    let press = activate.clone();
+    cell.on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
+        press(false, w, cx)
+    })
+}
+
+fn checkbox(
+    cell: gpui::Stateful<gpui::Div>,
+    table: &Table,
+    i: usize,
+    active: bool,
+    cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let entry = &table.entries()[i];
+    let count = table.checked(entry);
+    let mut name = format!("Select {}", label(table, entry));
+    let mixed = matches!(entry, Entry::Group { members, .. } if count > 0 && count < members.len());
+    let state = if mixed {
+        Toggled::Mixed
+    } else if count == 0 {
+        Toggled::False
     } else {
-        let button = cell
-            .role(Role::Button)
-            .child(cell_content(table, i, col, cx));
-        match entry {
-            Entry::Group { collapsed, .. } => {
-                let verb = if *collapsed { "Expand" } else { "Collapse" };
-                button
-                    .aria_label(format!("{verb} {name}"))
-                    .aria_expanded(!collapsed)
-            }
-            Entry::Store(index) => button.aria_label(format!("Preview {name}")).when(
-                table.preview() == Some(&table.snapshot().rows[*index]),
-                |b| b.aria_value("Current preview"),
-            ),
-        }
+        Toggled::True
+    };
+    if let Entry::Group { collapsed, .. } = entry {
+        // AccessKit macOS exposes mixed as true. Speak the exact
+        // group state too, including when the children are hidden.
+        let state = if *collapsed { "collapsed" } else { "expanded" };
+        let mixed = if mixed { "mixed · " } else { "" };
+        name.push_str(&format!(" · {state} · {mixed}{count} checked"));
     }
+    cell.role(Role::CheckBox)
+        .aria_label(name)
+        .aria_toggled(state)
+        .when(active, |d| d.aria_active_descendant())
+        .child(checkmark(state, cx).debug_selector(move || format!("fleet-check-{i}")))
 }
 
 fn navigate<A: gpui::Action>(
@@ -336,26 +394,31 @@ fn navigate<A: gpui::Action>(
 }
 
 pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    render_columns(shell, cx, COLUMNS)
+}
+
+pub(super) fn render_columns(
+    shell: &Shell,
+    cx: &mut Context<Shell>,
+    columns: &'static [(GridColumn, &str, f32)],
+) -> impl IntoElement + use<> {
     let table = &shell.fleet.table;
     let (sorted, direction) = table.sort();
-    let sort = COLUMNS
+    let sort = columns
         .iter()
-        .position(|(key, ..)| *key == sorted)
-        .map(|i| (i + 1, direction));
-    let mut headers = vec![Header::new("", px(36.))];
-    for (column, title, w) in COLUMNS {
-        let header = Header::new(title, px(w));
-        headers.push(
-            if matches!(
-                column,
-                Column::Size | Column::Nodes | Column::Relationships | Column::Checkpoint
-            ) {
+        .position(|(key, ..)| *key == Data(sorted))
+        .map(|i| (i, direction));
+    let headers: Vec<_> = columns
+        .iter()
+        .map(|&(column, title, width)| {
+            let header = Header::new(title, px(width));
+            if column.align_end() {
                 header.align_end()
             } else {
                 header
-            },
-        );
-    }
+            }
+        })
+        .collect();
     let active = table.entries().iter().position(
         |entry| matches!(entry,Entry::Store(i) if table.preview()==Some(&table.snapshot().rows[*i])),
     );
@@ -378,42 +441,14 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<
                 return div().into_any_element();
             };
             let revision = table.revision();
-            let tooltip = match entry {
-                Entry::Store(index) => {
-                    let row = &table.snapshot().rows[*index];
-                    match col {
-                        0 => Some("Select · Shift-click for a range".to_owned()),
-                        1 | 11 => Some(format!("{} · {}", row.context_name(), row.path.display())),
-                        2 => Some(context::details(row)),
-                        3 => Some(row.status_name()),
-                        _ => None,
-                    }
-                }
-                Entry::Group {
-                    key,
-                    members,
-                    collapsed,
-                } => {
-                    let action = if col == 0 {
-                        "Select"
-                    } else if *collapsed {
-                        "Expand"
-                    } else {
-                        "Collapse"
-                    };
-                    Some(format!(
-                        "{action} {} · {} databases",
-                        key.heading(),
-                        members.len()
-                    ))
-                }
-            };
+            let column = columns[col].0;
+            let tooltip = column.tooltip(table, entry);
             let activate = move |shift: bool, window: &mut Window, cx: &mut App| {
                 shell.update(cx, |shell, cx| {
                     let fleet = &mut shell.fleet;
                     window.focus(&fleet.list_focus, cx);
                     fleet.notice = None;
-                    fleet.table.click_at(revision, i, col == 0, shift);
+                    fleet.table.click_at(revision, i, column == Select, shift);
                     fleet.sync_list(true, cx);
                 });
             };
@@ -425,17 +460,9 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .when(matches!(col, 6..=9), |d| d.justify_end())
+                .when(column.align_end(), |d| d.justify_end())
                 .when_some(tooltip, |d, t| d.tooltip(Tooltip::text(t, None)))
-                .map(|cell| cell_body(cell, table, i, col, i == cursor, cx))
-                .when(col <= 1, |d| {
-                    // Activate the source entry even if a partially clipped
-                    // cell's centre is outside the viewport.
-                    let press = activate.clone();
-                    d.on_a11y_action(gpui::AccessibleAction::Click, move |_, w, cx| {
-                        press(false, w, cx)
-                    })
-                })
+                .map(|cell| cell_body(cell, table, i, column, i == cursor, cx, &activate))
                 .on_click(move |event, w, cx| activate(event.modifiers().shift, w, cx))
                 .into_any_element()
         },
@@ -466,8 +493,8 @@ pub fn render(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<
     .on_header_click(move |col, _, cx| {
         headers_owner
             .update(cx, |shell, cx| {
-                if col > 0 {
-                    shell.fleet.table.sort_by(COLUMNS[col - 1].0);
+                if let Data(column) = columns[col].0 {
+                    shell.fleet.table.sort_by(column);
                     shell.fleet.sync_list(true, cx);
                 }
             })
