@@ -5,6 +5,7 @@
 pub mod across;
 pub mod clarification;
 pub mod compare;
+pub mod compose;
 pub mod content;
 pub mod context;
 pub mod context_search;
