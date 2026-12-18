@@ -61,7 +61,7 @@ fn each_mode_pages_its_own_projections_and_decodes_the_recorded_reads() {
         })
         .unwrap();
         assert_eq!(reads.len(), projections.len() * 2);
-        for (pages, &projection) in reads.chunks_exact(2).zip(projections) {
+        for (pages, &projection) in reads.as_chunks::<2>().0.iter().zip(projections) {
             for (query, offset) in pages.iter().zip([0, 512]) {
                 assert_eq!(
                     query.statement,
