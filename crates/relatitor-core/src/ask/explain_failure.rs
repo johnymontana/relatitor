@@ -1,9 +1,9 @@
 //! The only Query inputs eligible for a correction request (#723).
-use relate_parser::{TokenType, lexer};
 use std::time::Duration;
 
 use super::Draft;
 use crate::cypher::error_position;
+use crate::engine::mask::masked_statement;
 use crate::query::QueryFailure;
 use crate::session::{Rejection, SessionError};
 
@@ -34,62 +34,10 @@ pub fn failure_question(failure: &QueryFailure) -> String {
         "Suggest a correction. Keep parameter names and use placeholders for masked values.\n\
          Query · failed {}\nStatement\n{}\nDiagnostic\n{reason}{location}",
         failure.request.kind.title(),
-        masked(statement)
+        masked_statement(statement)
+            .as_deref()
+            .unwrap_or("[incomplete or ambiguous statement masked]")
     )
-}
-
-/// Use the engine's token boundaries, including interpolated strings and
-/// non-decimal numbers. Gaps can contain comments. Never copy them verbatim.
-fn masked(statement: &str) -> String {
-    use TokenType as T;
-    let mut output = String::new();
-    let mut end = 0;
-    let mut previous_literal = false;
-    let mut previous_name = false;
-    for token in lexer::tokenize(statement) {
-        let start = token.offset as usize;
-        let next = token.end as usize;
-        if token.ty == T::EOF {
-            break;
-        }
-        let literal = matches!(
-            token.ty,
-            T::String
-                | T::InterpString
-                | T::Integer
-                | T::Float
-                | T::TRUE
-                | T::FALSE
-                | T::NULL
-                | T::INFINITY
-                | T::NAN
-                | T::ObfuscatedLiteral
-        );
-        // A broken quote can turn a value into several tokens, e.g.
-        // 'Ticket '123-private' closed'. Stop at adjacent operands before
-        // punctuation makes the rest look like ordinary query text.
-        let name = matches!(token.ty, T::Identifier | T::Parameter);
-        if token.ty == T::Error
-            || (previous_literal && (literal || name))
-            || (previous_name && literal)
-        {
-            return "[incomplete or ambiguous statement masked]".into();
-        }
-        previous_literal = literal;
-        previous_name = name;
-        let gap = &statement[end..start];
-        if !gap.is_empty() {
-            output.push(if gap.contains('\n') { '\n' } else { ' ' });
-        }
-        let text = &statement[start..next];
-        if literal || text.contains('`') {
-            output.push_str("[masked]");
-        } else {
-            output.push_str(text);
-        }
-        end = next;
-    }
-    output
 }
 
 impl Draft {
@@ -149,6 +97,16 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
     }
 
     #[test]
+    fn masks_unicode_literals_and_comments_without_losing_token_boundaries() {
+        let statement = "RETURN '東京🌏' /* 秘密 */ AS city, $name // privé\nLIMIT 12";
+        let question = failure_question(&failure(statement));
+        assert!(
+            question.contains("RETURN [masked] AS city, $name\nLIMIT [masked]"),
+            "{question}"
+        );
+    }
+
+    #[test]
     fn ambiguous_tokens_cannot_leak_a_suffix() {
         for text in [
             "RETURN 'private",
@@ -177,7 +135,7 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
 
     #[test]
     fn checks_one_reviewed_request_without_running_or_forwarding_a_new_diagnostic() {
-        use crate::ask::{AskError, Conversation, Outcome, Question};
+        use crate::ask::{AskError, CorrectionPreview, Outcome, Question};
         use crate::engine::RelateEngine;
         use crate::model::{Message, RecordedClient, RecordedReply, RecordedRequest};
         use crate::session::{Location, Session};
@@ -185,7 +143,7 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
 
         let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
         for (statement, valid) in [("RETURN $name", true), ("RETURN $name +", false)] {
-            let preview = Conversation::default().preview(
+            let mut preview = CorrectionPreview::new(
                 &session,
                 Question {
                     text: failure_question(&failure("RETURN 'Ticket '123-private' closed'")),
@@ -198,8 +156,14 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
             let client = Arc::new(RecordedClient::new([RecordedReply::text(
                 reply.to_string(),
             )]));
-            let mut turn = preview.check_correction(client.clone());
             let start = Instant::now();
+            while !preview.poll() {
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let expected = preview.preview().request().unwrap().unwrap().prompt();
+            assert!(client.take_requests().is_empty());
+            let mut turn = preview.check(client.clone()).unwrap();
             let answer = loop {
                 if let Some(answer) = turn.try_take(&session) {
                     break answer;
@@ -211,6 +175,7 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
             let [RecordedRequest::Prompt(prompt)] = &requests[..] else {
                 panic!("expected one correction request")
             };
+            assert!(prompt == &expected);
             let [Message::User(question)] = &prompt.messages[..] else {
                 panic!("expected only the failed question")
             };

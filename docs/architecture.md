@@ -719,9 +719,11 @@ With samples on, the job looks for one non-null value per property among the fir
 
 ### Failed Query corrections (issue #723)
 
-`ask::failure_question` takes the current `QueryFailure`. The engine lexer masks literals and discards comments. An ambiguous token can withhold the whole statement. The diagnostic contains only the failure class and any source position. The temporary Ask thread uses neither prior exchanges nor either data sharing switch. Changing databases drops its request and restores the prior thread.
+`ask::failure_question` takes the current `QueryFailure`, independently of the last successful result. `engine::mask::masked_statement` uses the engine lexer to remove comments and mask literals. Ambiguous input withholds the whole statement. Ask adds only the failure class and any source position to the diagnostic.
 
-`Preview::check_correction` consumes the reviewed request. It allows one generation, applies normal draft and planning checks and stops at `Suggestion` or `NeedsApproval`. The local diff compares the checked text with the current editor. Replace in editor requires that same buffer, preserves local parameter rows and records one undoable text edit. Writes use the existing edit review.
+The rail and tab select the correction’s own composer while the ordinary database thread keeps its draft, answer and graph. `CorrectionPreview::new` always reads context with an empty conversation and both sharing switches off. The correction requires a matching, completed local review before Send. Both composers use the same polling loop. Editing the correction cancels its pending turn and drops its review. Cancel or a database change discards the correction.
+
+`CorrectionPreview::check` consumes the review for one generation and shares Ask’s draft and planning checks. A rejected suggestion stops there. A clean plan yields `Suggestion` or `NeedsApproval`. Only ordinary questions can retry, run or add to history. The local diff compares the checked text with the current editor. Replace in editor requires that same buffer, preserves local parameter rows and records one undoable text edit. Writes use the existing edit review and require a separate Commit.
 
 ### Ask turns (issue #60, ADR-0032)
 

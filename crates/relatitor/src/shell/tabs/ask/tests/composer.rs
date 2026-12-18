@@ -278,7 +278,7 @@ fn ask_composer_keeps_the_answer_and_unsent_follow_up_in_tab_and_rail(cx: &mut T
                     .review
                     .as_ref()
                     .unwrap()
-                    .preview
+                    .preview()
                     .request()
                     .unwrap()
                     .unwrap();

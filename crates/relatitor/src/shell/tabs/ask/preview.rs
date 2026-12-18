@@ -1,14 +1,14 @@
 //! Inspect the next request without a model client. The read and its timer
 //! belong to this one disclosure. Closing it drops both, even during a read.
 use gpui::{Context, Task, div, prelude::*, px};
-use relatitor_core::ask::{ContextSource, Conversation, Preview, Question};
+use relatitor_core::ask::{ContextSource, Conversation, CorrectionPreview, Preview, Question};
 use relatitor_core::session::{RunOptions, Session};
 use relatitor_core::settings::{AiDataSwitches, ModelChoice};
 use relatitor_core::shell::{DatabaseId, DatabaseTab};
 use std::time::Duration;
 
 use super::{
-    Shell, choice, prepare, sharing,
+    AskTabs, Shell, Thread, choice, prepare, sharing,
     view::{column, row},
     visible,
 };
@@ -18,15 +18,85 @@ use crate::typography::{MONO, SMALL};
 use crate::ui::button::Button;
 use crate::ui::virtual_list::{VirtualList, VirtualListState};
 
+/// A correction is sendable only by consuming a local review. A normal
+/// question can also prepare its preview directly on Send.
+pub(super) enum SendIntent {
+    Question(Preview),
+    Correction(CorrectionPreview),
+}
+
+impl Thread {
+    fn question_preview(
+        &self,
+        session: &Session,
+        model: &ModelChoice,
+        question: Question,
+    ) -> Preview {
+        // Never forward a conversation to a different model or provider.
+        if self.choice.as_ref() == Some(model) {
+            self.conversation.preview(session, question)
+        } else {
+            Conversation::default().preview(session, question)
+        }
+    }
+}
+
+impl AskTabs {
+    pub(super) fn take_send_intent(
+        &mut self,
+        id: DatabaseId,
+        session: &Session,
+        model: &ModelChoice,
+        switches: AiDataSwitches,
+        options: RunOptions,
+        cx: &mut Context<Shell>,
+    ) -> Option<SendIntent> {
+        let composer = self.composer_mut(id)?;
+        if composer.running.is_some() {
+            return None;
+        }
+        let text = composer.ready_text(cx)?;
+        if let Some(review) = &composer.review {
+            if review.matches(session, model, text, switches, options) && review.preview().ready() {
+                return composer.review.take().map(|r| r.intent);
+            }
+            cx.notify();
+            return None;
+        }
+        // The global Ask action has the same review requirement as the button.
+        if self.correction(id).is_some() {
+            return None;
+        }
+        let question = Question {
+            text: text.to_owned(),
+            model: model.model.clone(),
+            switches,
+            options,
+        };
+        Some(SendIntent::Question(
+            self.threads
+                .get(&id)?
+                .question_preview(session, model, question),
+        ))
+    }
+}
+
 pub(super) struct Review {
-    pub preview: Preview,
+    intent: SendIntent,
     model: ModelChoice,
     expanded: Option<(&'static str, VirtualListState)>,
     _timer: Task<()>,
 }
 
 impl Review {
-    pub fn matches(
+    pub fn preview(&self) -> &Preview {
+        match &self.intent {
+            SendIntent::Question(preview) => preview,
+            SendIntent::Correction(preview) => preview.preview(),
+        }
+    }
+
+    fn matches(
         &self,
         session: &Session,
         model: &ModelChoice,
@@ -34,11 +104,11 @@ impl Review {
         switches: AiDataSwitches,
         options: RunOptions,
     ) -> bool {
-        let q = self.preview.question();
-        self.preview.belongs_to(session)
+        let q = self.preview().question();
+        self.preview().belongs_to(session)
             && &self.model == model
             && q.text == text
-            && q.switches == switches
+            && (matches!(self.intent, SendIntent::Correction(_)) || q.switches == switches)
             && q.options.timeout == options.timeout
             && q.options.row_limit == options.row_limit
     }
@@ -53,7 +123,7 @@ impl Shell {
         let Some(id) = self.workspace().active_id() else {
             return;
         };
-        if let Some(thread) = self.ask.threads.get_mut(&id)
+        if let Some(thread) = self.ask.composer_mut(id)
             && thread.review.take().is_none()
         {
             refresh(self, id, cx);
@@ -69,7 +139,8 @@ pub(super) fn refresh(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
     let switches = sharing(shell, id);
     let options = shell.ask_guardrails(id).run_options();
     let session = shell.route.workspace().get(id).and_then(|db| db.session());
-    let Some(thread) = shell.ask.threads.get_mut(&id) else {
+    let correction = shell.ask.correction(id).is_some();
+    let Some(thread) = shell.ask.composer_mut(id) else {
         return;
     };
     let (Some(model), Some(switches), Some(session), Some(text)) =
@@ -85,40 +156,38 @@ pub(super) fn refresh(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
         if review.matches(session, &model, text, switches, options) {
             return;
         }
-        if !review.preview.belongs_to(session)
+        if !review.preview().belongs_to(session)
             || review.model != model
-            || review.preview.question().text != text
+            || review.preview().question().text != text
         {
             thread.review = None;
             return;
         }
     }
-    let empty = Conversation::default();
-    let conversation = if thread.choice.as_ref() == Some(&model) {
-        &thread.conversation
-    } else {
-        &empty
+    let question = Question {
+        text: text.to_owned(),
+        model: model.model.clone(),
+        switches,
+        options,
     };
-    let preview = conversation.preview(
-        session,
-        Question {
-            text: text.to_owned(),
-            model: model.model.clone(),
-            switches,
-            options,
-        },
-    );
+    let intent = if correction {
+        SendIntent::Correction(CorrectionPreview::new(session, question))
+    } else {
+        SendIntent::Question(thread.question_preview(session, &model, question))
+    };
     let timer = cx.spawn(async move |this, cx| {
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(25))
                 .await;
             let done = this.update(cx, |s, cx| {
-                let Some(review) = s.ask.threads.get_mut(&id).and_then(|t| t.review.as_mut())
-                else {
+                let Some(review) = s.ask.composer_mut(id).and_then(|t| t.review.as_mut()) else {
                     return true;
                 };
-                let done = review.preview.poll();
+                let done = match &mut review.intent {
+                    SendIntent::Question(preview) => preview.poll(),
+                    SendIntent::Correction(preview) => preview.poll(),
+                };
                 if done {
                     cx.notify();
                 }
@@ -130,7 +199,7 @@ pub(super) fn refresh(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
         }
     });
     thread.review = Some(Review {
-        preview,
+        intent,
         model,
         expanded: None,
         _timer: timer,
@@ -141,7 +210,6 @@ pub(super) fn panel(
     id: DatabaseId,
     target: &str,
     review: &Review,
-    correcting: bool,
     cx: &mut Context<Shell>,
 ) -> gpui::Div {
     let mut panel = column()
@@ -153,7 +221,7 @@ pub(super) fn panel(
         .border_color(cx.theme().line)
         .bg(cx.theme().deep)
         .child(format!("Local preview · {target}"));
-    let request = match review.preview.request() {
+    let request = match review.preview().request() {
         None => return panel.child("Reading context…"),
         Some(Err(error)) => return panel.child(error.to_string()),
         Some(Ok(request)) => request,
@@ -194,7 +262,7 @@ pub(super) fn panel(
                         .disabled(count == 0)
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if let Some(review) =
-                                s.ask.threads.get_mut(&id).and_then(|t| t.review.as_mut())
+                                s.ask.composer_mut(id).and_then(|t| t.review.as_mut())
                             {
                                 review.expanded =
                                     (!expanded).then(|| (key, VirtualListState::measured(1)));
@@ -222,7 +290,7 @@ pub(super) fn panel(
     section("indexes", "Indexes", parts.indexes.len(), &|| {
         parts.indexes.join("\n")
     });
-    let switches = review.preview.question().switches;
+    let switches = review.preview().question().switches;
     if switches.sample_values {
         section("samples", "Samples", parts.samples.len(), &|| {
             parts.samples.join("\n")
@@ -263,14 +331,11 @@ pub(super) fn panel(
                 )
             },
         )
-        .child(
-            SMALL
-                .apply(div())
-                .text_color(cx.theme().muted)
-                .child(if correcting {
-                    "One request. The suggestion is checked locally and never run."
-                } else {
-                    "A repair also sends the rejected draft and its diagnostic."
-                }),
-        )
+        .child(SMALL.apply(div()).text_color(cx.theme().muted).child(
+            if matches!(review.intent, SendIntent::Correction(_)) {
+                "One request. The suggestion is checked locally and never run."
+            } else {
+                "A repair also sends the rejected draft and its diagnostic."
+            },
+        ))
 }

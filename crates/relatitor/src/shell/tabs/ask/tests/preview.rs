@@ -84,7 +84,7 @@ fn ask_preview_keyboard_in_tab_and_rail_keeps_the_draft_and_sends_only_on_reques
         assert!(cx.debug_bounds("ask-preview-text").is_none());
         let expected = shell.read_with(cx, |s, _| {
             let review = s.ask.threads[&id].review.as_ref().unwrap();
-            let request = review.preview.request().unwrap().unwrap();
+            let request = review.preview().request().unwrap().unwrap();
             assert!(request.context.samples() > 0);
             request.prompt()
         });

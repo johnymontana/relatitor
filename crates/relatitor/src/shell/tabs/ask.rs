@@ -26,6 +26,7 @@ use crate::services::AppSecrets;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::shell::{Shell, keys};
 use crate::ui::text_input::{InputEvent, TextInput};
+use preview::SendIntent;
 
 actions!(
     ask,
@@ -116,8 +117,22 @@ pub(in crate::shell) struct AskTabs {
 }
 
 impl AskTabs {
+    fn composer(&self, id: DatabaseId) -> Option<&Thread> {
+        self.correction(id)
+            .map(|c| &c.composer)
+            .or_else(|| self.threads.get(&id))
+    }
+
+    fn composer_mut(&mut self, id: DatabaseId) -> Option<&mut Thread> {
+        self.correction
+            .as_mut()
+            .filter(|c| c.id == id)
+            .map(|c| &mut c.composer)
+            .or_else(|| self.threads.get_mut(&id))
+    }
+
     pub fn showing_graph(&self, id: DatabaseId) -> bool {
-        self.threads.get(&id).is_some_and(|thread| thread.graph)
+        self.composer(id).is_some_and(|thread| thread.graph)
     }
 
     pub fn drop_for(&mut self, id: DatabaseId) {
@@ -157,20 +172,23 @@ impl Thread {
                 .multiline()
                 .placeholder("Ask about this database…")
         });
-        cx.subscribe(&field, move |shell, _, _: &InputEvent, cx| {
-            if shell.route.workspace().active_id() == Some(id) {
-                let correcting = shell.ask.correcting(id);
-                if let Some(thread) = shell.ask.threads.get_mut(&id) {
-                    if correcting {
-                        thread.stop();
-                        thread.answer = None;
-                    } else {
-                        // A sent question owns its text. Edits now belong to the next draft.
-                        thread.review = None;
-                    }
-                }
-                cx.notify();
+        cx.subscribe(&field, move |shell, field, _: &InputEvent, cx| {
+            if shell.route.workspace().active_id() != Some(id) {
+                return;
             }
+            if let Some(c) = &mut shell.ask.correction
+                && c.composer.field == field
+            {
+                c.composer.stop();
+                c.composer.answer = None;
+                c.diff = None;
+            } else if let Some(thread) = shell.ask.threads.get_mut(&id)
+                && thread.field == field
+            {
+                // A sent question owns its text. Edits now belong to the next draft.
+                thread.review = None;
+            }
+            cx.notify();
         })
         .detach();
         Self {
@@ -238,11 +256,7 @@ fn sharing(shell: &Shell, id: DatabaseId) -> Option<AiDataSwitches> {
     let PreferencesState::Loaded(prefs) = db.preferences() else {
         return None;
     };
-    Some(if shell.ask.correcting(id) {
-        AiDataSwitches::default()
-    } else {
-        prefs.ai_data
-    })
+    Some(prefs.ai_data)
 }
 
 pub(in crate::shell) fn visible(shell: &Shell) -> bool {
@@ -261,6 +275,9 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         }
     }
     if !showing {
+        if let Some(correction) = &mut shell.ask.correction {
+            correction.composer.review = None;
+        }
         return;
     }
     let Some(db) = shell
@@ -283,15 +300,17 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         shell.ask.drop_for(id);
         shell.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
     }
-    let thread = shell
-        .ask
-        .threads
-        .entry(id)
-        .or_insert_with(|| Thread::new(id, cx));
-    if replaced {
-        thread.notice = Some("The database session changed. Start a new question.".to_owned());
+    if shell.ask.correction(id).is_none() {
+        let thread = shell
+            .ask
+            .threads
+            .entry(id)
+            .or_insert_with(|| Thread::new(id, cx));
+        if replaced {
+            thread.notice = Some("The database session changed. Start a new question.".to_owned());
+        }
     }
-    if thread.review.is_some() {
+    if shell.ask.composer(id).is_some_and(|t| t.review.is_some()) {
         preview::refresh(shell, id, cx);
     }
 }
@@ -314,7 +333,7 @@ impl Shell {
                 route.toggle_ask();
             }
         });
-        if let Some(thread) = self.ask.threads.get(&id) {
+        if let Some(thread) = self.ask.composer(id) {
             window.focus(&thread.field.focus_handle(cx), cx);
         }
     }
@@ -341,7 +360,7 @@ impl Shell {
 
     pub(in crate::shell) fn stop_ask(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.route.workspace().active_id()
-            && let Some(thread) = self.ask.threads.get_mut(&id)
+            && let Some(thread) = self.ask.composer_mut(id)
         {
             thread.stop();
             cx.notify();
@@ -384,62 +403,38 @@ impl Shell {
         };
         let options = self.ask_guardrails(id).run_options();
         let saved_choice = choice(self);
-        let correcting = self.ask.correcting(id);
-        let Some(thread) = self.ask.threads.get_mut(&id) else {
+        let Some(intent) = self
+            .ask
+            .take_send_intent(id, session, &model, switches, options, cx)
+        else {
             return;
         };
-        if thread.running.is_some() {
-            return;
-        }
-        let Some(text) = thread.ready_text(cx).map(str::to_owned) else {
-            return;
-        };
-        let reviewed = if let Some(review) = thread.review.as_ref() {
-            if !review.matches(session, &model, &text, switches, options) || !review.preview.ready()
-            {
-                cx.notify();
-                return;
+        let turn = match intent {
+            SendIntent::Correction(review) => {
+                let Some(turn) = review.check(client) else {
+                    return;
+                };
+                turn
             }
-            thread.review.take()
-        } else if correcting {
-            // Even the global Ask action must wait for a local review.
-            return;
-        } else {
-            None
-        };
-        if thread.choice.as_ref() != Some(&model) {
-            // Never forward a conversation to a different model or provider.
-            thread.conversation = Conversation::default();
-            thread.questions.clear();
-        }
-        thread.choice = Some(model.clone());
-        let turn = if let Some(review) = reviewed {
-            if correcting {
-                review.preview.check_correction(client)
-            } else {
-                review.preview.start(client)
+            SendIntent::Question(preview) => {
+                let thread = self.ask.threads.get_mut(&id).expect("ordinary question");
+                if thread.choice.as_ref() != Some(&model) {
+                    thread.conversation = Conversation::default();
+                    thread.questions.clear();
+                }
+                thread.choice = Some(model);
+                thread.field.update(cx, |input, cx| input.set_text("", cx));
+                thread.questions.push(preview.question().text.clone());
+                thread.table = None;
+                thread.graph = false;
+                self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
+                preview.start(client)
             }
-        } else {
-            thread.conversation.start(
-                session,
-                client,
-                Question {
-                    text: text.clone(),
-                    model: model.model,
-                    switches,
-                    options,
-                },
-            )
         };
-        if !correcting {
-            thread.field.update(cx, |input, cx| input.set_text("", cx));
-            thread.questions.push(text);
-        }
+        let thread = self.ask.composer_mut(id).expect("selected composer");
         thread.expanded = None;
         thread.show_diagnostics = false;
         thread.answer = None;
-        thread.table = None;
-        thread.graph = false;
         thread.notice = None;
         let timer = cx.spawn(async move |this, cx| {
             loop {
@@ -460,9 +455,6 @@ impl Shell {
             saved_choice,
             _timer: timer,
         });
-        if !correcting {
-            self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
-        }
         cx.notify();
     }
 
@@ -473,8 +465,7 @@ impl Shell {
         let id = db.id();
         let Some(answer) = self
             .ask
-            .threads
-            .get(&id)
+            .composer(id)
             .and_then(|thread| thread.answer.as_ref())
         else {
             return;
@@ -519,7 +510,7 @@ impl Shell {
             .active()
             .filter(|db| db.id() == id)
             .and_then(|db| db.session());
-        let Some(thread) = self.ask.threads.get_mut(&id) else {
+        let Some(thread) = self.ask.composer_mut(id) else {
             return false;
         };
         let Some(running) = thread.running.as_mut() else {
@@ -560,15 +551,21 @@ impl Shell {
         } else if answer.outcome.is_err() {
             thread.expanded = Some(answer.trace.attempts.len());
         }
+        thread.answer = Some(answer);
         if let Some(correction) = &mut self.ask.correction
             && correction.id == id
-            && let Some(draft) = answer.trace.final_draft()
             && let Some(tab) = self.query.get(id)
         {
-            let editor = tab.editor.read(cx).text();
-            correction.diff = Some((editor.to_owned(), draft.correction_diff(editor)));
+            correction.diff = correction
+                .composer
+                .answer
+                .as_ref()
+                .and_then(|answer| answer.trace.final_draft())
+                .map(|draft| {
+                    let editor = tab.editor.read(cx).text();
+                    (editor.to_owned(), draft.correction_diff(editor))
+                });
         }
-        thread.answer = Some(answer);
         if let Some(graph) = graph {
             self.set_graph(id, DatabaseTab::Ask, graph, cx);
         }

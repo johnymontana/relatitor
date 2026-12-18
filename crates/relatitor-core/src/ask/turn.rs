@@ -168,6 +168,29 @@ pub enum Progress {
     Finished,
 }
 
+enum Purpose {
+    Question,
+    Correction,
+}
+
+/// The shared draft and planner checks stop here. Only a normal question
+/// can send feedback to the model or execute a checked read.
+enum Checked {
+    Rejected(String),
+    Read,
+    Write,
+}
+
+impl Checked {
+    fn suggestion(self) -> Result<Outcome, AskError> {
+        match self {
+            Self::Rejected(_) => Err(AskError::SuggestionRejected),
+            Self::Read => Ok(Outcome::Suggestion),
+            Self::Write => Ok(Outcome::NeedsApproval),
+        }
+    }
+}
+
 enum Stage {
     Context(ContextRead),
     Generate(mpsc::Receiver<Result<Attempt, ModelError>>),
@@ -187,7 +210,7 @@ pub struct Turn {
     started: Instant,
     stage_started: Instant,
     trace: Trace,
-    check_only: bool,
+    purpose: Purpose,
 }
 
 impl Conversation {
@@ -311,20 +334,16 @@ impl Preview {
         )
     }
 
-    /// A Query correction approves one request only. No automatic follow-up
-    /// can forward a new diagnostic, and even a clean read stops at EXPLAIN.
-    pub fn check_correction(self, client: Arc<dyn ModelClient>) -> Turn {
-        let mut turn = self.start(client);
-        turn.check_only = true;
-        turn
-    }
-
     /// Use the reviewed bytes even when a live database subsequently changes.
     pub fn start(self, client: Arc<dyn ModelClient>) -> Turn {
+        self.turn(client, Purpose::Question)
+    }
+
+    fn turn(self, client: Arc<dyn ModelClient>, purpose: Purpose) -> Turn {
         let now = Instant::now();
         Turn {
             conversation: self.conversation,
-            check_only: false,
+            purpose,
             client,
             trace: Trace {
                 options: self.question.options,
@@ -336,6 +355,33 @@ impl Preview {
             started: now,
             stage_started: now,
         }
+    }
+}
+
+/// A one-shot Query correction. Neither the database's sharing preferences
+/// nor an existing conversation may supply data to this preview.
+pub struct CorrectionPreview(Preview);
+
+impl CorrectionPreview {
+    pub fn new(session: &Session, mut question: Question) -> Self {
+        question.switches = AiDataSwitches::default();
+        Self(Conversation::default().preview(session, question))
+    }
+
+    pub fn poll(&mut self) -> bool {
+        self.0.poll()
+    }
+
+    /// Borrow for local review only. The underlying preview cannot be moved
+    /// out to run as an ordinary question.
+    pub fn preview(&self) -> &Preview {
+        &self.0
+    }
+
+    pub fn check(self, client: Arc<dyn ModelClient>) -> Option<Turn> {
+        self.0
+            .ready()
+            .then(|| self.0.turn(client, Purpose::Correction))
     }
 }
 
@@ -425,25 +471,6 @@ impl Turn {
         };
         self.stage = Stage::Done;
         self.trace.total_time = self.started.elapsed();
-        if let Ok(result) = &outcome
-            && !self.check_only
-        {
-            let statement = self
-                .trace
-                .context
-                .as_ref()
-                .filter(|context| context.rows() == 0 && context.samples() == 0)
-                .and_then(|_| self.trace.final_draft())
-                .map(|draft| draft.statement.clone());
-            self.conversation.history.push(Exchange {
-                question: std::mem::take(&mut self.question.text),
-                statement,
-            });
-            self.conversation.latest = match result {
-                Outcome::Rows(rows) => Some(Arc::clone(rows)),
-                Outcome::NeedsApproval | Outcome::Suggestion => None,
-            };
-        }
         Some(Answer {
             trace: std::mem::take(&mut self.trace),
             outcome,
@@ -452,6 +479,58 @@ impl Turn {
     }
 
     fn advance(&mut self, session: &Session) -> Result<Option<Outcome>, AskError> {
+        match self.purpose {
+            Purpose::Correction => self.check(session)?.map(Checked::suggestion).transpose(),
+            Purpose::Question => self.advance_question(session),
+        }
+    }
+
+    fn advance_question(&mut self, session: &Session) -> Result<Option<Outcome>, AskError> {
+        let result = if let Stage::Run(job) = &mut self.stage {
+            let Some(result) = job.try_take() else {
+                return Ok(None);
+            };
+            self.trace.run_time = Some(self.stage_started.elapsed());
+            Outcome::Rows(Arc::new(result.map_err(AskError::Session)?))
+        } else {
+            match self.check(session)? {
+                None => return Ok(None),
+                Some(Checked::Rejected(reason)) => {
+                    self.generate(Some(reason))?;
+                    return Ok(None);
+                }
+                Some(Checked::Read) => {
+                    let draft = self.trace.final_draft().expect("checked read");
+                    self.stage_started = Instant::now();
+                    self.stage = Stage::Run(session.run(
+                        draft.statement.clone(),
+                        draft.params.clone(),
+                        self.question.options,
+                    ));
+                    return Ok(None);
+                }
+                Some(Checked::Write) => Outcome::NeedsApproval,
+            }
+        };
+        let statement = self
+            .trace
+            .context
+            .as_ref()
+            .filter(|context| context.rows() == 0 && context.samples() == 0)
+            .and_then(|_| self.trace.final_draft())
+            .map(|draft| draft.statement.clone());
+        self.conversation.history.push(Exchange {
+            question: std::mem::take(&mut self.question.text),
+            statement,
+        });
+        self.conversation.latest = match &result {
+            Outcome::Rows(rows) => Some(Arc::clone(rows)),
+            Outcome::NeedsApproval | Outcome::Suggestion => None,
+        };
+        Ok(Some(result))
+    }
+
+    fn check(&mut self, session: &Session) -> Result<Option<Checked>, AskError> {
         match &mut self.stage {
             Stage::Context(read) => {
                 read.poll();
@@ -473,7 +552,7 @@ impl Turn {
                 self.trace.attempts.push(attempt);
                 let last = self.trace.attempts.last().unwrap();
                 match &last.draft {
-                    Err(reason) => self.generate(Some(reason.instruction.clone()))?,
+                    Err(reason) => return Ok(Some(Checked::Rejected(reason.instruction.clone()))),
                     Ok(draft) => {
                         self.stage_started = Instant::now();
                         self.stage = Stage::Explain(
@@ -489,12 +568,11 @@ impl Turn {
                 let last = self.trace.attempts.last_mut().unwrap();
                 last.explain_time = Some(self.stage_started.elapsed());
                 let explained = last.explain.insert(result);
-                match explained {
+                let checked = match explained {
                     // Only a statement diagnostic is feedback. Storage errors,
                     // paths, runtime errors and cancellation stay on the device.
                     Err(SessionError::Rejected { message, .. }) => {
-                        let feedback = message.clone();
-                        self.generate(Some(feedback))?
+                        Checked::Rejected(message.clone())
                     }
                     Err(other) => return Err(AskError::Session(other.clone())),
                     Ok(plan) if plan.notifications.iter().any(Notification::is_warning) => {
@@ -503,46 +581,21 @@ impl Turn {
                             .iter()
                             .filter(|n| n.is_warning())
                             .collect();
-                        let feedback =
-                            serde_json::to_string(&warnings).expect("notifications serialize");
-                        self.generate(Some(feedback))?;
+                        Checked::Rejected(
+                            serde_json::to_string(&warnings).expect("notifications serialize"),
+                        )
                     }
-                    Ok(plan) if plan.query_kind.writes() => {
-                        return Ok(Some(Outcome::NeedsApproval));
-                    }
-                    Ok(_) if self.check_only => return Ok(Some(Outcome::Suggestion)),
-                    Ok(_) => {
-                        let draft = last
-                            .draft
-                            .as_ref()
-                            .expect("only valid drafts reach Explain");
-                        self.stage_started = Instant::now();
-                        self.stage = Stage::Run(session.run(
-                            draft.statement.clone(),
-                            draft.params.clone(),
-                            self.question.options,
-                        ));
-                    }
-                }
-            }
-            Stage::Run(job) => {
-                let Some(result) = job.try_take() else {
-                    return Ok(None);
+                    Ok(plan) if plan.query_kind.writes() => Checked::Write,
+                    Ok(_) => Checked::Read,
                 };
-                self.trace.run_time = Some(self.stage_started.elapsed());
-                return Ok(Some(Outcome::Rows(Arc::new(
-                    result.map_err(AskError::Session)?,
-                ))));
+                return Ok(Some(checked));
             }
-            Stage::Done => unreachable!(),
+            Stage::Run(_) | Stage::Done => unreachable!(),
         }
         Ok(None)
     }
 
     fn generate(&mut self, correction: Option<String>) -> Result<(), AskError> {
-        if self.check_only && correction.is_some() {
-            return Err(AskError::SuggestionRejected);
-        }
         if self.trace.attempts.len() == MAX_ATTEMPTS {
             return Err(AskError::AttemptsExhausted);
         }
