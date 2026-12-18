@@ -62,6 +62,21 @@ pub struct Totals {
     pub stopped: usize,
 }
 
+/// One target's virtual entries in a layout. A pending target has a
+/// zero-width span, as does an empty success in the flat table.
+#[derive(Clone, Copy, Default)]
+struct Span {
+    start: usize,
+    heading: bool,
+    rows: usize,
+}
+
+impl Span {
+    fn end(self) -> usize {
+        self.start + usize::from(self.heading) + self.rows
+    }
+}
+
 #[derive(Clone)]
 pub struct Target {
     pub path: PathBuf,
@@ -72,11 +87,15 @@ pub struct Target {
     collapsed: bool,
     /// From a column in the union to a column in this store.
     columns: BTreeMap<usize, usize>,
-    start: usize,
-    group_start: usize,
+    flat: Span,
+    grouped: Span,
 }
 
 impl Target {
+    fn span(&self, grouped: bool) -> Span {
+        if grouped { self.grouped } else { self.flat }
+    }
+
     /// Display only. The run keeps the letter and context name it started
     /// with, even if the next selection or a Fleet correction changes.
     pub fn name(&self) -> &str {
@@ -125,8 +144,6 @@ pub enum Entry {
 pub struct Stack {
     targets: Vec<Target>,
     columns: Vec<String>,
-    group_len: usize,
-    len: usize,
 }
 
 pub(super) fn unique_title(name: &str, used: &mut BTreeSet<String>) -> String {
@@ -151,15 +168,13 @@ impl Stack {
                 collapsed: false,
                 result: None,
                 columns: BTreeMap::new(),
-                start: 0,
-                group_start: 0,
+                flat: Span::default(),
+                grouped: Span::default(),
             })
             .collect();
         Self {
             targets,
             columns: vec!["database".into()],
-            group_len: 0,
-            len: 0,
         }
     }
 
@@ -221,23 +236,24 @@ impl Stack {
     /// Pending targets have no entry yet. A problem uses its heading
     /// instead of a data row. Even an empty success has a grouped heading.
     fn offsets(&mut self) {
-        self.len = 0;
-        self.group_len = 0;
+        let (mut flat, mut grouped) = (0, 0);
         for target in &mut self.targets {
-            target.start = self.len;
-            target.group_start = self.group_len;
-            if target.progress.pending() {
-                continue;
-            }
-            self.group_len += 1;
-            if let Progress::Done { shown, .. } = target.progress {
-                self.len += shown;
-                if !target.collapsed {
-                    self.group_len += shown;
-                }
-            } else {
-                self.len += 1;
-            }
+            let rows = match target.progress {
+                Progress::Done { shown, .. } => shown,
+                _ => 0,
+            };
+            target.flat = Span {
+                start: flat,
+                heading: target.progress.problem(),
+                rows,
+            };
+            target.grouped = Span {
+                start: grouped,
+                heading: !target.progress.pending(),
+                rows: if target.collapsed { 0 } else { rows },
+            };
+            flat = target.flat.end();
+            grouped = target.grouped.end();
         }
     }
 
@@ -276,29 +292,25 @@ impl Stack {
     }
     /// Virtual table entries, including status rows and any group headings.
     pub fn len(&self, grouped: bool) -> usize {
-        if grouped { self.group_len } else { self.len }
+        self.targets.last().map_or(0, |t| t.span(grouped).end())
     }
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len(false) == 0
     }
 
     pub fn entry(&self, index: usize, grouped: bool) -> Option<Entry> {
-        if index >= self.len(grouped) {
-            return None;
-        }
-        let start = |t: &Target| if grouped { t.group_start } else { t.start };
+        // The first span ending after this index skips all empty spans.
         let i = self
             .targets
-            .partition_point(|t| start(t) <= index)
-            .checked_sub(1)?;
-        let target = &self.targets[i];
-        let offset = index - start(target);
-        if offset == 0 && (grouped || target.progress.problem()) {
+            .partition_point(|t| t.span(grouped).end() <= index);
+        let span = self.targets.get(i)?.span(grouped);
+        let offset = index - span.start;
+        if span.heading && offset == 0 {
             return Some(Entry::Group(i));
         }
         Some(Entry::Row {
             target: i,
-            row: offset - usize::from(grouped),
+            row: offset - usize::from(span.heading),
         })
     }
 
@@ -503,15 +515,24 @@ mod tests {
     fn across_groups_offset_only_visible_rows_as_targets_finish() {
         use Entry::{Group, Row};
         let mut stack = Stack::new(&[row("a"), row("b"), row("c"), row("d"), row("e")]);
-        let entries = |stack: &Stack, grouped| {
-            let count = stack.len(grouped);
-            assert_eq!(stack.entry(count, grouped), None);
-            (0..count)
-                .map(|i| stack.entry(i, grouped).unwrap())
-                .collect::<Vec<_>>()
+        let check = |stack: &Stack, flat: &[Entry], grouped: &[Entry]| {
+            assert_eq!(stack.is_empty(), flat.is_empty());
+            for (grouped, expected) in [(false, flat), (true, grouped)] {
+                assert_eq!(stack.len(grouped), expected.len());
+                for i in 0..=expected.len() + 1 {
+                    assert_eq!(
+                        stack.entry(i, grouped),
+                        expected.get(i).copied(),
+                        "index {i}, grouped {grouped}"
+                    );
+                }
+            }
         };
         stack.reading(0);
+        check(&stack, &[], &[]);
         stack.finish(3, Err(SessionError::Locked { path: "d".into() }));
+        stack.align();
+        check(&stack, &[Group(3)], &[Group(3)]);
         let mut data = result(&["v"], &[5]);
         data.rows.push(vec![Value::Integer(6)]);
         data.kept_rows = 2;
@@ -521,39 +542,61 @@ mod tests {
         stack.align();
         let first = Row { target: 2, row: 0 };
         let second = Row { target: 2, row: 1 };
-        assert_eq!(entries(&stack, true), [Group(2), first, second, Group(3)]);
+        let flat = [first, second, Group(3)];
+        check(&stack, &flat, &[Group(2), first, second, Group(3)]);
         stack.toggle_group(2);
-        assert_eq!(entries(&stack, true), [Group(2), Group(3)]);
-        assert_eq!(entries(&stack, false), [first, second, Group(3)]);
+        check(&stack, &flat, &[Group(2), Group(3)]);
 
         let mut empty = result(&["v"], &[]);
         empty.rows.clear();
         empty.kept_rows = 0;
         empty.total_rows = 0;
         stack.finish(0, Ok(empty));
+        stack.align();
+        check(&stack, &flat, &[Group(0), Group(2), Group(3)]);
         stack.finish(1, Err(SessionError::Closed));
-        stack.finish(4, Ok(result(&["v"], &[8])));
+        stack.align();
+        check(
+            &stack,
+            &[Group(1), first, second, Group(3)],
+            &[Group(0), Group(1), Group(2), Group(3)],
+        );
+        stack.finish(4, Ok(result(&["other"], &[8])));
         stack.align();
         let last = Row { target: 4, row: 0 };
-        assert_eq!(
-            entries(&stack, true),
-            [Group(0), Group(1), Group(2), Group(3), Group(4), last]
-        );
-        assert_eq!(
-            entries(&stack, false),
-            [Group(1), first, second, Group(3), last]
+        let flat = [Group(1), first, second, Group(3), last];
+        check(
+            &stack,
+            &flat,
+            &[Group(0), Group(1), Group(2), Group(3), Group(4), last],
         );
         for i in 0..5 {
             assert_eq!(stack.cell(Group(i), 1), None);
         }
         assert_eq!(stack.targets()[2].progress.label(), "First 2 of 4 rows");
         let export = stack.export_csv(false);
+        assert!(export.ends_with("C · c,Data,5,\nC · c,Data,6,\nE · e,Data,,8\n"));
         let counts = stack.totals();
-        assert_eq!(stack.cell(second, 1), Some(&Value::Integer(6)));
-        stack.toggle_group(2);
         assert_eq!(
-            entries(&stack, true),
-            [
+            counts,
+            Totals {
+                shown: 3,
+                total: 5,
+                succeeded: 3,
+                failed: 1,
+                locked: 1,
+                ..Totals::default()
+            }
+        );
+        assert_eq!(stack.cell(second, 0), Some(&Value::String("C · c".into())));
+        assert_eq!(stack.cell(second, 1), Some(&Value::Integer(6)));
+        assert_eq!(stack.cell(second, 2), Some(&Value::Null));
+        assert_eq!(stack.cell(last, 1), Some(&Value::Null));
+        stack.toggle_group(2);
+        check(
+            &stack,
+            &flat,
+            &[
                 Group(0),
                 Group(1),
                 Group(2),
@@ -561,8 +604,8 @@ mod tests {
                 second,
                 Group(3),
                 Group(4),
-                last
-            ]
+                last,
+            ],
         );
         assert_eq!(stack.totals(), counts);
         assert_eq!(stack.export_csv(false), export);
