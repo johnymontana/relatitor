@@ -1,7 +1,10 @@
 //! The wrapping input keeps GPUI's measured layout for the caret, pointer,
 //! vertical movement and the platform input method. Soft breaks never enter
 //! the buffer, so reflow leaves the selection alone.
-use gpui::{HighlightStyle, ScrollHandle, StyledText, TextLayout, canvas};
+use gpui::{
+    ElementInputHandler, HighlightStyle, ScrollHandle, StyledText, TextLayout, UnderlineStyle,
+    canvas, fill,
+};
 
 use super::*;
 
@@ -43,6 +46,30 @@ impl Wrapped {
             start,
             point(right, start.y + layout.line_height()),
         ))
+    }
+
+    /// Reveal after reflow, movement or editing while preserving manual scrolling
+    /// between those events. Returns whether the new scroll offset needs a frame.
+    fn install_layout(
+        &mut self,
+        layout: TextLayout,
+        viewport: Bounds<Pixels>,
+        caret: Bounds<Pixels>,
+    ) -> bool {
+        let old = self.layout.replace(layout);
+        if !std::mem::take(&mut self.reveal)
+            && old.is_some_and(|layout| layout.bounds().size.width == viewport.size.width)
+        {
+            return false;
+        }
+        let delta = (viewport.top() - caret.top()).max(px(0.))
+            + (viewport.bottom() - caret.bottom()).min(px(0.));
+        if delta == px(0.) {
+            return false;
+        }
+        let offset = self.scroll.offset();
+        self.scroll.set_offset(point(offset.x, offset.y + delta));
+        true
     }
 
     pub(super) fn render(
@@ -121,22 +148,10 @@ impl Wrapped {
                             window.paint_quad(fill(caret, cx.theme().accent));
                         }
                         field.update(cx, |input, _| {
-                            let Mode::Multiline(wrapped) = &mut input.mode else {
-                                return;
-                            };
-                            let old = wrapped.layout.replace(layout);
-                            // Only reveal after reflow, a move or an edit. Scrolling
-                            // by hand must not snap back to the insertion point.
-                            if std::mem::take(&mut wrapped.reveal)
-                                || old.is_none_or(|l| l.bounds().size.width != viewport.size.width)
+                            if let Mode::Multiline(wrapped) = &mut input.mode
+                                && wrapped.install_layout(layout, viewport, caret)
                             {
-                                let delta = (viewport.top() - caret.top()).max(px(0.))
-                                    + (viewport.bottom() - caret.bottom()).min(px(0.));
-                                if delta != px(0.) {
-                                    let offset = wrapped.scroll.offset();
-                                    wrapped.scroll.set_offset(point(offset.x, offset.y + delta));
-                                    window.request_animation_frame();
-                                }
+                                window.request_animation_frame();
                             }
                         });
                     },
@@ -181,5 +196,54 @@ impl TextInput {
             self.buffer.move_to(offset);
         }
         self.moved(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::text_input::tests::focused_input;
+    use relatitor_core::settings::ThemeChoice;
+
+    fn paint_scroll_correction(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn caret_stays_visible_after_reflow_and_movement(cx: &mut gpui::TestAppContext) {
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let mut app = cx.new_app();
+            let text = "One two three four five six seven eight nine ten ".repeat(12);
+            let (input, cx) = focused_input(&mut app, theme, |i| i.multiline().text_value(&text));
+            let assert_visible = |i: &TextInput, at_end: bool| {
+                let Mode::Multiline(wrapped) = &i.mode else {
+                    unreachable!()
+                };
+                let offset = i.buffer.cursor();
+                assert_eq!(offset, if at_end { text.len() } else { 0 });
+                let caret = wrapped.bounds(offset..offset).unwrap();
+                let view = wrapped.scroll.bounds();
+                assert!(
+                    view.top() <= caret.top() && caret.bottom() <= view.bottom(),
+                    "{theme:?}, end={at_end}, caret {caret:?}, viewport {view:?}, offset {:?}",
+                    wrapped.scroll.offset()
+                );
+                if at_end {
+                    assert!(wrapped.scroll.offset().y < px(0.));
+                }
+            };
+
+            cx.simulate_resize(size(px(250.), px(260.)));
+            paint_scroll_correction(cx);
+            input.read_with(cx, |i, _| assert_visible(i, true));
+            cx.simulate_resize(size(px(145.), px(260.)));
+            paint_scroll_correction(cx);
+            input.read_with(cx, |i, _| assert_visible(i, true));
+            cx.simulate_keystrokes("home");
+            paint_scroll_correction(cx);
+            input.read_with(cx, |i, _| assert_visible(i, false));
+        }
     }
 }
