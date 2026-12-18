@@ -8,6 +8,7 @@ pub(super) use trace::diagnostic;
 
 use gpui::{AnyElement, Bounds, Context, Window, canvas, div, fill, point, prelude::*, px, size};
 use relatitor_core::ask::Outcome;
+use relatitor_core::result::rows_words;
 use relatitor_core::settings::AiDataSwitches;
 use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenDatabase, OpenState};
 
@@ -41,10 +42,7 @@ pub(super) fn disclosure(switches: AiDataSwitches) -> String {
 }
 
 pub(super) fn rows_shown(count: usize) -> String {
-    format!(
-        "{} shown",
-        super::super::query::views::table::rows_words(count)
-    )
+    format!("{} shown", rows_words(count))
 }
 
 pub(in crate::shell) fn render(

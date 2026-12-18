@@ -9,6 +9,7 @@ use relatitor_core::fleet::{
 use relatitor_core::result::Value;
 use relatitor_core::session::Params;
 use relatitor_core::settings::Guardrails;
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 fn fixtures() -> Option<Vec<Row>> {
@@ -226,4 +227,72 @@ fn a_timeout_is_one_labelled_row() {
         }
     );
     assert_eq!(run.stack().targets()[0].progress, Progress::TimedOut);
+}
+
+#[test]
+fn partial_exports_keep_ordered_columns_typed_rows_and_all_sources() {
+    let Some(mut rows) = fixtures() else {
+        return;
+    };
+    rows.truncate(2);
+    for row in &mut rows {
+        row.context.correction = Some("Shared, context".into());
+    }
+    rows[1].status = Status::WriterActive;
+    let mut run = Across::start(
+        &rows,
+        None,
+        "UNWIND [1, 2, 3] AS n RETURN n AS database, $text AS path, null AS status",
+        parameters(r#"{"text":"say \"yes\",\tplease\n"}"#).unwrap(),
+        Guardrails {
+            row_limit: 2,
+            ..Guardrails::default()
+        },
+    )
+    .unwrap();
+    wait(&mut run);
+
+    let stack = run.stack();
+    let selected = BTreeSet::from([Entry::Row { target: 0, row: 1 }]);
+    assert_eq!(
+        stack.copy_tsv(&selected, false),
+        concat!(
+            "database\tstatus\tdatabase (2)\tpath\tstatus (2)\n",
+            "A · Shared, context\tPartial · First 2 of 3 rows\t\t\t\n",
+            "B · Shared, context\tPartial · Locked\t\t\t\n",
+            "A · Shared, context\tData\t2\tsay \"yes\",\\tplease\\n\t\n",
+        )
+    );
+    let csv = stack.export_csv(false);
+    assert!(
+        csv.contains(concat!(
+            "\"A · Shared, context\",Data,1,\"say \"\"yes\"\",\\tplease\n\",\n",
+            "\"A · Shared, context\",Data,2,\"say \"\"yes\"\",\\tplease\n\",\n",
+        )),
+        "{csv:?}"
+    );
+    let csv = stack.export_csv(true);
+    assert!(csv.starts_with("database,status,path (2),database (2),path,status (2)\n"));
+    assert!(csv.contains(rows[1].path.to_str().unwrap()));
+    assert!(
+        !stack
+            .copy_tsv(&selected, false)
+            .contains(rows[1].path.to_str().unwrap())
+    );
+
+    for paths in [false, true] {
+        let report: serde_json::Value = serde_json::from_str(&stack.export_json(paths)).unwrap();
+        assert_eq!(report["partial"], true);
+        assert_eq!(report["coverage"][1]["database"], "B · Shared, context");
+        assert_eq!(report["coverage"][1]["status"], "Locked");
+        assert_eq!(report["coverage"][1].get("path").is_some(), paths);
+        assert_eq!(report["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(report["rows"][1]["database"], "A · Shared, context");
+        assert_eq!(report["rows"][1]["values"]["database (2)"]["value"], 2);
+        assert_eq!(
+            report["rows"][1]["values"]["path"]["value"],
+            "say \"yes\",\tplease\n"
+        );
+        assert_eq!(report["rows"][1]["values"]["status (2)"]["type"], "NULL");
+    }
 }

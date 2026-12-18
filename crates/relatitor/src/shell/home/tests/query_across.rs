@@ -343,8 +343,25 @@ fn across_export_reviews_the_frozen_run_and_saves_from_the_keyboard(cx: &mut Tes
                 .is_some()
         );
         assert!(cx.debug_bounds("Copy all").is_some());
+        click(cx, "Copy all", false);
+        let copied = cx.update(|_, cx| ui::text_clipboard::read(cx)).unwrap();
+        assert_eq!(copied.lines().next(), Some("database\tstatus\treplacement"));
+        assert!(!copied.contains(locked.to_str().unwrap()));
+
+        click(cx, "across-export-paths", false);
+        click(cx, "Copy all", false);
+        let copied = cx.update(|_, cx| ui::text_clipboard::read(cx)).unwrap();
+        assert!(copied.contains(locked.to_str().unwrap()));
         press("escape", cx);
         assert!(cx.debug_bounds("across-export-preview").is_none());
+
+        click(cx, "across-export", false);
+        click(cx, "Copy all", false);
+        let copied = cx.update(|_, cx| ui::text_clipboard::read(cx)).unwrap();
+        assert_eq!(copied.lines().next(), Some("database\tstatus\treplacement"));
+        assert!(copied.contains("A · Agent\tPartial · Locked\t"));
+        assert!(!copied.contains(locked.to_str().unwrap()));
+        press("escape", cx);
     }
 }
 

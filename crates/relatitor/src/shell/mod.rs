@@ -33,6 +33,7 @@ mod about;
 mod chrome;
 mod database_menu;
 mod edit;
+mod export;
 #[cfg(test)]
 #[path = "../../../relatitor-core/tests/support/fleet.rs"]
 mod fleet_test;

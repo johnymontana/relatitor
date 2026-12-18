@@ -2,9 +2,10 @@
 //! grouping. Coverage is always about the original run, even for a copy
 //! of just the checked rows.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer, ser::SerializeMap};
 
 use super::{Entry, Progress, Stack, Target, stack::unique_title};
 use crate::result::{
@@ -63,48 +64,70 @@ impl Stack {
         separator: &str,
         escape: fn(&str) -> String,
     ) -> String {
-        let columns = self.data_columns();
-        let mut header = vec!["database".to_owned(), "status".to_owned()];
+        enum Column<'a> {
+            Database,
+            Status,
+            Path(String),
+            Data(usize, &'a str),
+        }
+
+        let mut columns = vec![Column::Database, Column::Status];
         if paths {
-            header.push(unique_title(
+            columns.push(Column::Path(unique_title(
                 "path",
                 &mut self.columns().iter().cloned().collect(),
-            ));
+            )));
         }
-        header.extend(columns.iter().map(|name| escape(name)));
-        let mut text = header.join(separator);
-        text.push('\n');
-        let mut record = |source: &Target, status: &str, entry: Option<Entry>| {
-            text.push_str(&escape(source.name()));
-            text.push_str(separator);
-            text.push_str(&escape(status));
-            if paths {
-                text.push_str(separator);
-                text.push_str(&escape(&source.path.to_string_lossy()));
-            }
-            for i in 1..=columns.len() {
-                text.push_str(separator);
-                if let Some(value) = entry.and_then(|e| self.cell(e, i)) {
-                    text.push_str(&escape(&cell_text(value)));
+        columns.extend(
+            self.data_columns()
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Column::Data(i + 1, name)),
+        );
+        let mut text = String::new();
+        let mut write_record = |cells: &mut dyn Iterator<Item = Cow<'_, str>>| {
+            for (i, value) in cells.enumerate() {
+                if i > 0 {
+                    text.push_str(separator);
                 }
+                text.push_str(&escape(&value));
             }
             text.push('\n');
         };
+        write_record(&mut columns.iter().map(|column| {
+            Cow::Borrowed(match column {
+                Column::Database => "database",
+                Column::Status => "status",
+                Column::Path(name) => name.as_str(),
+                Column::Data(_, name) => name,
+            })
+        }));
         let coverage = if self.partial() {
             "Partial"
         } else {
             "Complete"
         };
         for source in self.targets() {
-            record(
-                source,
-                &format!("{coverage} · {}", source.coverage_label()),
-                None,
-            );
+            let status = format!("{coverage} · {}", source.coverage_label());
+            write_record(&mut columns.iter().map(|column| match column {
+                Column::Database => Cow::Borrowed(source.name()),
+                Column::Status => Cow::Borrowed(status.as_str()),
+                Column::Path(_) => source.path.to_string_lossy(),
+                Column::Data(..) => Cow::Borrowed(""),
+            }));
         }
         for (entry, source) in self.data_rows() {
             if selected.is_empty() || selected.contains(&entry) {
-                record(source, "Data", Some(entry));
+                write_record(&mut columns.iter().map(|column| {
+                    match column {
+                        Column::Database => Cow::Borrowed(source.name()),
+                        Column::Status => Cow::Borrowed("Data"),
+                        Column::Path(_) => source.path.to_string_lossy(),
+                        Column::Data(i, _) => self
+                            .cell(entry, *i)
+                            .map_or(Cow::Borrowed(""), |value| Cow::Owned(cell_text(value))),
+                    }
+                }));
             }
         }
         text
@@ -118,18 +141,49 @@ impl Stack {
             database: &'a str,
             status: String,
             #[serde(skip_serializing_if = "Option::is_none")]
-            path: Option<std::borrow::Cow<'a, str>>,
+            path: Option<Cow<'a, str>>,
         }
         #[derive(Serialize)]
         struct Row<'a> {
             database: &'a str,
-            values: BTreeMap<&'a str, &'a Value>,
+            values: Values<'a>,
         }
         #[derive(Serialize)]
         struct Report<'a> {
             partial: bool,
             coverage: Vec<Coverage<'a>>,
-            rows: Vec<Row<'a>>,
+            rows: Rows<'a>,
+        }
+        struct Rows<'a> {
+            stack: &'a Stack,
+            columns: &'a [(usize, &'a String)],
+        }
+        impl Serialize for Rows<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_seq(self.stack.data_rows().map(|(entry, source)| Row {
+                    database: source.name(),
+                    values: Values {
+                        entry,
+                        stack: self.stack,
+                        columns: self.columns,
+                    },
+                }))
+            }
+        }
+        struct Values<'a> {
+            entry: Entry,
+            stack: &'a Stack,
+            columns: &'a [(usize, &'a String)],
+        }
+        impl Serialize for Values<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut map = serializer.serialize_map(Some(self.columns.len()))?;
+                for &(i, name) in self.columns {
+                    let value = self.stack.cell(self.entry, i + 1).unwrap_or(&Value::Null);
+                    map.serialize_entry(name, value)?;
+                }
+                map.end()
+            }
         }
         let coverage = self
             .targets()
@@ -140,23 +194,12 @@ impl Stack {
                 path: paths.then(|| source.path.to_string_lossy()),
             })
             .collect();
-        let rows = self
-            .data_rows()
-            .map(|(entry, source)| Row {
-                database: source.name(),
-                values: self
-                    .data_columns()
-                    .iter()
-                    .enumerate()
-                    .map(|(i, name)| {
-                        (
-                            name.as_str(),
-                            self.cell(entry, i + 1).unwrap_or(&Value::Null),
-                        )
-                    })
-                    .collect(),
-            })
-            .collect();
+        let mut columns: Vec<_> = self.data_columns().iter().enumerate().collect();
+        columns.sort_unstable_by(|(_, a), (_, b)| a.cmp(b));
+        let rows = Rows {
+            stack: self,
+            columns: &columns,
+        };
         let report = Report {
             partial: self.partial(),
             coverage,

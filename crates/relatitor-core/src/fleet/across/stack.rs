@@ -742,5 +742,13 @@ mod tests {
         assert_eq!(stack.entry(2, true), Some(Entry::Group(1)));
         assert_eq!(stack.entry(4, true), Some(Entry::Group(2)));
         assert_eq!(stack.entry(5, true), None);
+
+        let csv = stack.export_csv(false);
+        assert!(csv.starts_with("database,status,a,a (2),status (2),b,database (2)\n"));
+        assert!(csv.contains("A · a · store,Data,1,2,6,,\n"));
+        let report: serde_json::Value = serde_json::from_str(&stack.export_json(false)).unwrap();
+        assert_eq!(report["rows"][0]["values"]["a"]["value"], 1);
+        assert_eq!(report["rows"][0]["values"]["a (2)"]["value"], 2);
+        assert_eq!(report["rows"][1]["values"]["a (2)"]["type"], "NULL");
     }
 }

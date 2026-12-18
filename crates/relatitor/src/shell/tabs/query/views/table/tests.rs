@@ -25,7 +25,9 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, Selected, ShellLayout,
 };
 
-use super::export::{ExportFormat, contents, outcome_message, write};
+use crate::shell::export::{ExportFormat, outcome_message};
+
+use super::export::{contents, write};
 use super::*;
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::tabs::query::ResultView;

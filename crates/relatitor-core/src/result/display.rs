@@ -302,6 +302,15 @@ pub fn fold_text(text: &str, max_lines: usize, max_chars: usize) -> Folded<'_> {
     }
 }
 
+/// `1 row`, `3 rows`.
+pub fn rows_words(n: usize) -> String {
+    format!(
+        "{} {}",
+        group_thousands(n),
+        if n == 1 { "row" } else { "rows" }
+    )
+}
+
 /// `1234567` as `1,234,567`, for counts shown to a person (never for values).
 pub fn group_thousands(n: usize) -> String {
     let digits = n.to_string();

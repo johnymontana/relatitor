@@ -3,11 +3,16 @@
 use super::*;
 use crate::shell::{
     StatusMessage,
-    tabs::query::views::table::{self, ExportFormat, rows_words},
+    export::{ExportFormat, save},
 };
 use crate::ui::pill::PillTone;
 
 actions!(fleet, [ReviewAcrossExport]);
+
+#[derive(Default)]
+pub(super) struct ExportReview {
+    include_paths: bool,
+}
 
 pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     r.register(ActionEntry::new::<ReviewAcrossExport>(
@@ -24,7 +29,7 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
 
 impl QueryTab {
     pub(super) fn export_menu(&self, run: &Across, cx: &mut Context<Shell>) -> Popover {
-        let open = self.export_open;
+        let open = self.export_review.is_some();
         let owner = cx.entity().downgrade();
         let popover = Popover::new("across-export-menu", open)
             .trigger(
@@ -39,9 +44,9 @@ impl QueryTab {
             .on_dismiss(move |_, cx| {
                 let _ = owner.update(cx, |s, cx| s.review_across_export(false, cx));
             });
-        if !open {
+        let Some(review) = &self.export_review else {
             return popover;
-        }
+        };
         let theme = cx.theme().clone();
         let stack = run.stack();
         let rows = stack.totals().shown;
@@ -57,7 +62,7 @@ impl QueryTab {
         };
         let sources = stack.targets().iter().map(|source| {
             let mut line = format!("{} · {}", source.name(), source.coverage_label());
-            if self.include_paths {
+            if review.include_paths {
                 line.push_str(&format!("\n{}", source.path.display()));
             }
             div()
@@ -85,14 +90,14 @@ impl QueryTab {
                 )),
             )
             .child(
-                Switch::new("across-export-paths", self.include_paths)
+                div().flex().self_start().debug_selector(|| "across-export-paths".into()).child(Switch::new("across-export-paths", review.include_paths)
                     .label("Include database paths")
                     .on_change(cx.listener(|s, paths: &bool, _, cx| {
-                        if let Some(tab) = s.across_mut() {
-                            tab.include_paths = *paths;
+                        if let Some(review) = s.across_mut().and_then(|tab| tab.export_review.as_mut()) {
+                            review.include_paths = *paths;
                             cx.notify();
                         }
-                    })),
+                    }))),
             )
             .child(
                 div().flex().flex_wrap().gap(px(6.))
@@ -123,14 +128,16 @@ impl Shell {
             && tab.run.is_some()
             && !tab.busy()
         {
-            tab.export_open = open;
-            tab.include_paths = false;
+            tab.export_review = open.then(ExportReview::default);
             cx.notify();
         }
     }
 
     fn copy_across(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.across().filter(|tab| tab.export_open) else {
+        let Some(tab) = self.across() else {
+            return;
+        };
+        let Some(review) = &tab.export_review else {
             return;
         };
         let Some(stack) = tab.run.as_ref().and_then(Across::completed) else {
@@ -141,7 +148,7 @@ impl Shell {
         } else {
             tab.selected.len()
         };
-        text_clipboard::write(stack.copy_tsv(&tab.selected, tab.include_paths), cx);
+        text_clipboard::write(stack.copy_tsv(&tab.selected, review.include_paths), cx);
         self.update_status_bar(cx, |bar| {
             bar.set_global_message(Some(StatusMessage {
                 text: format!("Copied {} and source coverage", rows_words(count)).into(),
@@ -152,14 +159,17 @@ impl Shell {
     }
 
     fn save_across(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
-        let Some(tab) = self.across().filter(|tab| tab.export_open) else {
+        let Some(tab) = self.across() else {
+            return;
+        };
+        let Some(review) = &tab.export_review else {
             return;
         };
         let Some(stack) = tab.run.as_ref().and_then(Across::completed) else {
             return;
         };
-        let paths = tab.include_paths;
-        table::save(
+        let paths = review.include_paths;
+        save(
             format,
             cx,
             move |path| {
