@@ -88,7 +88,9 @@ fn inspect_and_verify_without_rerunning_or_losing_the_editor(cx: &mut TestAppCon
         let unchanged = |cx: &mut VisualTestContext| {
             shell.read_with(cx, |s, cx| {
                 let tab = s.query.get(id).unwrap();
-                assert!(tab.cleared_by_commit && tab.last_request.is_none() && !tab.is_busy(cx));
+                assert!(
+                    tab.summary.is_none() && s.last_query_request(id).is_none() && !tab.is_busy(cx)
+                );
                 assert!(matches!(
                     s.workspace().get(id).unwrap().result(),
                     ResultSlot::Empty
@@ -145,7 +147,7 @@ fn inspect_and_verify_without_rerunning_or_losing_the_editor(cx: &mut TestAppCon
             assert!(tab.editor.read(cx).text().contains("$id"));
             assert_eq!(tab.params.to_rows(cx)[0].text, person.to_string());
             assert_eq!(tab.guardrails.namespace, Namespace::Data);
-            assert!(tab.last_request.is_none() && !tab.is_busy(cx));
+            assert!(s.last_query_request(id).is_none() && !tab.is_busy(cx));
         });
         palette_action("Dismiss the commit receipt", cx);
         assert!(!drawn("commit-receipt", cx));

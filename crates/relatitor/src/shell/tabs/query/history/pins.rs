@@ -47,7 +47,7 @@ pub struct Pin {
     /// How long it took.
     pub took: Duration,
     /// Its counts, for the status words.
-    pub summary: Option<ResultSummary>,
+    pub summary: ResultSummary,
     /// The rows. Only the pin and its table hold them.
     pub result: Arc<ResultSet>,
     pub table: Entity<ResultTable>,
@@ -88,6 +88,7 @@ pub fn tooltip_text(label: &str, statement: &str) -> String {
 
 fn can_pin(db: &OpenDatabase, tab: &QueryTab) -> bool {
     tab.history.shown_pin.is_none()
+        && tab.summary.is_some()
         && tab.views.table.table.is_some()
         && matches!(db.result(), ResultSlot::Ready(result) if result.output.rows().is_some())
 }
@@ -195,12 +196,9 @@ pub fn pin_view(shell: &Shell, id: DatabaseId, pin: &Pin, cx: &mut Context<Shell
         .map(|session| session.snapshot_time());
     let snapshot = format!("snapshot of {}", clock_text(pin.snapshot_at));
     let earlier = pin.before_commit || current.is_some_and(|now| now != pin.snapshot_at);
-    let summary = pin
-        .summary
-        .unwrap_or_else(|| ResultSummary::of(&pin.result));
     let words = {
-        let line = status_line(&summary, pin.took);
-        match truncation_note(&summary) {
+        let line = status_line(&pin.summary, pin.took);
+        match truncation_note(&pin.summary) {
             Some(note) => format!("{line} · {note}"),
             None => line,
         }
@@ -299,14 +297,13 @@ impl Shell {
             snapshot_at: result.snapshot_at,
             before_commit: false,
             took: result.took,
-            summary: tab.summary.take(),
+            summary: tab.summary.take().expect("checked by can_pin"),
             result: rows,
             table,
         });
         tab.history.shown_pin = Some(pin_id);
-        if replaced.is_some() || db.query_failure().is_none() {
-            tab.notice = replaced.map(replaced_oldest_pin_notice);
-        }
+        tab.empty = super::super::status_line::EmptyReason::Pinned;
+        tab.notice = replaced.map(replaced_oldest_pin_notice);
         // The main view is empty now: the views let go of what they drew.
         super::super::views::on_result(self, id, None, cx);
         cx.notify();

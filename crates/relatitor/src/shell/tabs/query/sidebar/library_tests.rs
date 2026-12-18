@@ -215,9 +215,7 @@ fn a_missing_label_warns_before_it_runs(choice: ThemeChoice, cx: &mut TestAppCon
         ResultSlot::Empty,
         "it has not run"
     );
-    assert!(shell.read_with(cx, |s, _| {
-        s.query.get(typed_id).unwrap().last_request.is_none()
-    }));
+    assert!(shell.read_with(cx, |s, _| { s.last_query_request(typed_id).is_none() }));
 
     // Run anyway runs it, through the tab's own Run.
     click("library-run-anyway", Modifiers::none(), cx);

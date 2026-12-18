@@ -166,7 +166,7 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
         let summary = tab.summary.as_ref().unwrap();
         assert_eq!(summary.rows, 19);
         assert_eq!(summary.nodes, if graph { 19 } else { 0 });
-        let request = tab.last_request.as_ref().unwrap();
+        let request = s.last_query_request(id).unwrap();
         assert_eq!(
             request.statement,
             if graph {
@@ -299,7 +299,7 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             assert!(source.right() <= cx.debug_bounds("table-copy-control").unwrap().left());
             assert!(cx.debug_bounds("chip-0-2").unwrap().bottom() < px(780.));
         };
-        let (request, table) = shell.read_with(cx, |s, _| {
+        let request = shell.read_with(cx, |s, _| {
             let db = s.workspace().get(id).unwrap();
             let ResultSlot::Ready(result) = db.result() else {
                 panic!("{:?}", db.result())
@@ -311,12 +311,12 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             assert_eq!(origin.search.source, SimilarSource::Node(18));
             assert_eq!(result.request.params["limit"], Value::Integer(10));
             check_rows(result.output.rows().unwrap());
-            (
-                result.request.clone(),
-                s.query.get(id).unwrap().views.table.table.clone().unwrap(),
-            )
+            result.request.clone()
         });
         check_visible(cx);
+        let table = shell.read_with(cx, |s, _| {
+            s.query.get(id).unwrap().views.table.table.clone().unwrap()
+        });
         let invalid = "MATCH (bad RETURN bad LIMIT 1";
         shell.update(cx, |s, cx| {
             s.open_in_query(id, invalid.into(), Params::new(), cx);
@@ -357,7 +357,7 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             let tab = s.query.get(id).unwrap();
             assert_eq!(tab.view, ResultView::Graph);
             assert_eq!(tab.summary.as_ref().unwrap().nodes, 10);
-            let submitted = tab.last_request.as_ref().unwrap();
+            let submitted = s.last_query_request(id).unwrap();
             assert_eq!(submitted.statement, scatter::SHOW_NODES);
             assert!(submitted.ranked_origin.is_none());
         });
@@ -383,7 +383,7 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             let tab = s.query.get(id).unwrap();
             assert_eq!(tab.view, ResultView::Graph);
             assert_eq!(tab.summary.as_ref().unwrap().nodes, 10);
-            assert!(tab.last_request.as_ref().unwrap().ranked_origin.is_none());
+            assert!(s.last_query_request(id).unwrap().ranked_origin.is_none());
             let pin = tab.history.pins.first().unwrap();
             assert_eq!(pin.request, request);
             check_rows(&pin.result);
@@ -402,17 +402,33 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
         });
         shell.read_with(cx, |s, cx| {
             check_ordinary(s, cx);
-            assert_eq!(
-                s.query
-                    .get(id)
-                    .unwrap()
-                    .last_request
-                    .as_ref()
-                    .unwrap()
-                    .statement,
-                edited
-            );
+            assert_eq!(s.last_query_request(id).unwrap().statement, edited);
         });
+        shell.update(cx, |s, cx| {
+            s.run_ranked_query(
+                id,
+                scatter::RankedSelection {
+                    params: request.params.clone(),
+                    origin: request.ranked_origin.clone().unwrap(),
+                },
+                cx,
+            )
+        });
+        settle(&shell, cx, "ranked rows before Explain", |s, cx| {
+            !s.query.get(id).unwrap().is_busy(cx)
+        });
+        assert!(drawn("neighbour-source", cx));
+        shell.update(cx, |s, cx| s.run_query(id, RunKind::Explain, cx));
+        settle(&shell, cx, "explain ranked statement", |s, cx| {
+            !s.query.get(id).unwrap().is_busy(cx)
+        });
+        shell.read_with(cx, |s, _| {
+            let tab = s.query.get(id).unwrap();
+            assert_eq!(tab.view, ResultView::Plan);
+            assert!(tab.summary.is_none());
+            assert!(tab.views.table.table.is_none());
+        });
+        assert!(!drawn("neighbour-source", cx));
     }
 }
 
