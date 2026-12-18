@@ -5,7 +5,7 @@ use super::{
     editable,
 };
 use crate::{
-    shell::{StatusMessage, tabs::query::views::graph},
+    shell::{StatusMessage, edit::canvas::StageCompletion, tabs::query::views::graph},
     theme::ActiveTheme,
     typography::{BODY, HEADING, SMALL},
     ui::{button::Button, section_caption::SectionCaption},
@@ -250,7 +250,7 @@ impl Shell {
         let mut candidate = stage.clone();
         candidate.push(change);
         window.focus(&panel.focus, cx);
-        self.check_canvas_candidate(id, candidate, None, Some(check), window, cx);
+        self.check_canvas_candidate(id, candidate, StageCompletion::Property(check), window, cx);
         cx.notify();
     }
 

@@ -11,17 +11,18 @@ use crate::{
     },
     ui::pill::PillTone,
 };
-use gpui::{AppContext as _, Context, Window, actions};
+use gpui::{AppContext as _, Context, Task, Window, actions};
 use relatitor_core::{
     edit::{
-        Change, Stage, TempId,
+        Change, Stage, TempId, Validation,
         canvas::{self, FormError, Gesture},
     },
     graph::{
         GraphModel, Point, Selection,
         bridge::{FromPage, Popup, PopupField, PopupItem, PopupKind, Target},
     },
-    shell::{DatabaseId, DatabaseTab, Scope},
+    session::SessionError,
+    shell::{DatabaseId, DatabaseTab, NoticeId, Scope},
 };
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -98,12 +99,43 @@ pub(in crate::shell) enum GestureReply<'a> {
     Cancel,
 }
 
+#[derive(Clone)]
 struct Form {
     revision: u64,
     gesture: Gesture,
     at: Point,
     position: Option<Point>,
     types: Vec<String>,
+}
+
+/// Only a connection can produce a reversed draft.
+struct ConnectionForm {
+    form: Form,
+    values: Vec<String>,
+}
+
+impl ConnectionForm {
+    fn reversed(mut form: Form, values: &[String]) -> Option<Self> {
+        let Gesture::Connect { from, to } = &mut form.gesture else {
+            return None;
+        };
+        std::mem::swap(from, to);
+        Some(Self {
+            form,
+            values: values.to_vec(),
+        })
+    }
+}
+
+/// A preview can only return the draft to its own popup. It never owns a stage.
+struct ReversePreview {
+    popup: u32,
+    connection: ConnectionForm,
+}
+
+pub(in crate::shell) enum StageCompletion {
+    Gesture { placement: Option<(TempId, Point)> },
+    Property(PropertyCheck),
 }
 
 const QUERY: DatabaseTab = DatabaseTab::Query;
@@ -461,7 +493,7 @@ impl Shell {
             types,
         };
         if matches!(form.gesture, Gesture::Delete(_)) {
-            self.check_gesture(id, form, &[], false, window, cx);
+            self.stage_gesture(id, form, &[], window, cx);
         } else {
             self.show_form(id, form, &[], None, window, cx);
         }
@@ -547,7 +579,7 @@ impl Shell {
             return;
         };
         let canvas = &mut lease.canvas;
-        let Some(mut form) = canvas.form.take() else {
+        let Some(form) = canvas.form.take() else {
             return;
         };
         if form.revision != lease.stage.revision() {
@@ -558,16 +590,14 @@ impl Shell {
             GestureReply::Create(node) => {
                 if matches!(form.gesture, Gesture::CreateNode) {
                     let candidate = canvas::propose_node(&lease.stage, node);
-                    self.check_canvas_candidate(id, candidate, form.position, None, window, cx);
+                    self.stage_canvas_candidate(id, candidate, form.position, window, cx);
                 }
             }
-            GestureReply::Stage(values) => self.check_gesture(id, form, values, false, window, cx),
+            GestureReply::Stage(values) => self.stage_gesture(id, form, values, window, cx),
             GestureReply::Reverse(values) => {
-                let Gesture::Connect { from, to } = &mut form.gesture else {
-                    return;
-                };
-                std::mem::swap(from, to);
-                self.check_gesture(id, form, values, true, window, cx);
+                if let Some(connection) = ConnectionForm::reversed(form, values) {
+                    self.preview_reverse(id, connection, window, cx);
+                }
             }
             GestureReply::ChooseType(values) => {
                 let menu = Popup {
@@ -599,117 +629,166 @@ impl Shell {
         }
     }
 
-    fn check_gesture(
+    fn gesture_candidate(
         &mut self,
         id: DatabaseId,
-        form: Form,
+        form: &Form,
         values: &[String],
-        preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        let Some(lease) = self.edits.0.get(&id) else {
-            return;
-        };
-        let Some(db) = self.route.workspace().get(id) else {
-            return;
-        };
-        let Some(graph) = db.graph(QUERY) else {
-            return;
-        };
-        let candidate = match canvas::propose(&lease.stage, graph, &form.gesture, values) {
-            Ok(stage) => stage,
+    ) -> Option<canvas::Candidate> {
+        let stage = self.edits.stage(id)?;
+        let graph = self.workspace().get(id)?.graph(QUERY)?;
+        match canvas::propose(stage, graph, &form.gesture, values) {
+            Ok(candidate) => Some(candidate),
             Err(error) => {
                 // Only deletion has no form in which to report the error.
                 if matches!(form.gesture, Gesture::Delete(_)) {
                     self.edit_warning(id, error.to_string(), cx);
                 } else {
-                    self.show_form(id, form, values, Some(error), window, cx);
+                    self.show_form(id, form.clone(), values, Some(error), window, cx);
                 }
-                return;
+                None
             }
-        };
-        if !preview {
-            self.check_canvas_candidate(id, candidate, form.position, None, window, cx);
-            return;
         }
-        let Some(session) = db.session() else {
+    }
+
+    fn stage_gesture(
+        &mut self,
+        id: DatabaseId,
+        form: Form,
+        values: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(candidate) = self.gesture_candidate(id, &form, values, window, cx) {
+            self.stage_canvas_candidate(id, candidate, form.position, window, cx);
+        }
+    }
+
+    fn stage_canvas_candidate(
+        &mut self,
+        id: DatabaseId,
+        candidate: canvas::Candidate,
+        position: Option<Point>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placement = candidate.new_node.zip(position);
+        self.check_canvas_candidate(
+            id,
+            candidate.stage,
+            StageCompletion::Gesture { placement },
+            window,
+            cx,
+        );
+    }
+
+    fn validate_canvas(
+        &self,
+        id: DatabaseId,
+        candidate: &Stage,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Result<Validation, SessionError>>> {
+        let session = self.workspace().get(id)?.session()?;
+        let pending = candidate.validate(session, self.ask_guardrails(id).run_options());
+        Some(cx.background_spawn(async move { pending.wait() }))
+    }
+
+    fn preview_reverse(
+        &mut self,
+        id: DatabaseId,
+        connection: ConnectionForm,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(candidate) =
+            self.gesture_candidate(id, &connection.form, &connection.values, window, cx)
+        else {
             return;
         };
-        let pending = candidate.validate(session, self.ask_guardrails(id).run_options());
-        // A reverse checks an independent candidate against the writer's
-        // ontology. Only the same, still-open popup can receive that answer.
+        let Some(job) = self.validate_canvas(id, &candidate.stage, cx) else {
+            return;
+        };
         let checking = Popup {
             id: 0,
-            at: form.at,
+            at: connection.form.at,
             kind: PopupKind::Menu,
             title: "Checking direction…".into(),
             fields: Vec::new(),
             items: vec![item("graph.cancel", "Cancel direction check")],
         };
         self.show_graph_popup(id, QUERY, None, checking, window, cx);
-        let Some(token) = self.graph_popup_id(cx) else {
+        let Some(popup) = self.graph_popup_id(cx) else {
             return;
         };
-        let values = values.to_vec();
-        let job = cx.background_spawn(async move { pending.wait() });
+        let preview = ReversePreview { popup, connection };
         cx.spawn_in(window, async move |this, cx| {
             let checked = job.await;
             this.update_in(cx, |s, window, cx| {
-                if !s.canvas_live(id) || s.graph_popup_id(cx) != Some(token) {
-                    return;
-                }
-                let stage = s.edits.stage(id).unwrap();
-                if stage.revision() != form.revision {
-                    s.edit_warning(id, "The stage changed. Open the editor again.", cx);
-                    s.answer_popup(token, None, &[], window, cx);
-                    return;
-                }
-                let warning = match checked {
-                    Ok(report) => report
-                        .problems()
-                        .iter()
-                        .find(|problem| problem.index >= stage.len())
-                        .map(|problem| problem.description()),
-                    Err(e) => Some(e.to_string()),
-                };
-                s.show_form(
-                    id,
-                    form,
-                    &values,
-                    warning.map(FormError::Message),
-                    window,
-                    cx,
-                );
+                s.finish_reverse(id, preview, checked, window, cx)
             })
             .ok();
         })
         .detach();
     }
 
+    fn finish_reverse(
+        &mut self,
+        id: DatabaseId,
+        preview: ReversePreview,
+        checked: Result<Validation, SessionError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.canvas_live(id) || self.graph_popup_id(cx) != Some(preview.popup) {
+            return;
+        }
+        let ConnectionForm { form, values } = preview.connection;
+        let stage = self.edits.stage(id).unwrap();
+        if stage.revision() != form.revision {
+            self.edit_warning(id, "The stage changed. Open the editor again.", cx);
+            self.answer_popup(preview.popup, None, &[], window, cx);
+            return;
+        }
+        let warning = match checked {
+            Ok(report) => report
+                .problems()
+                .iter()
+                .find(|problem| problem.index >= stage.len())
+                .map(|problem| problem.description()),
+            Err(e) => Some(e.to_string()),
+        };
+        self.show_form(
+            id,
+            form,
+            &values,
+            warning.map(FormError::Message),
+            window,
+            cx,
+        );
+    }
+
     pub(in crate::shell) fn check_canvas_candidate(
         &mut self,
         id: DatabaseId,
         candidate: Stage,
-        position: Option<Point>,
-        property: Option<PropertyCheck>,
+        completion: StageCompletion,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(lease) = self.edits.0.get_mut(&id) else {
+        let Some(job) = self.validate_canvas(id, &candidate, cx) else {
             return;
         };
-        let Some(session) = self.route.workspace().get(id).and_then(|db| db.session()) else {
+        let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
         let revision = lease.stage.revision();
         let marker = Rc::new(());
         lease.canvas.checking = Some(marker.clone());
-        let pending = candidate.validate(session, self.ask_guardrails(id).run_options());
         let op = self
             .begin_notice(id, cx)
             .expect("validating an open database");
-        let job = cx.background_spawn(async move { pending.wait() });
         self.edit_activity(cx);
         cx.spawn_in(window, async move |this, cx| {
             let checked = job.await;
@@ -737,53 +816,57 @@ impl Shell {
                         .map(|p| p.description()),
                     Err(e) => Some(e.to_string()),
                 };
-                if let Some(check) = property {
-                    s.finish_property_check(
-                        id,
-                        check,
-                        refusal.map_or(Ok(candidate), Err),
-                        op,
-                        window,
-                        cx,
-                    );
-                    return;
+                let result = refusal.map_or(Ok(candidate), Err);
+                match completion {
+                    StageCompletion::Property(check) => {
+                        s.finish_property_check(id, check, result, op, window, cx)
+                    }
+                    StageCompletion::Gesture { placement } => {
+                        s.finish_gesture(id, placement, result, op, cx)
+                    }
                 }
-                if let Some(why) = refusal {
-                    s.set_notice(op, Some(StatusMessage::warning(why)), cx);
-                    return;
-                }
-                if let Some(p) = position
-                    && let Some(temporary) =
-                        candidate
-                            .changes()
-                            .skip(lease.stage.len())
-                            .find_map(|c| match c {
-                                Change::CreateNode { temporary, .. } => Some(*temporary),
-                                _ => None,
-                            })
-                {
-                    lease.canvas.positions.insert(temporary, p);
-                }
-                lease.stage = candidate;
-                if let Some(
-                    change @ (Change::CreateNode { .. } | Change::CreateRelationship { .. }),
-                ) = lease.stage.changes().last()
-                {
-                    let message = format!("Staged · {}", change.description());
-                    s.set_notice(
-                        op,
-                        Some(StatusMessage {
-                            text: message.into(),
-                            tone: PillTone::Confirmed,
-                            icon: Icon::Check,
-                        }),
-                        cx,
-                    );
-                }
-                cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    fn finish_gesture(
+        &mut self,
+        id: DatabaseId,
+        placement: Option<(TempId, Point)>,
+        result: Result<Stage, String>,
+        op: NoticeId,
+        cx: &mut Context<Self>,
+    ) {
+        let candidate = match result {
+            Ok(candidate) => candidate,
+            Err(why) => {
+                self.set_notice(op, Some(StatusMessage::warning(why)), cx);
+                return;
+            }
+        };
+        let Some(lease) = self.edits.0.get_mut(&id) else {
+            return;
+        };
+        if let Some((temporary, point)) = placement {
+            lease.canvas.positions.insert(temporary, point);
+        }
+        lease.stage = candidate;
+        if let Some(change @ (Change::CreateNode { .. } | Change::CreateRelationship { .. })) =
+            lease.stage.changes().last()
+        {
+            let message = format!("Staged · {}", change.description());
+            self.set_notice(
+                op,
+                Some(StatusMessage {
+                    text: message.into(),
+                    tone: PillTone::Confirmed,
+                    icon: Icon::Check,
+                }),
+                cx,
+            );
+        }
+        cx.notify();
     }
 }

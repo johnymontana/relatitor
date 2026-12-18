@@ -452,12 +452,23 @@ pub fn direction(
     ))
 }
 
+/// A new node can be the gesture itself or either end of a connection.
+/// Keep its allocated id with the candidate so the caller can pin it.
+#[derive(Debug)]
+pub struct Candidate {
+    pub stage: Stage,
+    pub new_node: Option<TempId>,
+}
+
 /// Stage the validated map directly, regardless of which editor supplied it.
-pub fn propose_node(stage: &Stage, node: NewNode) -> Stage {
+pub fn propose_node(stage: &Stage, node: NewNode) -> Candidate {
     let mut candidate = stage.clone();
     let temporary = candidate.temporary_id();
     candidate.push(node.change(temporary));
-    candidate
+    Candidate {
+        stage: candidate,
+        new_node: Some(temporary),
+    }
 }
 
 /// Return a new candidate, preserving the caller's stage, identifiers and
@@ -467,7 +478,7 @@ pub fn propose(
     graph: &GraphModel,
     gesture: &Gesture,
     values: &[String],
-) -> Result<Stage, FormError> {
+) -> Result<Candidate, FormError> {
     if let (Gesture::CreateNode, [labels, props]) = (gesture, values) {
         return Ok(propose_node(
             stage,
@@ -476,6 +487,7 @@ pub fn propose(
     }
     let current = Current::new(stage, graph);
     let mut candidate = stage.clone();
+    let mut new_node = None;
     match (gesture, values) {
         (Gesture::Connect { from, to }, [kind, props, more @ ..]) => {
             let kind = name(kind, "relationship type")?;
@@ -488,6 +500,7 @@ pub fn propose(
                     let existing = current.node(existing)?;
                     let id = candidate.temporary_id();
                     changes.push(NewNode::new(labels, properties(3, props)?)?.change(id));
+                    new_node = Some(id);
                     let new = ElementId::Temporary(id);
                     if from.is_some() {
                         (existing, new)
@@ -519,7 +532,10 @@ pub fn propose(
             ));
         }
     }
-    Ok(candidate)
+    Ok(Candidate {
+        stage: candidate,
+        new_node,
+    })
 }
 
 #[cfg(test)]
@@ -570,7 +586,7 @@ mod tests {
         values: &[&str],
     ) -> Result<Stage, FormError> {
         let values: Vec<_> = values.iter().map(|s| s.to_string()).collect();
-        propose(stage, graph, &gesture, &values)
+        propose(stage, graph, &gesture, &values).map(|candidate| candidate.stage)
     }
 
     fn connect(from: &str, to: Option<&str>) -> Gesture {
@@ -663,17 +679,21 @@ mod tests {
         let proposed = direction(&stage, &graph, None, Some("pending:1")).unwrap();
         assert!(proposed.starts_with("From  New node · #pending:2"));
         assert!(proposed.ends_with("#pending:1"));
-        let mut candidate = propose_fields(
+        let Candidate {
+            stage: mut candidate,
+            new_node,
+        } = propose(
             &stage,
             &graph,
-            Gesture::Connect {
+            &Gesture::Connect {
                 from: None,
                 to: Some(graph_id(pending)),
             },
-            &["R", "{}", "Item", "{}"],
+            &["R", "{}", "Item", "{}"].map(String::from),
         )
         .unwrap();
         let plan = candidate.compile();
+        assert_eq!(new_node, plan[1].creates);
         assert_eq!(plan[2].bindings["start"].get(), 2);
         assert_eq!(Some(plan[2].bindings["start"]), plan[1].creates);
         assert_eq!(Some(plan[2].bindings["end"]), plan[0].creates);
@@ -840,7 +860,7 @@ mod tests {
             id: ElementId::Stored(1),
         });
         assert!(property_target(&stage, &graph, &edit).is_err());
-        let result = propose(&stage, &graph, &node, &[]).unwrap();
+        let result = propose(&stage, &graph, &node, &[]).unwrap().stage;
         assert!(matches!(
             result.changes().last(),
             Some(Change::DeleteNode {
@@ -886,7 +906,7 @@ mod tests {
             nodes: vec!["pending:2".into(), "pending:2".into()],
             relationships: vec!["pending:3".into()],
         });
-        let mut candidate = propose(&pair, &shown, &delete, &[]).unwrap();
+        let mut candidate = propose(&pair, &shown, &delete, &[]).unwrap().stage;
         assert_eq!(candidate.len(), 5);
         assert_eq!(candidate.group(3), candidate.group(4));
         assert_ne!(candidate.group(3), candidate.group(2));
