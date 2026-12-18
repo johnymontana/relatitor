@@ -2439,7 +2439,7 @@ fn canvas_title(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
     let bounds = cx.debug_bounds("graph-editor").expect("open editor");
     assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
     assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
-    shell.read_with(cx, |s, _| s.graph_editor_title().unwrap().to_owned())
+    shell.read_with(cx, |s, _| s.graph_editor_title().unwrap())
 }
 
 #[gpui::test]
@@ -2591,6 +2591,13 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
         let token = picker(cx);
         reply(stale, &action, &[], cx);
         assert_eq!(shell.update(cx, |s, cx| s.graph_popup_id(cx)), Some(token));
+        shell.update(cx, |s, _| {
+            let popup = s.graph_popup_for_test();
+            popup.items.reverse();
+            for item in &mut popup.items {
+                item.label = format!("Existing · {} (recommended)", item.label);
+            }
+        });
         reply(token, &action, &[], cx);
         assert!(title(cx).starts_with("Connect nodes"));
         press("enter", cx);
@@ -2599,6 +2606,7 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
             let stage = s.edits.stage_mut(id).unwrap();
             let plan = stage.compile();
             assert!(plan[0].statement.contains("KNOWS"));
+            assert!(!plan[0].statement.contains("recommended"));
             assert_eq!(plan[0].params["p0"], Value::Float(2.5));
             assert!(stage.undo() && stage.is_empty());
             cx.notify();
@@ -3002,25 +3010,29 @@ fn typed_create_rows_and_advanced_json_by_keyboard(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
         cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
         create(cx);
-        let started = Instant::now();
-        loop {
-            let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-            if tree.contains("id · Integer · Required") {
-                assert!(tree.contains("name · String · Required"));
+        let wait_for_hints = |cx: &mut VisualTestContext| {
+            let started = Instant::now();
+            loop {
+                let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+                if tree.contains("id · Integer · Required") {
+                    assert!(tree.contains("name · String · Required"));
+                    assert!(
+                        tree.contains("age · Integer")
+                            && !tree.contains("age · Integer · Required")
+                    );
+                    assert!(tree.contains("active · Boolean"));
+                    break;
+                }
                 assert!(
-                    tree.contains("age · Integer") && !tree.contains("age · Integer · Required")
+                    started.elapsed() < Duration::from_secs(5),
+                    "missing required marks"
                 );
-                assert!(tree.contains("active · Boolean"));
-                break;
+                cx.executor().advance_clock(POLL_INTERVAL);
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
             }
-            assert!(
-                started.elapsed() < Duration::from_secs(5),
-                "missing required marks"
-            );
-            cx.executor().advance_clock(POLL_INTERVAL);
-            cx.run_until_parked();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        };
+        wait_for_hints(cx);
         press("tab tab", cx);
         for (key, value) in [("id", "90"), ("name", "Reviewer"), ("age", "30")] {
             assert_eq!(focused_label(cx), "Search schema or enter a new key");
@@ -3041,6 +3053,22 @@ fn typed_create_rows_and_advanced_json_by_keyboard(cx: &mut TestAppContext) {
         assert_eq!(focused_label(cx), "active · False");
         press("enter", cx);
         assert_eq!(focused_label(cx), "active · True");
+        let focus = |target: &str, key: &'static str, cx: &mut VisualTestContext| {
+            for _ in 0..60 {
+                if focused_label(cx) == target {
+                    return;
+                }
+                press(key, cx);
+            }
+            panic!("missing {target}");
+        };
+        focus("Advanced JSON", "shift-tab", cx);
+        press("enter", cx);
+        assert_eq!(focused_label(cx), "Properties (JSON object)");
+        press("shift-tab enter", cx);
+        assert_eq!(focused_label(cx), "Search schema or enter a new key");
+        focus("Value for id", "tab", cx);
+        focus("active · True", "tab", cx);
         assert_eq!(canvas_title(&shell, cx), "Create node");
         press("tab tab", cx);
         assert_eq!(focused_label(cx), "Stage");
@@ -3076,19 +3104,85 @@ fn typed_create_rows_and_advanced_json_by_keyboard(cx: &mut TestAppContext) {
         );
         press("shift-tab enter", cx);
         assert_eq!(focused_label(cx), "Search schema or enter a new key");
-        for _ in 0..50 {
-            if focused_label(cx) == "Value for spare" {
-                break;
-            }
-            press("tab", cx);
-        }
-        assert_eq!(focused_label(cx), "Value for spare");
+        press("shift-tab enter", cx);
+        press(select_all, cx);
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            cx,
+        );
+        let copied = cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .unwrap();
+        assert_eq!(
+            copied,
+            "{\n  \"id\":90,\"name\":\"Reviewer\",\"active\":true,\"age\":30,\"spare\":\"change\"\n}"
+        );
+        press("shift-tab enter", cx);
+        focus("Value for spare", "tab", cx);
         press(select_all, cx);
         cx.simulate_input("edited");
         press("enter", cx);
         press("shift-tab enter", cx);
         press("tab enter", cx);
         check(true, cx);
+
+        create(cx);
+        wait_for_hints(cx);
+        let stale = shell.update(cx, |s, cx| {
+            let token = s.graph_popup_id(cx).unwrap();
+            let popup = s.graph_popup_for_test();
+            assert!(popup.items.is_empty() && popup.fields.is_empty());
+            s.creation_hint_failure_for_test(token, cx);
+            token
+        });
+        cx.run_until_parked();
+        let hints_failed = |cx: &mut VisualTestContext| {
+            cx.update(|w, _| {
+                w.debug_a11y_tree_json()
+                    .unwrap()
+                    .contains("Ontology hints unavailable. Could not parse")
+            })
+        };
+        assert!(hints_failed(cx));
+        press("escape", cx);
+        create(cx);
+        shell.update(cx, |s, cx| s.creation_hint_failure_for_test(stale, cx));
+        cx.run_until_parked();
+        assert!(!hints_failed(cx));
+        cx.simulate_input(", Person");
+        press("enter", cx);
+        let duplicate = "Give each label only once.";
+        assert!(canvas_title(&shell, cx).contains(duplicate));
+        press("tab enter", cx);
+        press(select_all, cx);
+        cx.simulate_input(r#"{"id":90,}"#);
+        cx.run_until_parked();
+        let title = canvas_title(&shell, cx);
+        assert!(
+            title.contains(duplicate) && title.contains("trailing comma"),
+            "{title}"
+        );
+        assert_eq!(
+            shell.update(cx, |s, _| s.graph_popup_for_test().title.clone()),
+            "Create node"
+        );
+        press("backspace", cx);
+        assert_eq!(
+            canvas_title(&shell, cx),
+            format!("Create node\n{duplicate}")
+        );
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Cancel");
+        press("shift-tab shift-tab shift-tab", cx);
+        press(select_all, cx);
+        cx.simulate_input("Person");
+        cx.run_until_parked();
+        assert_eq!(canvas_title(&shell, cx), "Create node");
+        press("escape", cx);
 
         // Even after Undo restores the same visible graph, the original
         // editor cannot stage against another revision.

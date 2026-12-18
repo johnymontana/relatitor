@@ -8,6 +8,7 @@ pub use typed_create::{PropertyKey, node_keys, property_rows, typed_properties};
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::Range;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value as Json;
@@ -125,33 +126,33 @@ fn property(json: &Json) -> Result<Value, String> {
 #[derive(Debug, PartialEq)]
 pub struct Properties(Map);
 
-impl Properties {
-    fn insert(&mut self, key: String, value: Value) -> Result<(), &'static str> {
-        if self.0.insert(key, value).is_some() {
-            return Err("Give each property only once.");
-        }
-        Ok(())
+fn insert(map: &mut Map, key: String, value: Value) -> Result<(), &'static str> {
+    if map.insert(key, value).is_some() {
+        return Err("Give each property only once.");
     }
+    Ok(())
 }
+
+struct ParsedObject(Map);
 
 // Deserialize entries in order so duplicate property names cannot silently
 // replace each other before the user sees the candidate.
-impl<'de> Deserialize<'de> for Properties {
+impl<'de> Deserialize<'de> for ParsedObject {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Object;
         impl<'de> Visitor<'de> for Object {
-            type Value = Properties;
+            type Value = ParsedObject;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a JSON object")
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut pairs: A) -> Result<Properties, A::Error> {
-                let mut map = Properties(Map::new());
+            fn visit_map<A: MapAccess<'de>>(self, mut pairs: A) -> Result<ParsedObject, A::Error> {
+                let mut map = Map::new();
                 while let Some((key, json)) = pairs.next_entry::<String, Json>()? {
                     let key = name(&key, "property name").map_err(de::Error::custom)?;
                     let value = property(&json).map_err(de::Error::custom)?;
-                    map.insert(key, value).map_err(de::Error::custom)?;
+                    insert(&mut map, key, value).map_err(de::Error::custom)?;
                 }
-                Ok(map)
+                Ok(ParsedObject(map))
             }
         }
         d.deserialize_map(Object)
@@ -164,7 +165,8 @@ impl<'de> Deserialize<'de> for Properties {
 pub enum FormError {
     Properties {
         field: usize,
-        error: serde_json::Error,
+        message: String,
+        range: Option<Range<usize>>,
     },
     Message(String),
 }
@@ -178,7 +180,9 @@ impl From<String> for FormError {
 impl fmt::Display for FormError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Properties { error, .. } => write!(f, "Check Properties (JSON object). {error}"),
+            Self::Properties { message, .. } => {
+                write!(f, "Check Properties (JSON object). {message}")
+            }
             Self::Message(message) => f.write_str(message),
         }
     }
@@ -189,7 +193,33 @@ pub fn properties(field: usize, text: &str) -> Result<Properties, FormError> {
     if text.trim().is_empty() {
         return Ok(Properties(Map::new()));
     }
-    parse_json::<Properties>(text).map_err(|error| FormError::Properties { field, error })
+    parse_json::<ParsedObject>(text)
+        .map(|object| Properties(object.0))
+        .map_err(|error| FormError::Properties {
+            field,
+            message: error.to_string(),
+            range: property_range(text, &error),
+        })
+}
+
+/// serde_json counts bytes from one and reports a trailing comma at
+/// the closing delimiter. Select the comma so Delete fixes the input.
+fn property_range(text: &str, error: &serde_json::Error) -> Option<Range<usize>> {
+    if !error.is_syntax() || error.line() == 0 || error.column() == 0 {
+        return None;
+    }
+    let start = text
+        .split_inclusive('\n')
+        .take(error.line() - 1)
+        .map(str::len)
+        .sum::<usize>();
+    let offset = text.floor_char_boundary(start + error.column() - 1);
+    let ch = text[offset..].chars().next()?;
+    let before = text[..offset].trim_end();
+    if matches!(ch, '}' | ']') && before.ends_with(',') {
+        return Some(before.len() - 1..before.len());
+    }
+    Some(offset..offset + ch.len_utf8())
 }
 
 /// A creation payload independent of both the popup and the writer lease.
@@ -201,6 +231,13 @@ pub struct NewNode {
 
 impl NewNode {
     pub fn new(labels: &str, properties: Properties) -> Result<Self, FormError> {
+        Ok(Self {
+            labels: Self::labels(labels)?,
+            properties,
+        })
+    }
+
+    pub fn labels(labels: &str) -> Result<Vec<String>, FormError> {
         let mut names = Vec::new();
         if !labels.trim().is_empty() {
             let mut seen = BTreeSet::new();
@@ -212,10 +249,7 @@ impl NewNode {
                 names.push(label);
             }
         }
-        Ok(Self {
-            labels: names,
-            properties,
-        })
+        Ok(names)
     }
 
     fn change(self, temporary: TempId) -> Change {
@@ -718,10 +752,17 @@ mod tests {
             (connect("1", None), vec!["KNOWS", "{}", "Person", bad], 3),
         ] {
             let failure = propose_fields(&stage, &graph, gesture, &values).unwrap_err();
-            let FormError::Properties { field, error } = failure else {
+            let FormError::Properties {
+                field,
+                message,
+                range,
+            } = failure
+            else {
                 panic!("expected a JSON diagnostic");
             };
-            assert_eq!((field, error.line(), error.column()), (expected, 1, 51));
+            assert_eq!(field, expected);
+            assert!(message.contains("line 1 column 51"));
+            assert_eq!(&bad[range.unwrap()], ",");
             assert!(properties(field, &bad.replace(",}", "}")).is_ok());
         }
         assert!(stage.is_empty());

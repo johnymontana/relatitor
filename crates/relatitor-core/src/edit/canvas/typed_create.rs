@@ -2,52 +2,40 @@
 //! Hints never supply values, coerce a draft or restrict the allowed names.
 
 use std::collections::BTreeMap;
-use std::ops::Range;
 
-use super::{FormError, Json, Properties, name, parse_json, property};
+use super::{Json, Properties, insert, name, parse_json, property};
 use crate::catalog::{Catalog, EntityKind, base_types};
-use crate::ontology::{Document, Neo4jType, required_keys};
+use crate::ontology::{Document, required_keys};
 use crate::query::{ParamKind, ParamRow, param_row, parse_param, to_json};
 use crate::result::{Map, Value};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PropertyKey {
-    pub kind: ParamKind,
+    pub kind: Result<ParamKind, String>,
     pub required: bool,
 }
 
 impl Default for PropertyKey {
     fn default() -> Self {
         Self {
-            kind: ParamKind::String,
+            kind: Ok(ParamKind::String),
             required: false,
         }
     }
 }
 
-fn kind(ty: &str) -> ParamKind {
-    match ty {
+/// The catalog and the ontology use the same canonical type names.
+/// Keep the original name when the canvas has no matching editor.
+fn kind(ty: &str) -> Result<ParamKind, String> {
+    Ok(match ty {
+        "STRING" => ParamKind::String,
         "INTEGER" | "INTEGER8" | "INTEGER16" | "INTEGER32" => ParamKind::Integer,
         "FLOAT" | "FLOAT32" => ParamKind::Float,
         "BOOLEAN" => ParamKind::Boolean,
-        list if list.starts_with("LIST") => ParamKind::Json,
-        _ => ParamKind::String,
-    }
-}
-
-fn ontology_kind(ty: Neo4jType) -> ParamKind {
-    use Neo4jType::*;
-    match ty {
-        Integer | Integer8 | Integer16 | Integer32 => ParamKind::Integer,
-        Float | Float32 => ParamKind::Float,
-        Boolean => ParamKind::Boolean,
-        ListAny | ListBoolean | ListDate | ListDuration | ListFloat32 | ListFloat
-        | ListInteger8 | ListInteger16 | ListInteger32 | ListInteger | ListLocalDatetime
-        | ListLocalTime | ListPoint | ListString | ListZonedDatetime | ListZonedTime => {
-            ParamKind::Json
-        }
-        _ => ParamKind::String,
-    }
+        "LIST" => ParamKind::Json,
+        list if list.starts_with("LIST<") && list.ends_with('>') => ParamKind::Json,
+        _ => return Err(ty.to_owned()),
+    })
 }
 
 pub fn node_keys(
@@ -83,7 +71,7 @@ pub fn node_keys(
             }
             for (id, field) in &node.properties {
                 let key = field.name.as_ref().unwrap_or(id);
-                keys.entry(key.clone()).or_default().kind = ontology_kind(field.r#type);
+                keys.entry(key.clone()).or_default().kind = kind(field.r#type.as_str());
             }
             for key in required_keys(&node.properties, &node.constraints) {
                 keys.entry(key.clone()).or_default().required = true;
@@ -115,7 +103,7 @@ pub fn property_rows(properties: &Properties) -> Vec<ParamRow> {
 pub fn typed_properties<'a>(
     rows: impl IntoIterator<Item = (&'a str, ParamKind, &'a str)>,
 ) -> Result<Properties, String> {
-    let mut properties = Properties(Map::new());
+    let mut properties = Map::new();
     for (key, kind, text) in rows {
         let key = name(key, "property name")?;
         let value = match kind {
@@ -128,9 +116,9 @@ pub fn typed_properties<'a>(
             }
             _ => return Err(format!("Choose a JSON value for {key}.")),
         };
-        properties.insert(key, value)?;
+        insert(&mut properties, key, value)?;
     }
-    Ok(properties)
+    Ok(Properties(properties))
 }
 
 impl Properties {
@@ -141,35 +129,12 @@ impl Properties {
     }
 }
 
-impl FormError {
-    /// serde_json counts bytes from one and reports a trailing comma at
-    /// the closing delimiter. Select the comma so Delete fixes the input.
-    pub fn property_range(&self, text: &str) -> Option<Range<usize>> {
-        let Self::Properties { error, .. } = self else {
-            return None;
-        };
-        if !error.is_syntax() || error.line() == 0 || error.column() == 0 {
-            return None;
-        }
-        let start = text
-            .split_inclusive('\n')
-            .take(error.line() - 1)
-            .map(str::len)
-            .sum::<usize>();
-        let offset = text.floor_char_boundary(start + error.column() - 1);
-        let ch = text[offset..].chars().next()?;
-        let before = text[..offset].trim_end();
-        if matches!(ch, '}' | ']') && before.ends_with(',') {
-            return Some(before.len() - 1..before.len());
-        }
-        Some(offset..offset + ch.len_utf8())
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::FormError;
     use super::super::{Gesture, GraphModel, NewNode, Stage, properties, propose, propose_node};
     use super::*;
+    use crate::ontology::Neo4jType;
 
     #[test]
     fn typed_create_round_trips_values_allowed_by_the_canvas() {
@@ -228,7 +193,41 @@ mod tests {
             "{\"list\":[1,]}",
         ] {
             let error = properties(1, text).unwrap_err();
-            assert_eq!(&text[error.property_range(text).unwrap()], ",");
+            let FormError::Properties {
+                range: Some(range), ..
+            } = error
+            else {
+                panic!("missing comma range")
+            };
+            assert_eq!(&text[range], ",");
+        }
+    }
+
+    #[test]
+    fn typed_create_unicode_position_and_integer_bounds() {
+        let text = "{\n  \"é🌱\": 🌍}";
+        let Err(FormError::Properties {
+            field: 3,
+            range: Some(range),
+            ..
+        }) = properties(3, text)
+        else {
+            panic!("missing Unicode diagnostic")
+        };
+        assert_eq!(&text[range], "🌍");
+        for n in [i64::MIN, i64::MAX] {
+            let object = format!(r#"{{"n":{n}}}"#);
+            assert_eq!(properties(1, &object).unwrap().0["n"], Value::Integer(n));
+        }
+        for n in [i128::from(i64::MIN) - 1, i128::from(i64::MAX) + 1] {
+            let object = format!(r#"{{"n":[{n}]}}"#);
+            assert!(
+                properties(1, &object)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("64-bit")
+            );
+            assert!(typed_properties([("n", ParamKind::Json, n.to_string().as_str())]).is_err());
         }
     }
 
@@ -241,21 +240,24 @@ mod tests {
         assert_eq!(
             person["age"],
             PropertyKey {
-                kind: ParamKind::Integer,
+                kind: Ok(ParamKind::Integer),
                 required: false
             }
         );
-        assert_eq!(person["active"].kind, ParamKind::Boolean);
+        assert_eq!(person["active"].kind, Ok(ParamKind::Boolean));
         let mut model = doc.model().clone();
         let fields = &mut model.nodes["person"].properties;
         fields["age"].r#type = Neo4jType::Integer8;
         fields["active"].r#type = Neo4jType::ListBoolean;
         fields["name"].r#type = Neo4jType::Float32;
+        fields["id"].r#type = Neo4jType::Date;
         let doc = Document::from_model(&model).unwrap();
         let person = node_keys("Person", None, Some(&doc));
-        assert_eq!(person["age"].kind, ParamKind::Integer);
-        assert_eq!(person["active"].kind, ParamKind::Json);
-        assert_eq!(person["name"].kind, ParamKind::Float);
+        assert_eq!(person["age"].kind, Ok(ParamKind::Integer));
+        assert_eq!(person["id"].kind, Err("DATE".into()));
+        assert_eq!(kind("LISTING"), Err("LISTING".into()));
+        assert_eq!(person["active"].kind, Ok(ParamKind::Json));
+        assert_eq!(person["name"].kind, Ok(ParamKind::Float));
         assert!(!node_keys("City", None, Some(&doc)).contains_key("id"));
         assert!(node_keys("City, Person", None, Some(&doc)).contains_key("country"));
     }

@@ -2,8 +2,8 @@
 //! label changes only the hints, never an entered key, value or type.
 use std::collections::BTreeMap;
 
-use super::{GestureReply, Native, Open, Shell};
-use crate::shell::edit::canvas::{field, item};
+use super::model::{CreateInputs, JSON, LABELS};
+use super::{FormDiagnostic, GestureReply, Native, Open, Shell};
 use crate::{
     icons::Icon,
     theme::ActiveTheme,
@@ -20,10 +20,6 @@ use gpui::{
 };
 use relatitor_core::{
     edit::canvas::{self, FormError, Properties, PropertyKey},
-    graph::{
-        Point,
-        bridge::{Popup, PopupField, PopupKind},
-    },
     ontology::{self, Document},
     query::{ParamKind, ParamRow},
     shell::DatabaseId,
@@ -37,51 +33,51 @@ const TYPES: [ParamKind; 5] = [
     ParamKind::Json,
 ];
 
-const LABELS: &str = "Labels, separated by commas";
-const JSON: &str = "Properties (JSON object)";
-
-pub(in crate::shell) struct CreateInputs {
-    pub(in crate::shell) revision: u64,
-    pub(in crate::shell) at: Point,
-    pub(in crate::shell) labels: String,
-    pub(in crate::shell) properties: String,
-}
-
-pub(in crate::shell) fn node_fields(labels: &str, properties: &str) -> [PopupField; 2] {
-    [field(LABELS, labels), field(JSON, properties)]
-}
-
-impl CreateInputs {
-    /// The child page still receives the original pair of wire fields.
-    pub(super) fn popup(&self) -> Popup {
-        Popup {
-            id: 0,
-            at: self.at,
-            title: "Create node".into(),
-            kind: PopupKind::Editor,
-            fields: node_fields(&self.labels, &self.properties).into(),
-            items: vec![item("graph.stage", "Stage"), item("graph.cancel", "Cancel")],
-        }
-    }
-}
-
 pub(super) struct Create {
     revision: u64,
     labels: Entity<TextInput>,
-    stored: Option<Document>,
+    pub(super) label_error: Option<FormError>,
+    stored: Result<Option<Document>, String>,
     search: Entity<TextInput>,
     rows: Vec<Row>,
     editor: Entity<CodeEditor>,
     advanced: bool,
+    rows_changed: bool,
+    synced_json: String,
+    token: u32,
     _subscriptions: [Subscription; 3],
 }
 
 struct Row {
     key: Entity<TextInput>,
-    kind: ParamKind,
-    value: Entity<TextInput>,
-    boolean: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    value: ValueEditor,
+    _subscription: Subscription,
+}
+
+enum ValueEditor {
+    Text {
+        kind: ParamKind,
+        input: Entity<TextInput>,
+        _subscription: Subscription,
+    },
+    Boolean {
+        value: bool,
+        focus: FocusHandle,
+    },
+}
+
+fn creation_ontology(
+    result: Result<Option<String>, relatitor_core::session::SessionError>,
+) -> Result<Option<Document>, String> {
+    let source = result.map_err(|error| format!("Could not read the ontology. {error}"))?;
+    source.map(Document::parse).transpose().map_err(|problems| {
+        let messages = problems
+            .into_iter()
+            .map(|p| p.message)
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Could not parse the ontology. {messages}")
+    })
 }
 
 impl Shell {
@@ -119,45 +115,51 @@ impl Shell {
         }
         let text = create.editor.read(cx).text();
         let error = canvas::properties(1, text).err();
-        if let Some(range) = error.as_ref().and_then(|e| e.property_range(text))
+        if let Some(FormError::Properties { range: Some(range), .. }) = &error
             // Keep typing a new entry after a comma possible.
             && create.editor.read(cx).cursor() != range.end
         {
-            create.editor.update(cx, |e, cx| e.reveal(range, cx));
+            create
+                .editor
+                .update(cx, |e, cx| e.reveal(range.clone(), cx));
         }
-        open.set_error(create.revision, error);
+        open.diagnostic = error.map(|error| FormDiagnostic {
+            revision: create.revision,
+            error,
+        });
         cx.notify();
     }
 
     fn submit_creation(&mut self, token: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.graph_popups.open.as_ref() else {
-            return;
-        };
-        let id = open.database;
-        if self.graph_popup_id(cx) != Some(token)
-            || !self.canvas_live(id)
-            || open.popup.accepted_item(token, "graph.stage", 2).is_none()
-        {
+        if self.graph_popup_id(cx) != Some(token) {
             return;
         }
-        let Native::Create(create) = &open.native else {
+        let Some(id) = self
+            .route
+            .workspace()
+            .active_id()
+            .filter(|&id| self.canvas_live(id))
+        else {
             return;
         };
-        let Ok(properties) = create.properties(cx) else {
+        let Some(create) = self.creation(token) else {
             return;
         };
-        let revision = create.revision;
+        let properties = match create.properties(cx) {
+            Ok(props) => props,
+            Err(_) => {
+                self.recheck_creation(token, cx);
+                return;
+            }
+        };
         match canvas::NewNode::new(create.labels.read(cx).text(), properties) {
             Ok(node) => {
-                self.dismiss_popup(token, window, cx);
-                self.answer_gesture(id, GestureReply::Create(node), window, cx);
+                if self.dismiss_popup(token, window, cx).is_some() {
+                    self.answer_gesture(id, GestureReply::Create(node), window, cx);
+                }
             }
             Err(error) => {
-                self.graph_popups
-                    .open
-                    .as_mut()
-                    .unwrap()
-                    .set_error(revision, Some(error));
+                create.label_error = Some(error);
                 cx.notify();
             }
         }
@@ -173,19 +175,25 @@ impl Shell {
             return;
         };
         let pending = ontology::get(session, self.ask_guardrails(id).run_options());
-        let job = cx.background_spawn(async move { Document::parse(pending.wait().ok()??).ok() });
+        let job = cx.background_spawn(async move { creation_ontology(pending.wait()) });
         cx.spawn(async move |this, cx| {
-            if let Some(stored) = job.await {
-                this.update(cx, |shell, cx| {
-                    if let Some(create) = shell.creation(token) {
-                        create.stored = Some(stored);
-                        cx.notify();
-                    }
-                })
+            let result = job.await;
+            this.update(cx, |shell, cx| shell.creation_hints(token, result, cx))
                 .ok();
-            }
         })
         .detach();
+    }
+
+    fn creation_hints(
+        &mut self,
+        token: u32,
+        result: Result<Option<Document>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(create) = self.creation(token) {
+            create.stored = result;
+            cx.notify();
+        }
     }
 
     fn add_creation_row(
@@ -208,7 +216,9 @@ impl Shell {
         };
         let key = key.unwrap_or_else(|| create.search.read(cx).text().trim().to_owned());
         let hints = create.keys(self, open.database, cx);
-        let kind = hints.get(&key).copied().unwrap_or_default().kind;
+        let kind = hints.get(&key).map_or(ParamKind::String, |hint| {
+            hint.kind.as_ref().copied().unwrap_or(ParamKind::Json)
+        });
         let Some(create) = self.creation(token) else {
             return;
         };
@@ -216,22 +226,19 @@ impl Shell {
             ParamRow {
                 name: key,
                 kind,
-                text: if kind == ParamKind::Boolean {
-                    "false".into()
-                } else {
-                    String::new()
-                },
+                text: String::new(),
             },
-            &create.search,
+            token,
             window,
             cx,
         );
         if row.key.read(cx).text().is_empty() {
             window.focus(&row.key.focus_handle(cx), cx);
         } else {
-            row.focus_value(window, cx);
+            row.value.focus(window, cx);
         }
         create.rows.push(row);
+        create.rows_changed = true;
         create.search.update(cx, |s, cx| s.set_text("", cx));
         cx.notify();
     }
@@ -242,7 +249,7 @@ impl Create {
         shell: &Shell,
         id: DatabaseId,
         token: u32,
-        inputs: CreateInputs,
+        inputs: &CreateInputs,
         window: &mut Window,
         cx: &mut Context<Shell>,
     ) -> Self {
@@ -269,7 +276,13 @@ impl Create {
                 &labels,
                 window,
                 move |shell, _, event, window, cx| match event {
-                    InputEvent::Changed => cx.notify(),
+                    InputEvent::Changed => {
+                        if let Some(create) = shell.creation(token) {
+                            create.label_error =
+                                canvas::NewNode::labels(create.labels.read(cx).text()).err();
+                            cx.notify();
+                        }
+                    }
                     InputEvent::Submitted => shell.submit_creation(token, window, cx),
                 },
             ),
@@ -293,7 +306,11 @@ impl Create {
         Self {
             revision: inputs.revision,
             labels,
-            stored: None,
+            label_error: canvas::NewNode::labels(&inputs.labels).err(),
+            stored: Ok(None),
+            token,
+            rows_changed: false,
+            synced_json: "{}".into(),
             search,
             rows: Vec::new(),
             editor,
@@ -307,7 +324,11 @@ impl Create {
             .workspace()
             .get(id)
             .and_then(|db| db.catalog().catalog());
-        canvas::node_keys(self.labels.read(cx).text(), catalog, self.stored.as_ref())
+        canvas::node_keys(
+            self.labels.read(cx).text(),
+            catalog,
+            self.stored.as_ref().ok().and_then(Option::as_ref),
+        )
     }
 
     fn properties(&self, cx: &App) -> Result<Properties, String> {
@@ -319,35 +340,37 @@ impl Create {
     }
 
     fn typed_properties(&self, cx: &App) -> Result<Properties, String> {
-        canvas::typed_properties(
-            self.rows
-                .iter()
-                .map(|row| (row.key.read(cx).text(), row.kind, row.value.read(cx).text())),
-        )
+        canvas::typed_properties(self.rows.iter().map(|row| {
+            (
+                row.key.read(cx).text(),
+                row.value.kind(),
+                row.value.text(cx),
+            )
+        }))
     }
 
     fn switch(&mut self, window: &mut Window, cx: &mut Context<Shell>) {
-        let Ok(props) = canvas::properties(1, self.editor.read(cx).text()) else {
+        let Ok(props) = self.properties(cx) else {
             return;
         };
-        let Ok(typed) = self.typed_properties(cx) else {
-            return;
-        };
-        // Keep the exact pasted formatting and the user's row order when
-        // switching back without an intervening edit.
-        let changed = typed != props;
+        // Programmatic replacement also emits Changed. Compare the source
+        // with the last synchronized text so that event cannot reorder rows.
         if self.advanced {
-            if changed {
+            let text = self.editor.read(cx).text();
+            if self.synced_json != text {
+                self.synced_json = text.to_owned();
                 self.rows = canvas::property_rows(&props)
                     .into_iter()
-                    .map(|row| Row::new(row, &self.search, window, cx))
+                    .map(|row| Row::new(row, self.token, window, cx))
                     .collect();
             }
             window.focus(&self.search.focus_handle(cx), cx);
         } else {
-            if changed {
+            if self.rows_changed {
+                self.synced_json = props.into_json();
                 self.editor
-                    .update(cx, |e, cx| e.set_text_at_start(&typed.into_json(), cx));
+                    .update(cx, |e, cx| e.set_text_at_start(&self.synced_json, cx));
+                self.rows_changed = false;
             }
             window.focus(&self.editor.focus_handle(cx), cx);
         }
@@ -371,7 +394,7 @@ impl Create {
         } else {
             self.typed_properties(cx).err()
         };
-        let invalid = error.is_some();
+        let invalid = error.is_some() || self.label_error.is_some();
         open.panel(760., cx)
             .child(
                 div()
@@ -431,6 +454,18 @@ impl Create {
         if self.advanced {
             return body.child(self.editor.clone());
         }
+        if let Err(error) = &self.stored {
+            let message = format!("Ontology hints unavailable. {error}");
+            body = body.child(
+                SMALL
+                    .apply(div())
+                    .id("creation-hint-error")
+                    .role(gpui::Role::Status)
+                    .aria_label(message.clone())
+                    .text_color(theme.danger)
+                    .child(message),
+            );
+        }
         let filter = self.search.read(cx).text().trim().to_lowercase();
         body = body.child(
             div()
@@ -460,7 +495,10 @@ impl Create {
             let label = format!(
                 "{} · {}{}",
                 name,
-                key.kind.title(),
+                match &key.kind {
+                    Ok(kind) => kind.title().to_string(),
+                    Err(ty) => format!("Unsupported type {ty}"),
+                },
                 if key.required { " · Required" } else { "" }
             );
             let name = name.clone();
@@ -499,54 +537,129 @@ impl Create {
     }
 }
 
-impl Row {
-    fn new(
-        row: ParamRow,
-        search: &Entity<TextInput>,
+fn subscribe_row(
+    input: &Entity<TextInput>,
+    token: u32,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Subscription {
+    cx.subscribe_in(input, window, move |shell, _, event, w, cx| {
+        if let Some(create) = shell.creation(token) {
+            match event {
+                InputEvent::Submitted => w.focus(&create.search.focus_handle(cx), cx),
+                InputEvent::Changed => create.rows_changed = true,
+            }
+            cx.notify();
+        }
+    })
+}
+
+impl ValueEditor {
+    fn new(row: &ParamRow, token: u32, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        if row.kind == ParamKind::Boolean {
+            return Self::Boolean {
+                value: row.text == "true",
+                focus: cx.focus_handle(),
+            };
+        }
+        let input = cx.new(|cx| {
+            TextInput::new(cx)
+                .placeholder(format!("Value for {}", row.name))
+                .text_value(&row.text)
+        });
+        Self::Text {
+            kind: row.kind,
+            _subscription: subscribe_row(&input, token, window, cx),
+            input,
+        }
+    }
+
+    fn kind(&self) -> ParamKind {
+        match self {
+            Self::Text { kind, .. } => *kind,
+            Self::Boolean { .. } => ParamKind::Boolean,
+        }
+    }
+
+    fn text<'a>(&'a self, cx: &'a App) -> &'a str {
+        match self {
+            Self::Text { input, .. } => input.read(cx).text(),
+            Self::Boolean { value, .. } => {
+                if *value {
+                    "true"
+                } else {
+                    "false"
+                }
+            }
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut Context<Shell>) {
+        match self {
+            Self::Text { input, .. } => window.focus(&input.focus_handle(cx), cx),
+            Self::Boolean { focus, .. } => window.focus(focus, cx),
+        }
+    }
+
+    fn change_kind(
+        &mut self,
+        key: &Entity<TextInput>,
+        kind: ParamKind,
+        token: u32,
         window: &mut Window,
         cx: &mut Context<Shell>,
-    ) -> Self {
+    ) {
+        let row = ParamRow {
+            name: key.read(cx).text().to_owned(),
+            kind,
+            text: self.text(cx).to_owned(),
+        };
+        *self = Self::new(&row, token, window, cx);
+    }
+
+    fn render(&self, key: &str, token: u32, i: usize, cx: &mut Context<Shell>) -> Div {
+        match self {
+            Self::Text { input, .. } => div().child(input.clone()),
+            Self::Boolean { value, focus } => {
+                let label = if *value { "True" } else { "False" };
+                div().child(
+                    Button::new(("create-boolean", i), label)
+                        .aria_label(format!("{key} · {label}"))
+                        .track_focus(focus)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(create) = s.creation(token)
+                                && let Some(Row {
+                                    value: ValueEditor::Boolean { value, .. },
+                                    ..
+                                }) = create.rows.get_mut(i)
+                            {
+                                *value = !*value;
+                                create.rows_changed = true;
+                                cx.notify();
+                            }
+                        })),
+                )
+            }
+        }
+    }
+}
+
+impl Row {
+    fn new(row: ParamRow, token: u32, window: &mut Window, cx: &mut Context<Shell>) -> Self {
         let key = cx.new(|cx| {
             TextInput::new(cx)
                 .placeholder("Property key")
                 .text_value(&row.name)
         });
-        let value = cx.new(|cx| {
-            TextInput::new(cx)
-                .placeholder(format!("Value for {}", row.name))
-                .text_value(&row.text)
-        });
-        let _subscriptions = [&key, &value]
-            .into_iter()
-            .map(|field| {
-                let search = search.clone();
-                cx.subscribe_in(field, window, move |_, _, event, w, cx| {
-                    if matches!(event, InputEvent::Submitted) {
-                        w.focus(&search.focus_handle(cx), cx);
-                    }
-                    cx.notify();
-                })
-            })
-            .collect();
         Self {
+            _subscription: subscribe_row(&key, token, window, cx),
             key,
-            kind: row.kind,
-            value,
-            boolean: cx.focus_handle(),
-            _subscriptions,
-        }
-    }
-
-    fn focus_value(&self, window: &mut Window, cx: &mut Context<Shell>) {
-        if self.kind == ParamKind::Boolean {
-            window.focus(&self.boolean, cx);
-        } else {
-            window.focus(&self.value.focus_handle(cx), cx);
+            value: ValueEditor::new(&row, token, window, cx),
         }
     }
 
     fn render(&self, token: u32, i: usize, cx: &mut Context<Shell>) -> Div {
-        let kind = TYPES.iter().position(|&k| k == self.kind).unwrap();
+        let kind = TYPES.iter().position(|&k| k == self.value.kind()).unwrap();
         let kinds = TYPES
             .iter()
             .fold(SegmentedControl::new(("create-kind", i)), |c, k| {
@@ -555,37 +668,19 @@ impl Row {
             .selected(kind)
             .on_select(cx.listener(move |s, at: &usize, w, cx| {
                 if let Some(&kind) = TYPES.get(*at)
-                    && let Some(row) = s.creation(token).and_then(|c| c.rows.get_mut(i))
+                    && let Some(create) = s.creation(token)
+                    && let Some(row) = create.rows.get_mut(i)
                 {
-                    row.kind = kind;
-                    if row.kind == ParamKind::Boolean
-                        && row.value.read(cx).text().parse::<bool>().is_err()
-                    {
-                        row.value.update(cx, |v, cx| v.set_text("false", cx));
+                    if row.value.kind() != kind {
+                        row.value.change_kind(&row.key, kind, token, w, cx);
+                        create.rows_changed = true;
                     }
-                    row.focus_value(w, cx);
+                    row.value.focus(w, cx);
                     cx.notify();
                 }
             }));
-        let key = self.key.read(cx).text();
-        let value = if self.kind == ParamKind::Boolean {
-            let yes = self.value.read(cx).text() == "true";
-            div().child(
-                Button::new(("create-boolean", i), if yes { "True" } else { "False" })
-                    .aria_label(format!("{key} · {}", if yes { "True" } else { "False" }))
-                    .track_focus(&self.boolean)
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(row) = s.creation(token).and_then(|c| c.rows.get(i)) {
-                            row.value.update(cx, |v, cx| {
-                                v.set_text(if yes { "false" } else { "true" }, cx)
-                            });
-                            cx.notify();
-                        }
-                    })),
-            )
-        } else {
-            div().child(self.value.clone())
-        };
+        let key = self.key.read(cx).text().to_owned();
+        let value = self.value.render(&key, token, i, cx);
         div()
             .flex()
             .flex_none()
@@ -601,10 +696,54 @@ impl Row {
                             && i < create.rows.len()
                         {
                             create.rows.remove(i);
+                            create.rows_changed = true;
                             w.focus(&create.search.focus_handle(cx), cx);
                             cx.notify();
                         }
                     })),
             )
     }
+}
+
+#[cfg(test)]
+impl Shell {
+    pub(super) fn submit_creation_test(
+        &mut self,
+        token: u32,
+        labels: &str,
+        json: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let create = self.creation(token).unwrap();
+        create
+            .labels
+            .update(cx, |input, cx| input.set_text(labels, cx));
+        create.advanced = true;
+        create
+            .editor
+            .update(cx, |editor, cx| editor.set_text(json, cx));
+        self.submit_creation(token, window, cx);
+    }
+
+    pub(in crate::shell) fn creation_hint_failure_for_test(
+        &mut self,
+        token: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.creation_hints(token, creation_ontology(Ok(Some("invalid: [".into()))), cx);
+    }
+}
+
+#[test]
+fn typed_create_absent_unreadable_and_invalid_ontology() {
+    assert_eq!(creation_ontology(Ok(None)).unwrap(), None);
+    let read = creation_ontology(Err(relatitor_core::session::SessionError::Engine {
+        message: "read failed".into(),
+    }))
+    .unwrap_err();
+    assert!(read.contains("Could not read") && read.contains("read failed"));
+    let invalid = creation_ontology(Ok(Some("invalid: [".into()))).unwrap_err();
+    assert!(invalid.contains("Could not parse"));
+    assert!(invalid.contains(&Document::parse("invalid: [").unwrap_err()[0].message));
 }

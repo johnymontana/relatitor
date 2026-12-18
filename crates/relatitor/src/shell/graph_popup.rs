@@ -1,9 +1,11 @@
 //! Graph popups share one description and one route for answers (#69).
 //! GPUI draws them over the native view. A child view draws its own copy.
 mod create;
+mod model;
 
 use super::edit::canvas::{Command, GestureReply};
-pub(in crate::shell) use create::{CreateInputs, node_fields};
+use model::Layout;
+pub(in crate::shell) use model::{CanvasEditor, CreateInputs, field, item, node_fields};
 
 use gpui::{
     AnyElement, Context, DismissEvent, Div, Entity, Focusable, Subscription, Window, actions,
@@ -13,7 +15,7 @@ use relatitor_core::{
     edit::canvas::{self, FormError},
     graph::{
         Point, Selection,
-        bridge::{FromPage, Popup, PopupItem, PopupKind, Target, ToPage},
+        bridge::{FromPage, Popup, PopupKind, Target, ToPage},
     },
     shell::{DatabaseId, DatabaseTab, Scope},
 };
@@ -28,6 +30,8 @@ use crate::{
         text_input::{InputEvent, TextInput},
     },
 };
+
+const PAGE: bool = !cfg!(target_os = "macos") && !cfg!(test);
 
 actions!(graph, [InspectGraphSelection]);
 
@@ -54,19 +58,8 @@ struct Open {
     target: Option<Target>,
     bulk: Option<Selection>,
     native: Native,
-    type_choices: bool,
+    layout: Layout,
     diagnostic: Option<FormDiagnostic>,
-}
-
-pub(in crate::shell) enum CanvasEditor {
-    Create(CreateInputs),
-    Fields { popup: Popup, revision: u64 },
-}
-
-enum Layout {
-    Standard,
-    Create(CreateInputs),
-    TypeChoices,
 }
 
 enum Native {
@@ -100,9 +93,18 @@ enum View {
 impl<'a> Reply<'a> {
     /// Only an enabled item from this popup reaches here. The type menu
     /// already holds the exact name, so its wire id stays opaque.
-    fn decode(item: &PopupItem, type_choices: bool, values: &'a [String]) -> Option<Self> {
-        if type_choices {
-            return Some(Self::Gesture(GestureReply::Type(item.label.clone())));
+    fn decode(
+        popup: &Popup,
+        layout: &Layout,
+        token: u32,
+        action: &str,
+        values: &'a [String],
+    ) -> Option<Self> {
+        let item = popup.accepted_item(token, action, values.len())?;
+        if let Layout::TypeChoices(choices) = layout {
+            return Some(Self::Gesture(GestureReply::Type(
+                choices.get(&item.action)?.clone(),
+            )));
         }
         Some(match item.action.as_str() {
             "graph.create" => Self::Command(Command::Create),
@@ -129,20 +131,7 @@ impl<'a> Reply<'a> {
 /// diagnostic without touching the session notice or query diagnostics.
 struct FormDiagnostic {
     revision: u64,
-    heading: String,
     error: FormError,
-}
-
-impl FormDiagnostic {
-    fn attach(popup: &mut Popup, revision: u64, error: FormError) -> Self {
-        let diagnostic = Self {
-            revision,
-            heading: std::mem::take(&mut popup.title),
-            error,
-        };
-        popup.title = format!("{}\n{}", diagnostic.heading, diagnostic.error);
-        diagnostic
-    }
 }
 
 fn includes_in_group(selection: &Selection, target: &Target) -> bool {
@@ -300,17 +289,21 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (mut popup, revision, layout) = match editor {
+        let (popup, revision, layout) = match editor {
             CanvasEditor::Create(inputs) => {
-                (inputs.popup(), inputs.revision, Layout::Create(inputs))
+                (inputs.popup(PAGE), inputs.revision, Layout::Create(inputs))
             }
             CanvasEditor::Fields { popup, revision } => (popup, revision, Layout::Standard),
         };
-        let diagnostic = warning.map(|error| FormDiagnostic::attach(&mut popup, revision, error));
-        self.present_popup(id, DatabaseTab::Query, None, (popup, layout), window, cx);
-        if let Some(open) = self.graph_popups.open.as_mut() {
-            open.diagnostic = diagnostic;
-        }
+        let diagnostic = warning.map(|error| FormDiagnostic { revision, error });
+        self.present_popup(
+            id,
+            DatabaseTab::Query,
+            None,
+            (popup, layout, diagnostic),
+            window,
+            cx,
+        );
     }
 
     fn recheck_properties(&mut self, token: u32, field: usize, cx: &mut Context<Self>) {
@@ -334,25 +327,29 @@ impl Shell {
         {
             return;
         }
-        open.set_error(
-            diagnostic.revision,
-            canvas::properties(field, inputs[field].read(cx).text()).err(),
-        );
+        open.diagnostic = canvas::properties(field, inputs[field].read(cx).text())
+            .err()
+            .map(|error| FormDiagnostic {
+                revision: diagnostic.revision,
+                error,
+            });
         cx.notify();
     }
 
     pub(in crate::shell) fn show_type_choices(
         &mut self,
         id: DatabaseId,
-        popup: Popup,
+        at: Point,
+        names: Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (popup, layout) = Layout::type_choices(at, names);
         self.present_popup(
             id,
             DatabaseTab::Query,
             None,
-            (popup, Layout::TypeChoices),
+            (popup, layout, None),
             window,
             cx,
         );
@@ -367,7 +364,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.present_popup(id, tab, target, (popup, Layout::Standard), window, cx);
+        self.present_popup(id, tab, target, (popup, Layout::Standard, None), window, cx);
     }
 
     fn present_popup(
@@ -375,7 +372,7 @@ impl Shell {
         id: DatabaseId,
         tab: DatabaseTab,
         target: Option<Target>,
-        (mut popup, layout): (Popup, Layout),
+        (mut popup, layout, diagnostic): (Popup, Layout, Option<FormDiagnostic>),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -383,69 +380,16 @@ impl Shell {
         let token = self.graph_popups.serial;
         popup.id = token;
         self.on_graph_hover(id, tab, None, None, cx);
-        let type_choices = matches!(layout, Layout::TypeChoices);
-        let native = if !cfg!(target_os = "macos") && !cfg!(test) {
-            self.send_popup(id, Some(popup.clone()), cx);
+        let native = if PAGE {
             Native::Page
-        } else if let Layout::Create(inputs) = layout {
+        } else if let Layout::Create(inputs) = &layout {
             Native::Create(Box::new(create::Create::new(
                 self, id, token, inputs, window, cx,
             )))
         } else if popup.kind == PopupKind::Menu {
-            let owner = cx.weak_entity();
-            let entity = ContextMenu::new(window, cx, |mut menu| {
-                for item in &popup.items {
-                    let action = item.action.clone();
-                    let weak = owner.clone();
-                    let entry = MenuItem::new(item.label.clone())
-                        .disabled(!item.enabled)
-                        .selector(format!("graph-menu-{}", item.action))
-                        .on_select(move |window, cx| {
-                            let _ = weak.update(cx, |shell, cx| {
-                                shell.answer_popup(token, Some(&action), &[], window, cx);
-                            });
-                        });
-                    menu = menu.item(entry);
-                }
-                menu
-            });
-            let dismiss = cx.subscribe_in(
-                &entity,
-                window,
-                move |shell, _, _: &DismissEvent, window, cx| {
-                    shell.answer_popup(token, None, &[], window, cx);
-                },
-            );
-            Native::Menu {
-                menu: entity,
-                _dismiss: dismiss,
-            }
+            Native::menu(&popup, window, cx)
         } else {
-            let mut inputs = Vec::new();
-            let mut subscriptions = Vec::new();
-            for (index, field) in popup.fields.iter().enumerate() {
-                let input = cx.new(|cx| {
-                    TextInput::new(cx)
-                        .placeholder(field.label.clone())
-                        .text_value(&field.value)
-                });
-                subscriptions.push(cx.subscribe_in(
-                    &input,
-                    window,
-                    move |shell, _, event, window, cx| match event {
-                        InputEvent::Changed => shell.recheck_properties(token, index, cx),
-                        InputEvent::Submitted => shell.submit_popup(token, 0, window, cx),
-                    },
-                ));
-                inputs.push(input);
-            }
-            if let Some(first) = inputs.first() {
-                window.focus(&first.focus_handle(cx), cx);
-            }
-            Native::Fields {
-                inputs,
-                _subscriptions: subscriptions,
-            }
+            Native::fields(&popup, window, cx)
         };
         let bulk = popup
             .items
@@ -459,17 +403,21 @@ impl Shell {
                     .map(|g| g.selection().clone())
             })
             .flatten();
-        self.graph_popups.open = Some(Open {
+        let open = Open {
             database: id,
             bulk,
             tab,
             target,
             popup,
             native,
-            type_choices,
-            diagnostic: None,
+            layout,
+            diagnostic,
             request: self.surfaces.get(id).map(|s| s.read(cx).graph_request()),
-        });
+        };
+        if PAGE {
+            self.send_popup(id, Some(open.page_popup()), cx);
+        }
+        self.graph_popups.open = Some(open);
         cx.notify();
     }
 
@@ -520,12 +468,9 @@ impl Shell {
         let Some(open) = self.dismiss_popup(token, window, cx) else {
             return;
         };
-        let Some(item) =
-            action.and_then(|action| open.popup.accepted_item(token, action, values.len()))
+        let Some(reply) = action
+            .and_then(|action| Reply::decode(&open.popup, &open.layout, token, action, values))
         else {
-            return;
-        };
-        let Some(reply) = Reply::decode(item, open.type_choices, values) else {
             return;
         };
         let id = open.database;
@@ -628,7 +573,7 @@ impl Shell {
             self.send_popup(id, None, cx);
             return None;
         }
-        if !cfg!(target_os = "macos") && !cfg!(test) {
+        if PAGE {
             return None;
         }
         let origin = self
@@ -652,18 +597,94 @@ impl Shell {
     }
 }
 
-impl Open {
-    fn set_error(&mut self, revision: u64, error: Option<FormError>) {
-        if let Some(previous) = self.diagnostic.take() {
-            self.popup.title = previous.heading;
+impl Native {
+    fn menu(popup: &Popup, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let token = popup.id;
+        let owner = cx.weak_entity();
+        let entity = ContextMenu::new(window, cx, |mut menu| {
+            for item in &popup.items {
+                let action = item.action.clone();
+                let weak = owner.clone();
+                let entry = MenuItem::new(item.label.clone())
+                    .disabled(!item.enabled)
+                    .selector(format!("graph-menu-{}", item.action))
+                    .on_select(move |window, cx| {
+                        let _ = weak.update(cx, |shell, cx| {
+                            shell.answer_popup(token, Some(&action), &[], window, cx);
+                        });
+                    });
+                menu = menu.item(entry);
+            }
+            menu
+        });
+        let dismiss = cx.subscribe_in(
+            &entity,
+            window,
+            move |shell, _, _: &DismissEvent, window, cx| {
+                shell.answer_popup(token, None, &[], window, cx);
+            },
+        );
+        Native::Menu {
+            menu: entity,
+            _dismiss: dismiss,
         }
-        self.diagnostic =
-            error.map(|error| FormDiagnostic::attach(&mut self.popup, revision, error));
+    }
+
+    fn fields(popup: &Popup, window: &mut Window, cx: &mut Context<Shell>) -> Self {
+        let token = popup.id;
+        let mut inputs = Vec::new();
+        let mut subscriptions = Vec::new();
+        for (index, field) in popup.fields.iter().enumerate() {
+            let input = cx.new(|cx| {
+                TextInput::new(cx)
+                    .placeholder(field.label.clone())
+                    .text_value(&field.value)
+            });
+            subscriptions.push(cx.subscribe_in(
+                &input,
+                window,
+                move |shell, _, event, window, cx| match event {
+                    InputEvent::Changed => shell.recheck_properties(token, index, cx),
+                    InputEvent::Submitted => shell.submit_popup(token, 0, window, cx),
+                },
+            ));
+            inputs.push(input);
+        }
+        if let Some(first) = inputs.first() {
+            window.focus(&first.focus_handle(cx), cx);
+        }
+        Native::Fields {
+            inputs,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+impl Open {
+    fn title(&self) -> String {
+        let mut title = self.popup.title.clone();
+        if let Native::Create(create) = &self.native
+            && let Some(error) = &create.label_error
+        {
+            title.push_str(&format!("\n{error}"));
+        }
+        if let Some(diagnostic) = &self.diagnostic {
+            title.push_str(&format!("\n{}", diagnostic.error));
+        }
+        title
+    }
+
+    fn page_popup(&self) -> Popup {
+        Popup {
+            title: self.title(),
+            ..self.popup.clone()
+        }
     }
 
     fn panel(&self, width: f32, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
         let theme = cx.theme().clone();
         let token = self.popup.id;
+        let title = self.title();
         div()
             .id("graph-popup-editor")
             .occlude()
@@ -683,8 +704,8 @@ impl Open {
                 div()
                     .id("graph-editor-title")
                     .role(gpui::Role::Heading)
-                    .aria_label(self.popup.title.clone())
-                    .child(self.popup.title.clone()),
+                    .aria_label(title.clone())
+                    .child(title),
             )
             .on_mouse_down_out(cx.listener(move |shell, _, window, cx| {
                 shell.answer_popup(token, None, &[], window, cx);
@@ -739,9 +760,13 @@ impl Open {
 
 #[cfg(test)]
 impl Shell {
-    pub(in crate::shell) fn graph_editor_title(&self) -> Option<&str> {
+    pub(in crate::shell) fn graph_editor_title(&self) -> Option<String> {
         let open = self.graph_popups.open.as_ref()?;
-        (open.popup.kind == PopupKind::Editor).then_some(&open.popup.title)
+        (open.popup.kind == PopupKind::Editor).then(|| open.title())
+    }
+
+    pub(in crate::shell) fn graph_popup_for_test(&mut self) -> &mut Popup {
+        &mut self.graph_popups.open.as_mut().unwrap().popup
     }
 
     pub(in crate::shell) fn submit_graph_test(
@@ -759,8 +784,43 @@ impl Shell {
             }
             self.submit_popup(open.popup.id, 0, window, cx);
         } else {
-            let values = values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
-            self.answer_popup(open.popup.id, Some("graph.stage"), &values, window, cx);
+            let [labels, properties] = values else {
+                panic!("expected two creation values")
+            };
+            self.submit_creation_test(open.popup.id, labels, properties, window, cx);
         }
     }
+}
+
+#[test]
+fn typed_create_page_replies_require_the_offered_action_and_exact_values() {
+    let inputs = CreateInputs {
+        revision: 1,
+        at: Point { x: 8., y: 8. },
+        labels: String::new(),
+        properties: "{}".into(),
+    };
+    let mut popup = inputs.popup(true);
+    popup.id = 32;
+    let layout = Layout::Create(inputs);
+    let values = ["Item".into(), "{}".into()];
+    assert!(matches!(
+        Reply::decode(&popup, &layout, 32, "graph.stage", &values),
+        Some(Reply::Gesture(GestureReply::Stage(fields))) if fields == values
+    ));
+    assert!(Reply::decode(&popup, &layout, 31, "graph.stage", &values).is_none());
+    assert!(Reply::decode(&popup, &layout, 32, "graph.reverse", &values).is_none());
+    assert!(Reply::decode(&popup, &layout, 32, "graph.stage", &values[..1]).is_none());
+    assert!(
+        Reply::decode(
+            &popup,
+            &layout,
+            32,
+            "graph.stage",
+            &[String::new(), String::new(), String::new()]
+        )
+        .is_none()
+    );
+    popup.items[0].enabled = false;
+    assert!(Reply::decode(&popup, &layout, 32, "graph.stage", &values).is_none());
 }
