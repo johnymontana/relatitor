@@ -400,7 +400,7 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
         if let Some(problem) = shell.read(cx).edits.selected_problem(id)
             && problem.index == index
         {
-            let selector = if problem.missing_property.is_some() {
+            let selector = if problem.missing_property().is_some() {
                 "review-missing"
             } else {
                 "review-problem"

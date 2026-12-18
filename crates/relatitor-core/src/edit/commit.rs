@@ -122,7 +122,10 @@ impl Stage {
             }
             let report = super::validation::check(engine, draft, revision, &options, cancel)?;
             if let Some(problem) = report.problems().first()
-                && (report.blocked() || acknowledged.as_ref() != Some(&report))
+                && (report.blocked()
+                    || !acknowledged
+                        .as_ref()
+                        .is_some_and(|prior| report.acknowledged_by(prior)))
             {
                 return Ok(Err(CommitFailure {
                     index: Some(problem.index),

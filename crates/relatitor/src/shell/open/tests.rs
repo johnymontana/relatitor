@@ -851,7 +851,7 @@ fn required_properties_link_to_review_and_reset_the_override_when_the_stage_chan
             let report = s.edits.validation(id).unwrap();
             let problem = &report.problems()[0];
             assert_eq!(problem.index, 5);
-            assert_eq!(problem.missing_property.as_deref(), Some("name"));
+            assert_eq!(problem.missing_property(), Some("name"));
         });
         let bar = cx.debug_bounds("edit-checks").unwrap();
         let link = cx.debug_bounds("edit-show-field").unwrap();

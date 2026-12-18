@@ -114,6 +114,23 @@ pub(in crate::shell) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     .detach();
 }
 
+// A nonempty report always starts at zero and keeps the selection in range.
+// Convert a backward step to its forward equivalent before wrapping.
+fn problem_index(current: usize, offset: isize, count: usize) -> usize {
+    let distance = offset.unsigned_abs() % count;
+    let step = if offset < 0 {
+        count - distance
+    } else {
+        distance
+    };
+    let remaining = count - current;
+    if step >= remaining {
+        step - remaining
+    } else {
+        current + step
+    }
+}
+
 impl Shell {
     fn toggle_approval(&mut self, id: DatabaseId, revision: u64, cx: &mut Context<Self>) {
         if !self.edits.busy(id)
@@ -140,7 +157,7 @@ impl Shell {
             && !self.edits.busy(id)
             && let Some(check) = self.edits.0.get_mut(&id).and_then(|l| l.check.as_mut())
         {
-            check.selected = (check.selected as isize + offset).rem_euclid(count as isize) as usize;
+            check.selected = problem_index(check.selected, offset, count);
             self.edits.reveal_problem(id, true);
             cx.notify();
         }

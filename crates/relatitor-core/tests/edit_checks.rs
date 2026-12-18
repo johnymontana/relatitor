@@ -161,7 +161,7 @@ fn required_properties_warn_on_removal_and_null_but_never_override_constraints()
             panic!("{:?}", report.problems())
         };
         assert_eq!(problem.index, 1);
-        assert_eq!(problem.missing_property.as_deref(), Some("name"));
+        assert_eq!(problem.missing_property(), Some("name"));
         assert!(problem.message.contains("Person.name"));
         stage.push(Change::SetProperty {
             target,
@@ -192,10 +192,7 @@ fn required_properties_warn_on_removal_and_null_but_never_override_constraints()
     let report = stage.validate(&session, options).wait().unwrap();
     assert!(report.blocked());
     assert_eq!(report.problems()[0].rule, "person_id_unique");
-    assert_eq!(
-        report.problems()[1].missing_property.as_deref(),
-        Some("name")
-    );
+    assert_eq!(report.problems()[1].missing_property(), Some("name"));
     assert!(
         stage
             .commit_reviewed(&session, false, options, Some(report))

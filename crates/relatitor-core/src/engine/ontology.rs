@@ -5,13 +5,14 @@
 use std::path::Path;
 
 use relate_ontology::{
-    DocumentFormat, IndexMap, OntologyError, canonical_json, parse_ontology_document,
+    DocumentFormat, OntologyError, canonical_json, parse_ontology_document,
     parse_stored_ontology_document, render_ontology_document,
 };
 use saphyr::{LoadableYamlNode, MarkedYaml, Marker, SafelyIndex, YamlData};
 
 // These are the published Ontology Graph Spec types that Relate re-exports.
 // Property maps retain the order the person wrote them in.
+pub(crate) use relate_ontology::IndexMap;
 pub use relate_ontology::{
     Constraint, ConstraintType, CustomValue, GraphModel, Labels, MAX_SUPPORTED_SPEC_VERSION,
     Neo4jType, Node, PINNED_SCHEMA_URI, Property, Relationship, RelationshipTarget,

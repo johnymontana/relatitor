@@ -5,7 +5,9 @@ use super::{
 };
 use crate::catalog::{ConstraintEntry, ConstraintKind, EntityKind, SchemaProperties};
 use crate::cypher::quote_name;
-use crate::ontology::{GraphModel, Neo4jType, RelationshipTarget, required_keys};
+use crate::ontology::{
+    Constraint, GraphModel, IndexMap, Neo4jType, Property, RelationshipTarget, required_keys,
+};
 use crate::result::{ResultSet, Value};
 use crate::session::{Params, SessionError};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,22 +18,23 @@ fn list_item(name: &str) -> Option<&str> {
 
 fn accepts_constraint(expected: &str, value: &Value) -> bool {
     let raw = expected.trim().trim_end_matches(" NOT NULL");
-    if let Some(inner) = list_item(raw) {
-        return matches!(value, Value::List(items) if items.iter().all(|item| accepts_constraint(inner, item)));
-    }
-    if raw.contains('|') {
+    if raw.contains('|') && list_item(raw).is_none() {
         return raw.split('|').any(|part| accepts_constraint(part, value));
     }
-    raw == "PROPERTY VALUE" || accepts_type(raw, value)
+    raw == "PROPERTY VALUE" || accepts(raw, value, accepts_constraint)
 }
 
 // Ontology lists have one declared element type. Only the catalog accepts
 // unions, nullability suffixes or nested constraint expressions.
 fn accepts_ontology(kind: Neo4jType, value: &Value) -> bool {
-    if let Some(inner) = list_item(kind.as_str()) {
-        return matches!(value, Value::List(items) if items.iter().all(|item| accepts_type(inner, item)));
+    accepts(kind.as_str(), value, accepts_type)
+}
+
+fn accepts(name: &str, value: &Value, item_matches: fn(&str, &Value) -> bool) -> bool {
+    if let Some(inner) = list_item(name) {
+        return matches!(value, Value::List(items) if items.iter().all(|item| item_matches(inner, item)));
     }
-    accepts_type(kind.as_str(), value)
+    accepts_type(name, value)
 }
 
 fn accepts_type(name: &str, value: &Value) -> bool {
@@ -99,7 +102,7 @@ pub(super) fn constraints(
                         "Supply the missing value or revert the change.",
                     );
                     if let [key] = rule.properties.as_slice() {
-                        problem.missing_property = Some(key.clone());
+                        problem = problem.with_missing(key);
                     }
                     problems.push(problem);
                 }
@@ -204,14 +207,24 @@ fn conflicts(
         }))
 }
 
+struct Definition<'a> {
+    fields: &'a IndexMap<String, Property>,
+    required: Option<Requirements<'a>>,
+}
+
+struct Requirements<'a> {
+    owner: &'a str,
+    constraints: &'a IndexMap<String, Constraint>,
+    introduced: Option<usize>,
+}
+
 fn endpoint(
-    graph: &Overlay,
+    node: Option<&Entity>,
     model: &GraphModel,
-    id: ElementId,
     end: &RelationshipTarget,
     introduced: &mut Option<usize>,
 ) -> bool {
-    let Some(node) = graph.get(&Target::Node(id)).filter(|n| !n.deleted) else {
+    let Some(node) = node else {
         return false;
     };
     let mut matches_label = |label: &String| {
@@ -232,148 +245,184 @@ fn endpoint(
 }
 
 pub(super) fn ontology(graph: &Overlay, model: &GraphModel, problems: &mut Vec<Problem>) {
-    for e in graph.values().filter(|e| !e.deleted) {
-        let mut at = e.labels.or_else(|| e.changed.values().copied().max());
-        if let Some((start, end)) = e.ends {
-            let ends = [start, end].map(|id| graph.get(&Target::Node(id)));
-            if ends.iter().flatten().any(|node| node.deleted) {
-                continue;
-            }
-            at = at.or_else(|| {
-                ends.into_iter()
-                    .flatten()
-                    .filter_map(|node| node.labels)
-                    .max()
-            });
+    for entity in graph.values().filter(|e| !e.deleted) {
+        let definitions = applicable(graph, model, entity, problems);
+        if !definitions.is_empty() {
+            check_required(entity, &definitions, problems);
+            check_values(entity, &definitions, problems);
         }
-        let Some(at) = at else { continue };
-        let mut properties = Vec::new();
-        let mut requirements = Vec::new();
-        if let Some((start, end)) = e.ends {
-            let kind = &e.owners[0];
-            let mut known = false;
-            for rel in model.relationships.values().filter(|r| r.r#type == *kind) {
-                known = true;
-                let mut introduced = e.labels; // creation of the relationship
-                if endpoint(graph, model, start, &rel.from, &mut introduced)
-                    && endpoint(graph, model, end, &rel.to, &mut introduced)
+    }
+}
+
+fn applicable<'a>(
+    graph: &Overlay,
+    model: &'a GraphModel,
+    e: &'a Entity,
+    problems: &mut Vec<Problem>,
+) -> Vec<Definition<'a>> {
+    let mut definitions = Vec::new();
+    let at = e.labels.or_else(|| e.changed.values().copied().max());
+    if let Some((start, end)) = e.ends {
+        let ends = [start, end].map(|id| graph.get(&Target::Node(id)));
+        if ends.iter().flatten().any(|node| node.deleted) {
+            return definitions;
+        }
+        let Some(at) = at.or_else(|| ends.iter().flatten().filter_map(|node| node.labels).max())
+        else {
+            return definitions;
+        };
+        let kind = &e.owners[0];
+        let mut known = false;
+        for rel in model.relationships.values().filter(|r| r.r#type == *kind) {
+            known = true;
+            let mut introduced = e.labels; // creation of the relationship
+            if endpoint(ends[0], model, &rel.from, &mut introduced)
+                && endpoint(ends[1], model, &rel.to, &mut introduced)
+            {
+                definitions.push(Definition {
+                    fields: &rel.properties,
+                    required: Some(Requirements {
+                        owner: kind,
+                        constraints: &rel.constraints,
+                        introduced,
+                    }),
+                });
+            }
+        }
+        if definitions.is_empty() {
+            let message = if known {
+                format!("The ontology does not allow {kind} between these node types.")
+            } else {
+                format!("Unknown relationship type {kind}.")
+            };
+            problems.push(Problem::new(
+                at,
+                false,
+                "Ontology",
+                message,
+                "Check the type, direction and endpoint labels.",
+            ));
+        }
+    } else if at.is_some() {
+        for label in &e.owners {
+            let mut found = false;
+            for (id, node) in &model.nodes {
+                let identifies = node.labels.identifier.as_ref().unwrap_or(id) == label;
+                if identifies
+                    || node.labels.implied.contains(label)
+                    || node.labels.optional.contains(label)
                 {
-                    properties.push(&rel.properties);
-                    requirements.push((kind, &rel.properties, &rel.constraints, introduced));
+                    found = true;
+                    definitions.push(Definition {
+                        fields: &node.properties,
+                        required: identifies.then(|| Requirements {
+                            owner: label,
+                            constraints: &node.constraints,
+                            introduced: e.added.get(label).copied(),
+                        }),
+                    });
                 }
             }
-            if properties.is_empty() {
-                let message = if known {
-                    format!("The ontology does not allow {kind} between these node types.")
-                } else {
-                    format!("Unknown relationship type {kind}.")
-                };
+            if !found && let Some(&index) = e.added.get(label) {
                 problems.push(Problem::new(
-                    at,
-                    false,
-                    "Ontology",
-                    message,
-                    "Check the type, direction and endpoint labels.",
-                ));
-                continue;
-            }
-        } else {
-            for label in &e.owners {
-                let mut found = false;
-                for (id, node) in &model.nodes {
-                    let identifies = node.labels.identifier.as_ref().unwrap_or(id) == label;
-                    if identifies {
-                        requirements.push((
-                            label,
-                            &node.properties,
-                            &node.constraints,
-                            e.added.get(label).copied(),
-                        ));
-                    }
-                    if identifies
-                        || node.labels.implied.contains(label)
-                        || node.labels.optional.contains(label)
-                    {
-                        found = true;
-                        properties.push(&node.properties);
-                    }
-                }
-                if !found && let Some(&index) = e.added.get(label) {
-                    problems.push(Problem::new(
-                        index,
-                        false,
-                        "Ontology",
-                        format!("Unknown label {label}."),
-                        "Choose a declared label or update the ontology.",
-                    ));
-                }
-            }
-        }
-        if properties.is_empty() {
-            continue;
-        }
-        // Check the final values, but only flag a key the stage removed or
-        // made mandatory. A different edit may expose an old omission.
-        let mut reported = BTreeSet::new();
-        for (owner, fields, constraints, introduced) in requirements {
-            for key in required_keys(fields, constraints) {
-                let Some(index) = introduced.max(e.changed.get(key).copied()) else {
-                    continue;
-                };
-                if e.properties.get(key).is_some_and(|v| *v != Value::Null) || !reported.insert(key)
-                {
-                    continue;
-                }
-                let mut problem = Problem::new(
                     index,
                     false,
                     "Ontology",
-                    format!("{owner}.{key} is required."),
-                    "Supply a value or revert the change.",
-                );
-                problem.missing_property = Some(key.clone());
-                problems.push(problem);
-            }
-        }
-        for (key, value) in &e.properties {
-            let Some(index) = e.index(key) else { continue };
-            if *value == Value::Null {
-                continue;
-            }
-            let mut types = Vec::new();
-            let mut matched = false;
-            for prop in properties.iter().filter_map(|props| {
-                props
-                    .get(key)
-                    .filter(|prop| prop.name.is_none())
-                    .or_else(|| props.values().find(|prop| prop.name.as_ref() == Some(key)))
-            }) {
-                if accepts_ontology(prop.r#type, value)
-                    && prop.dimension.is_none_or(
-                        |d| matches!(value, Value::Vector(v) if v.dimensions() as i64==d),
-                    )
-                {
-                    matched = true;
-                    break;
-                }
-                types.push(prop.r#type.as_str());
-            }
-            if !matched {
-                let (message, fix) = if types.is_empty() {
-                    (
-                        format!("Unknown property {key}."),
-                        "Choose a declared property or update the ontology.".to_owned(),
-                    )
-                } else {
-                    (
-                        format!("{key} is {}.", value.type_name()),
-                        format!("Use {} as declared in the ontology.", types.join(" or ")),
-                    )
-                };
-                problems.push(
-                    Problem::new(index, false, "Ontology", message, fix).with_value(key, value),
-                );
+                    format!("Unknown label {label}."),
+                    "Choose a declared label or update the ontology.",
+                ));
             }
         }
     }
+    definitions
+}
+
+// Only flag a key the stage removed or made mandatory. A different edit
+// may expose an old omission, and several definitions can require one key.
+fn check_required(e: &Entity, definitions: &[Definition<'_>], problems: &mut Vec<Problem>) {
+    let mut reported = BTreeSet::new();
+    for definition in definitions {
+        let Some(required) = &definition.required else {
+            continue;
+        };
+        for key in required_keys(definition.fields, required.constraints) {
+            let Some(index) = required.introduced.max(e.changed.get(key).copied()) else {
+                continue;
+            };
+            if e.properties.get(key).is_some_and(|v| *v != Value::Null) || !reported.insert(key) {
+                continue;
+            }
+            problems.push(
+                Problem::new(
+                    index,
+                    false,
+                    "Ontology",
+                    format!("{}.{key} is required.", required.owner),
+                    "Supply a value or revert the change.",
+                )
+                .with_missing(key),
+            );
+        }
+    }
+}
+
+fn check_values(e: &Entity, definitions: &[Definition<'_>], problems: &mut Vec<Problem>) {
+    for (key, value) in &e.properties {
+        let Some(index) = e.index(key) else { continue };
+        if *value == Value::Null {
+            continue;
+        }
+        let mut types = Vec::new();
+        let mut matched = false;
+        for prop in definitions.iter().filter_map(|definition| {
+            let props = definition.fields;
+            props
+                .get(key)
+                .filter(|prop| prop.name.is_none())
+                .or_else(|| props.values().find(|prop| prop.name.as_ref() == Some(key)))
+        }) {
+            if accepts_ontology(prop.r#type, value)
+                && prop
+                    .dimension
+                    .is_none_or(|d| matches!(value, Value::Vector(v) if v.dimensions() as i64==d))
+            {
+                matched = true;
+                break;
+            }
+            types.push(prop.r#type.as_str());
+        }
+        if !matched {
+            let (message, fix) = if types.is_empty() {
+                (
+                    format!("Unknown property {key}."),
+                    "Choose a declared property or update the ontology.".to_owned(),
+                )
+            } else {
+                (
+                    format!("{key} is {}.", value.type_name()),
+                    format!("Use {} as declared in the ontology.", types.join(" or ")),
+                )
+            };
+            problems
+                .push(Problem::new(index, false, "Ontology", message, fix).with_value(key, value));
+        }
+    }
+}
+
+#[test]
+fn mixed_lists_match_only_declared_catalog_alternatives() {
+    let mixed = Value::List(vec![Value::Integer(1), Value::String("two".into())]);
+    assert!(!accepts_ontology(Neo4jType::ListInteger, &mixed));
+    assert!(!accepts_constraint(
+        "LIST<INTEGER NOT NULL> NOT NULL",
+        &mixed
+    ));
+    assert!(accepts_constraint(
+        "LIST<INTEGER | STRING> NOT NULL",
+        &mixed
+    ));
+    assert!(accepts_constraint(
+        "LIST<LIST<PROPERTY VALUE>>",
+        &Value::List(vec![mixed])
+    ));
 }
