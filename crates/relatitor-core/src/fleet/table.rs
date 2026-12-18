@@ -10,7 +10,7 @@ use crate::session::StoreForm;
 
 use super::{
     Row, Snapshot, Status,
-    context::{Checked, OntologyCheck, OntologyName, OntologyStatus},
+    context::{Checked, OntologyCheck, OntologyStatus},
 };
 use crate::ontology::Document;
 use crate::settings::StoreIdentity;
@@ -400,7 +400,7 @@ impl Table {
         {
             if row.status == Status::Idle {
                 row.context
-                    .confirmed(stored.map(OntologyName::from), std::time::SystemTime::now());
+                    .confirmed(stored.map(Document::metadata), std::time::SystemTime::now());
             } else {
                 row.context.invalidate();
             }

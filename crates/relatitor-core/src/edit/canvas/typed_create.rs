@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use super::{FormError, Json, Properties, name, parse_json, property};
 use crate::catalog::{Catalog, EntityKind, base_types};
-use crate::ontology::{Document, drift, required_keys};
+use crate::ontology::{Document, Neo4jType, required_keys};
 use crate::query::{ParamKind, ParamRow, param_row, parse_param, to_json};
 use crate::result::{Map, Value};
 
@@ -31,6 +31,21 @@ fn kind(ty: &str) -> ParamKind {
         "FLOAT" | "FLOAT32" => ParamKind::Float,
         "BOOLEAN" => ParamKind::Boolean,
         list if list.starts_with("LIST") => ParamKind::Json,
+        _ => ParamKind::String,
+    }
+}
+
+fn ontology_kind(ty: Neo4jType) -> ParamKind {
+    use Neo4jType::*;
+    match ty {
+        Integer | Integer8 | Integer16 | Integer32 => ParamKind::Integer,
+        Float | Float32 => ParamKind::Float,
+        Boolean => ParamKind::Boolean,
+        ListAny | ListBoolean | ListDate | ListDuration | ListFloat32 | ListFloat
+        | ListInteger8 | ListInteger16 | ListInteger32 | ListInteger | ListLocalDatetime
+        | ListLocalTime | ListPoint | ListString | ListZonedDatetime | ListZonedTime => {
+            ParamKind::Json
+        }
         _ => ParamKind::String,
     }
 }
@@ -68,7 +83,7 @@ pub fn node_keys(
             }
             for (id, field) in &node.properties {
                 let key = field.name.as_ref().unwrap_or(id);
-                keys.entry(key.clone()).or_default().kind = kind(&drift::expected(field));
+                keys.entry(key.clone()).or_default().kind = ontology_kind(field.r#type);
             }
             for key in required_keys(&node.properties, &node.constraints) {
                 keys.entry(key.clone()).or_default().required = true;
@@ -231,6 +246,16 @@ mod tests {
             }
         );
         assert_eq!(person["active"].kind, ParamKind::Boolean);
+        let mut model = doc.model().clone();
+        let fields = &mut model.nodes["person"].properties;
+        fields["age"].r#type = Neo4jType::Integer8;
+        fields["active"].r#type = Neo4jType::ListBoolean;
+        fields["name"].r#type = Neo4jType::Float32;
+        let doc = Document::from_model(&model).unwrap();
+        let person = node_keys("Person", None, Some(&doc));
+        assert_eq!(person["age"].kind, ParamKind::Integer);
+        assert_eq!(person["active"].kind, ParamKind::Json);
+        assert_eq!(person["name"].kind, ParamKind::Float);
         assert!(!node_keys("City", None, Some(&doc)).contains_key("id"));
         assert!(node_keys("City, Person", None, Some(&doc)).contains_key("country"));
     }

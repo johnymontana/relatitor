@@ -203,31 +203,14 @@ impl Row {
     }
 }
 
-/// Version and id are per store. Only a current, trimmed name is a group key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OntologyName {
-    pub name: Option<String>,
-    pub id: Option<String>,
-    pub version: Option<String>,
-}
+pub use crate::ontology::DocumentMetadata as OntologyName;
 
-impl OntologyName {
-    pub fn version_label(&self) -> String {
-        self.version
-            .as_ref()
-            .map_or_else(|| "No version".into(), |version| format!("v{version}"))
-    }
-}
-
-impl From<&Document> for OntologyName {
-    fn from(document: &Document) -> Self {
-        let model = document.model();
-        Self {
-            name: trimmed(&model.name),
-            id: trimmed(&model.id),
-            version: trimmed(&model.version),
-        }
-    }
+/// Fleet shows the version beside its group name, where one was declared.
+pub fn version_label(document: &OntologyName) -> String {
+    document
+        .version
+        .as_ref()
+        .map_or_else(|| "No version".into(), |version| format!("v{version}"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -520,7 +503,7 @@ impl OntologyCheck {
 
 fn parse(yaml: String) -> Result<OntologyName, SessionError> {
     Document::parse(yaml)
-        .map(|doc| OntologyName::from(&doc))
+        .map(|doc| doc.metadata())
         .map_err(|_| SessionError::Engine {
             message: "The stored ontology is invalid.".into(),
         })
@@ -587,11 +570,11 @@ fn ontology_versions_distinguish_missing_documents_versions_and_stale_checks() {
         id: None,
         version: None,
     };
-    assert_eq!(doc.version_label(), "No version");
+    assert_eq!(version_label(&doc), "No version");
     for version in ["1.2.0", "1.3.0"] {
         doc.version = Some(version.into());
         context.confirmed(Some(doc.clone()), at);
-        assert_eq!(doc.version_label(), format!("v{version}"));
+        assert_eq!(version_label(&doc), format!("v{version}"));
         assert_eq!(context.group_name(), Some("Agent Memory"));
         assert!(!context.has_stale_hint());
     }

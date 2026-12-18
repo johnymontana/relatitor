@@ -17,6 +17,7 @@ use gpui::{
 use relatitor_core::catalog::format_size;
 use relatitor_core::fleet::{
     Row, Status,
+    context::version_label,
     table::{Column, Entry, Table},
 };
 use relatitor_core::result::group_thousands;
@@ -244,7 +245,7 @@ fn cell_content(table: &Table, i: usize, column: Column, cx: &App) -> AnyElement
                                 .child(facts.group_label().to_owned()),
                         )
                         .when_some(facts.last.as_ref().filter(|_| !stale), |d, doc| {
-                            let version = doc.version_label();
+                            let version = version_label(doc);
                             d.child(
                                 SMALL
                                     .apply(div())

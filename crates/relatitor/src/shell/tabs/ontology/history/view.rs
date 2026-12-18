@@ -1,7 +1,11 @@
 //! Reviewing history and saving share one confirmation screen.
 
 use gpui::{AnyElement, ClipboardItem, Context, div, prelude::*, px};
-use relatitor_core::{ontology::Revision, settings::MAX_ONTOLOGY_VERSIONS, shell::DatabaseId};
+use relatitor_core::{
+    ontology::{Problem, Revision, RevisionComparison},
+    settings::MAX_ONTOLOGY_VERSIONS,
+    shell::DatabaseId,
+};
 
 use super::{Page, Panel, Shell};
 use crate::{
@@ -62,6 +66,7 @@ pub(in crate::shell::tabs::ontology) fn render(
             .min_h_0()
             .p_3()
             .id("ontology-readonly")
+            .debug_selector(|| "ontology-readonly".into())
             .overflow_y_scroll()
             .bg(theme.deep)
             .text_color(theme.text)
@@ -79,8 +84,10 @@ pub(in crate::shell::tabs::ontology) fn render(
     match &panel.page {
         Page::Loading => body.child(InlineProgress::new("ontology-wait", "Preparing ontology…")),
         Page::Error(message) => body
+            .debug_selector(|| "ontology-history-error".into())
             .child(header("Could not complete the request").child(back("Back")))
-            .child(div().p_3().text_color(theme.danger).child(message.clone())),
+            .child(div().id("ontology-history-error-message").role(gpui::Role::Alert)
+                .aria_label(message.clone()).p_3().text_color(theme.danger).child(message.clone())),
         Page::Recovery { message, original } => {
             let source = original.clone();
             body.child(header("Previous document")
@@ -90,24 +97,27 @@ pub(in crate::shell::tabs::ontology) fn render(
                 .child(div().p_3().text_color(theme.warn).child(message.clone()))
                 .child(code(original.clone()))
         }
-        Page::Versions { entries, selected } => {
+        Page::Versions(versions) => {
             let body = body
                 .debug_selector(|| "ontology-versions".into())
                 .child(header("Ontology history").child(back("Back to studio")))
                 .child(note(format!("Last {MAX_ONTOLOGY_VERSIONS} versions on this device, newest first. Changes are relative to the stored ontology.")));
-            if entries.is_empty() {
+            if versions.entries.is_empty() {
                 return body.child(div().p_3().child("No earlier versions for this database.")).into_any_element();
             }
-            let current = selected.and_then(|index| entries.get(index));
-            let list = revision_list(id, entries, *selected, &panel.scroll, cx);
+            let current = versions.selected();
+            let list = revision_list(id, &versions.entries, versions.selected.as_deref(), &panel.scroll, cx);
             let preview = match current {
-                Some(entry) => code(entry.document.clone()).into_any_element(),
+                Some(entry) => div().flex_1().min_w_0().min_h_0().flex().flex_col()
+                    .children(comparison_problem(&entry.comparison, &theme))
+                    .child(code(entry.document.clone()))
+                    .into_any_element(),
                 None => div().p_3().flex_1().child("That version is no longer in history. Select another version.").into_any_element(),
             };
             body.child(div().flex().min_h_0().flex_1().child(list).child(preview))
                 .child(div().p_3().flex().justify_end().child(div().debug_selector(|| "ontology-compare".into())
                     .child(Button::new("ontology-compare", "Compare with current…")
-                        .disabled(current.is_none_or(|entry| entry.summary.is_none()))
+                        .disabled(current.is_none_or(|entry| !matches!(entry.comparison, RevisionComparison::Available { .. })))
                         .on_click(cx.listener(move |shell, _, _, cx| shell.review_restore(id, cx))))))
         }
         Page::Compare { review, restoring } => {
@@ -153,16 +163,63 @@ pub(in crate::shell::tabs::ontology) fn render(
     }.into_any_element()
 }
 
+fn comparison_problem(
+    comparison: &RevisionComparison,
+    theme: &Theme,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let (archive, current): (Option<&[Problem]>, Option<&[Problem]>) =
+        match comparison {
+            RevisionComparison::Available {
+                current_absent: true,
+                ..
+            } => {
+                return Some(div().id("ontology-comparison-no-current")
+                .debug_selector(|| "ontology-comparison-no-current".into())
+                .px_3().py_2().text_color(theme.muted)
+                .child("There is no stored ontology. Compare shows what this version would add."));
+            }
+            RevisionComparison::Available { .. } => return None,
+            RevisionComparison::InvalidArchive {
+                problems,
+                current_problems,
+            } => (Some(problems), current_problems.as_deref()),
+            RevisionComparison::InvalidCurrent(problems) => (None, Some(problems)),
+        };
+    let message = |title: &'static str, problems: &[Problem]| {
+        div().child(title).children(
+            problems
+                .iter()
+                .map(|problem| div().child(problem.message.clone())),
+        )
+    };
+    Some(
+        SMALL
+            .apply(div())
+            .id("ontology-comparison-unavailable")
+            .debug_selector(|| "ontology-comparison-unavailable".into())
+            .max_h(px(140.))
+            .overflow_y_scroll()
+            .px_3()
+            .py_2()
+            .text_color(theme.warn)
+            .when_some(archive, |d, problems| {
+                d.child(message("Archived YAML is invalid.", problems))
+            })
+            .when_some(current, |d, problems| {
+                d.child(message("The stored ontology is invalid.", problems))
+            }),
+    )
+}
+
 fn revision_list(
     id: DatabaseId,
     entries: &[Revision],
-    selected: Option<usize>,
+    selected: Option<&str>,
     scroll: &gpui::ScrollHandle,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
     let ring = focus_ring(&theme);
-    let last = entries.len() - 1;
     div()
         .id("ontology-history-list")
         .debug_selector(|| "ontology-history-list".into())
@@ -181,20 +238,13 @@ fn revision_list(
                 if event.keystroke.modifiers != gpui::Modifiers::none() {
                     return;
                 }
-                let next = match event.keystroke.key.as_str() {
-                    "down" => selected.map_or(0, |i| (i + 1).min(last)),
-                    "up" => selected.map_or(last, |i| i.saturating_sub(1)),
-                    "home" => 0,
-                    "end" => last,
-                    _ => return,
-                };
-                shell.select_revision(id, next, cx);
-                cx.stop_propagation();
+                shell.navigate_revisions(id, &event.keystroke.key, cx);
             }),
         )
         .children(entries.iter().enumerate().map(|(index, entry)| {
-            revision_row(entry, index, Some(index) == selected, &theme)
-                .on_click(cx.listener(move |shell, _, _, cx| shell.select_revision(id, index, cx)))
+            let key = entry.id.clone();
+            revision_row(entry, index, Some(key.as_str()) == selected, &theme)
+                .on_click(cx.listener(move |shell, _, _, cx| shell.select_revision(id, &key, cx)))
         }))
         .into_any_element()
 }
@@ -205,11 +255,19 @@ fn revision_row(
     selected: bool,
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
-    let summary = entry.summary.as_deref().unwrap_or("Comparison unavailable");
-    let label = format!(
-        "{} · {} · {} · {summary}",
-        entry.archived, entry.name, entry.version
-    );
+    let (name, version) = match &entry.metadata {
+        Some(metadata) => (
+            metadata.name.as_deref().unwrap_or("Unnamed ontology"),
+            metadata.version.as_deref().unwrap_or("No version"),
+        ),
+        None => ("Unreadable ontology", "Unknown version"),
+    };
+    let (summary, available) = match &entry.comparison {
+        RevisionComparison::Available { summary, .. } => (summary.as_str(), true),
+        RevisionComparison::InvalidArchive { .. } => ("Archived YAML is invalid", false),
+        RevisionComparison::InvalidCurrent(_) => ("Stored ontology is invalid", false),
+    };
+    let label = format!("{} · {name} · {version} · {summary}", entry.archived);
     let hover = row_look(selected, Interaction::Hover, theme);
     let pressed = row_look(selected, Interaction::Pressed, theme);
     let row = div()
@@ -241,14 +299,14 @@ fn revision_row(
                         .min_w_0()
                         .truncate()
                         .debug_selector(move || format!("ontology-version-name-{index}"))
-                        .child(entry.name.clone()),
+                        .child(name.to_owned()),
                 )
                 .child(
                     div()
                         .max_w(gpui::relative(0.4))
                         .truncate()
                         .debug_selector(move || format!("ontology-version-number-{index}"))
-                        .child(entry.version.clone()),
+                        .child(version.to_owned()),
                 ),
         )
         .child(
@@ -256,7 +314,7 @@ fn revision_row(
                 .apply(div())
                 .truncate()
                 .debug_selector(move || format!("ontology-version-summary-{index}"))
-                .when(entry.summary.is_none(), |s| s.text_color(theme.warn))
+                .when(!available, |s| s.text_color(theme.warn))
                 .child(summary.to_owned()),
         );
     row_look(selected, Interaction::Rest, theme).paint(row, theme)

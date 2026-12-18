@@ -12,7 +12,7 @@ use std::sync::Arc;
 use gpui::{Context, ScrollHandle, Window, prelude::*};
 use relatitor_core::{
     engine::RelateEngine,
-    ontology::{self, Document, Review, Revision, SaveError},
+    ontology::{self, Document, Review, Revision, RevisionComparison, SaveError},
     query::history::store_identity,
     session::RunOptions,
     shell::{DatabaseId, Mode, open_session_with_limits},
@@ -20,7 +20,7 @@ use relatitor_core::{
 
 #[cfg(test)]
 use super::TypeReview;
-use super::{History, Save, Shell, Slot, Studio, TAB};
+use super::{History, InvalidStored, Save, Shell, Slot, Studio, TAB};
 use clarification::{Proposal, Refreshed};
 
 enum SaveRequest {
@@ -45,6 +45,7 @@ impl SaveOutcome {
 
 pub(super) struct Panel {
     studio: Option<Box<Studio>>,
+    invalid: Option<InvalidStored>,
     page: Page,
     scroll: ScrollHandle,
     proposal: Option<Box<Proposal>>,
@@ -52,10 +53,7 @@ pub(super) struct Panel {
 
 enum Page {
     Loading,
-    Versions {
-        entries: Vec<Revision>,
-        selected: Option<usize>,
-    },
+    Versions(Versions),
     Compare {
         review: Arc<Review>,
         restoring: bool,
@@ -67,6 +65,50 @@ enum Page {
         message: String,
         original: String,
     },
+}
+
+enum HistorySelection {
+    Open,
+    Refresh(Option<String>),
+}
+
+struct Versions {
+    entries: Vec<Revision>,
+    selected: Option<String>,
+}
+
+impl Versions {
+    fn new(entries: Vec<Revision>, transition: HistorySelection) -> Self {
+        let selected = match transition {
+            HistorySelection::Open => entries.first().map(|entry| entry.id.clone()),
+            HistorySelection::Refresh(previous) => {
+                previous.filter(|id| entries.iter().any(|entry| entry.id == *id))
+            }
+        };
+        Self { entries, selected }
+    }
+
+    fn selected(&self) -> Option<&Revision> {
+        let selected = self.selected.as_deref()?;
+        self.entries.iter().find(|entry| entry.id == selected)
+    }
+
+    fn position(&self, key: &str) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.id == key)
+    }
+
+    fn navigation_target(&self, key: &str) -> Option<&str> {
+        let last = self.entries.len().checked_sub(1)?;
+        let selected = self.selected.as_deref().and_then(|id| self.position(id));
+        let next = match key {
+            "down" => selected.map_or(0, |i| (i + 1).min(last)),
+            "up" => selected.map_or(last, |i| i.saturating_sub(1)),
+            "home" => 0,
+            "end" => last,
+            _ => return None,
+        };
+        Some(&self.entries[next].id)
+    }
 }
 
 impl Shell {
@@ -105,18 +147,24 @@ impl Shell {
         };
         let identity = store_identity(db.database());
         let settings = self.persist.store.clone();
-        let (studio, previous) = match self.ontology.0.get(&id) {
+        let (original, transition) = match self.ontology.0.get(&id) {
             Some(Slot::Panel(Panel {
-                page: Page::Versions { entries, selected },
+                page: Page::Versions(versions),
                 studio,
+                invalid,
                 ..
             })) => (
-                studio.as_deref(),
-                Some(selected.map(|i| entries[i].id.clone())),
+                stored_source(studio.as_deref(), invalid.as_ref()),
+                HistorySelection::Refresh(versions.selected.clone()),
             ),
-            _ => (self.ontology.get(id), None),
+            Some(Slot::InvalidStored(invalid)) => {
+                (Some(invalid.source.clone()), HistorySelection::Open)
+            }
+            _ => (
+                stored_source(self.ontology.get(id), None),
+                HistorySelection::Open,
+            ),
         };
-        let original = studio.and_then(|s| s.original.clone());
         self.open_ontology_panel(
             id,
             None,
@@ -124,29 +172,35 @@ impl Shell {
                 let settings = settings.ok_or("Local settings are unavailable.")?;
                 let entries = ontology::history(&settings, &identity, original.as_deref())
                     .map_err(|err| err.to_string())?;
-                // Only opening the list selects the newest by default. Never
-                // transfer an evicted selection to a different document.
-                let selected = match previous {
-                    None => (!entries.is_empty()).then_some(0),
-                    Some(key) => key.and_then(|key| entries.iter().position(|e| e.id == key)),
-                };
-                Ok(Page::Versions { entries, selected })
+                Ok(Page::Versions(Versions::new(entries, transition)))
             },
             cx,
         );
     }
 
-    fn select_revision(&mut self, id: DatabaseId, index: usize, cx: &mut Context<Self>) {
+    fn select_revision(&mut self, id: DatabaseId, key: &str, cx: &mut Context<Self>) {
         if let Some(Slot::Panel(Panel {
-            page: Page::Versions { entries, selected },
+            page: Page::Versions(versions),
             scroll,
             ..
         })) = self.ontology.0.get_mut(&id)
-            && index < entries.len()
+            && let Some(index) = versions.position(key)
         {
-            *selected = Some(index);
+            versions.selected = Some(key.to_owned());
             scroll.scroll_to_item(index);
             cx.notify();
+        }
+    }
+
+    fn navigate_revisions(&mut self, id: DatabaseId, key: &str, cx: &mut Context<Self>) {
+        if let Some(Slot::Panel(Panel {
+            page: Page::Versions(versions),
+            ..
+        })) = self.ontology.0.get(&id)
+            && let Some(target) = versions.navigation_target(key).map(str::to_owned)
+        {
+            self.select_revision(id, &target, cx);
+            cx.stop_propagation();
         }
     }
 
@@ -166,12 +220,12 @@ impl Shell {
         let Some(Slot::Panel(panel)) = self.ontology.0.get(&id) else {
             return;
         };
-        let Page::Versions { entries, selected } = &panel.page else {
+        let Page::Versions(versions) = &panel.page else {
             return;
         };
-        let Some(entry) = selected
-            .and_then(|i| entries.get(i))
-            .filter(|e| e.summary.is_some())
+        let Some(entry) = versions
+            .selected()
+            .filter(|e| matches!(e.comparison, RevisionComparison::Available { .. }))
         else {
             return;
         };
@@ -196,14 +250,16 @@ impl Shell {
             return;
         };
         // Cancel puts the same editor and its subscriptions back.
-        let studio = match std::mem::replace(slot, Slot::Empty) {
-            Slot::Ready(studio) if !studio.pending => Some(studio),
+        let (studio, invalid) = match std::mem::replace(slot, Slot::Empty) {
+            Slot::Ready(studio) if !studio.pending => (Some(studio), None),
             Slot::Panel(Panel {
-                page: Page::Versions { .. },
+                page: Page::Versions(_),
                 studio,
+                invalid,
                 ..
-            }) => studio,
-            Slot::Empty => None,
+            }) => (studio, invalid),
+            Slot::InvalidStored(invalid) => (None, Some(invalid)),
+            Slot::Empty => (None, None),
             other => {
                 *slot = other;
                 return;
@@ -211,6 +267,7 @@ impl Shell {
         };
         *slot = Slot::Panel(Panel {
             studio,
+            invalid,
             page: Page::Loading,
             scroll: ScrollHandle::new(),
             proposal,
@@ -221,12 +278,13 @@ impl Shell {
             let page = pending.await.unwrap_or_else(Page::Error);
             let _ = this.update(cx, |shell, cx| {
                 if let Some(Slot::Panel(panel)) = shell.ontology.0.get_mut(&id) {
-                    if let Page::Versions {
-                        selected: Some(index),
-                        ..
-                    } = &page
+                    if let Page::Versions(versions) = &page
+                        && let Some(index) = versions
+                            .selected
+                            .as_deref()
+                            .and_then(|key| versions.position(key))
                     {
-                        panel.scroll.scroll_to_item(*index);
+                        panel.scroll.scroll_to_item(index);
                     }
                     panel.page = page;
                     cx.notify();
@@ -267,10 +325,16 @@ impl Shell {
         });
         match panel.page {
             _ if proposal.is_some() && panel.studio.is_none() => self.ontology.drop_for(id),
-            Page::Error(_) if panel.studio.is_none() => self.ontology.drop_for(id),
+            Page::Error(_) if panel.studio.is_none() && panel.invalid.is_none() => {
+                self.ontology.drop_for(id)
+            }
             Page::Recovery { .. } => self.ontology.drop_for(id),
             _ => {
-                let slot = panel.studio.take().map_or(Slot::Empty, Slot::Ready);
+                let slot = if let Some(invalid) = panel.invalid.take() {
+                    Slot::InvalidStored(invalid)
+                } else {
+                    panel.studio.take().map_or(Slot::Empty, Slot::Ready)
+                };
                 self.ontology.0.insert(id, slot);
             }
         }
@@ -456,6 +520,12 @@ impl Shell {
             proposal.finish_closed(self, id, saved, cx);
         }
     }
+}
+
+fn stored_source(studio: Option<&Studio>, invalid: Option<&InvalidStored>) -> Option<String> {
+    invalid
+        .map(|invalid| invalid.source.clone())
+        .or_else(|| studio.and_then(|studio| studio.original.clone()))
 }
 
 fn compare(
