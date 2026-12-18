@@ -22,12 +22,16 @@ Fleet can group stores by ontology name, compare their contents and run one stat
 | Key and name matches apply automatically. Semantic matches are suggestions with their score and the text compared. The user accepts them one by one or accepts all above a threshold they pick | Semantic matching sets recall and is also the riskiest kind of merge, so the user stays in control without clicking through every pair | Confirming every match, or merging above a fixed threshold automatically |
 | v1 never resolves a contradiction. The combined graph keeps every conflicting value and target, tags each with its source and marks the element contradicted. Nothing is written back | Disagreement between agents is the finding. Resolving it, and any change to a source store, is separate work that can reuse edit mode and Review later | Picking a winner inside the composed graph, or staging the winner back into the source |
 | Provenance is stored in reserved properties on every node and relationship: `_sources` (store letters or names) and `_status` (`agreed`, `added` or `contradicted`). Conflicting values go in a per-property map. Cypher filters with, for example, `WHERE n._status = 'agreed'` | Plain Cypher works, and the ontology's labels and relationship types stay unchanged | Status labels mixed in with ontology labels, or source nodes linked by FROM relationships (heavier queries, and relationships can't point to relationships) |
+| Fleet → Compose opens the result as an open database with its own tab and a `Composed · N stores` mode pill. Overview, Query, Explore, Ask and the inspector work as they do on a read-only store. The inspector also lists each element's sources and any conflicting values | All the existing tabs are reused. ADR-0047's one graph surface per open database applies unchanged | A separate composed panel inside Fleet with its own canvas and query box |
+| Composition reads one snapshot per store and records each store's checkpoint. When a source's checkpoint moves, a banner marks the graph stale and offers Recompose. Recompose keeps the matches the user already reviewed | The view never reshuffles under the reader, and reviewing matches is work worth keeping | Recomposing automatically while following the sources live |
+| v1 is bounded, and every limit is stated in words: at most 8 stores (as in Compare) and a node cap per store, set during planning by measurement. A store over the cap is composed only for the labels the user chooses | Agent memories can be large. A silent cut would make "agreed" and "added" wrong | Always choosing labels up front, or no cap |
+| Ask works on the composed graph in v1. Its context explains the reserved properties, so "what do all the agents agree about X?" can plan Cypher on `_status` | Asking in plain language is the easiest way to explore what memories share. The ADR-0033 rules apply to the composed graph as one database | Leaving Ask out of v1 |
 
 ## Scope
 
-In scope: choosing an ontology-name group (or a subset of it) in Fleet, matching nodes, classifying every node, relationship and property value as agreed, unique to one store or contradicted, one canvas with provenance, and Cypher against the combined graph.
+In scope: in Fleet, choosing an ontology-name group or part of one; matching nodes; classifying every node, relationship and property value as agreed, added or contradicted; opening the result as a composed database with the existing tabs, Ask included; a stale banner and Recompose; optionally saving it as `.rl`.
 
-Out of scope for now: stores that don't share an ontology name, user-defined conflict rules, and anything still listed under open questions.
+Out of scope for v1: stores that don't share an ontology name, user-defined conflict rules, resolving contradictions or writing anything back to a source store, and recomposing automatically while sources change.
 
 ## What exists
 
@@ -52,5 +56,4 @@ Out of scope for now: stores that don't share an ontology name, user-defined con
 - When a store has no node of a given label, does it count against the quorum for that label's elements, or only stores that could hold the element?
 - Semantic matching: what text is embedded per label, and which model is used when the stores record different embedding models?
 - Reserved names: what happens when a source store already has a property called `_sources` or `_status`?
-- Size: what limits apply (nodes per store, number of stores), and what happens when a store is larger?
 - Research for planning: can the embedded engine create a temporary in-memory store to load the combined graph into, and can it be saved as `.rl` with the existing clone path?
