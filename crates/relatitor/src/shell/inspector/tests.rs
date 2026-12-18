@@ -339,7 +339,6 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
                 statement: statement.into(),
                 params: Params::new(),
                 kind: RunKind::Run,
-                ranked_origin: None,
                 options: RunOptions::default(),
             },
             output: QueryOutput::Rows(rows.clone()),

@@ -2709,6 +2709,11 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
         });
         reply(token, &action, &[], cx);
         assert!(title(cx).starts_with("Connect nodes"));
+        // Reversing after the picker keeps both the chosen type and the edited properties.
+        reverse(cx);
+        assert!(title(cx).contains(&format!(
+            "From  Person 02 · Person · #{b}\n→ To  Person 01 · Person · #{a}"
+        )));
         press("enter", cx);
         wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
         shell.update(cx, |s, cx| {
@@ -2717,6 +2722,8 @@ fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
             assert!(plan[0].statement.contains("KNOWS"));
             assert!(!plan[0].statement.contains("recommended"));
             assert_eq!(plan[0].params["p0"], Value::Float(2.5));
+            assert_eq!(plan[0].params["start"], Value::Integer(b.parse().unwrap()));
+            assert_eq!(plan[0].params["end"], Value::Integer(a.parse().unwrap()));
             assert!(stage.undo() && stage.is_empty());
             cx.notify();
         });

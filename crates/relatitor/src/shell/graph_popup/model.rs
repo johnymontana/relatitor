@@ -1,5 +1,4 @@
 //! A popup's offered actions and their payloads are shared across renderers.
-use relatitor_core::edit::canvas::ConnectionDraft;
 use relatitor_core::graph::{
     Point,
     bridge::{Popup, PopupField, PopupItem, PopupKind},
@@ -64,18 +63,11 @@ pub(in crate::shell) enum CanvasEditor {
 pub(super) enum Layout {
     Standard,
     Create(CreateInputs),
-    TypeChoices {
-        choices: BTreeMap<String, String>,
-        draft: ConnectionDraft,
-    },
+    TypeChoices(BTreeMap<String, String>),
 }
 
 impl Layout {
-    pub(super) fn type_choices(
-        at: Point,
-        names: Vec<String>,
-        draft: ConnectionDraft,
-    ) -> (Popup, Self) {
+    pub(super) fn type_choices(at: Point, names: Vec<String>) -> (Popup, Self) {
         let mut choices = BTreeMap::new();
         let items = names
             .into_iter()
@@ -95,7 +87,7 @@ impl Layout {
                 fields: Vec::new(),
                 items,
             },
-            Self::TypeChoices { choices, draft },
+            Self::TypeChoices(choices),
         )
     }
 }

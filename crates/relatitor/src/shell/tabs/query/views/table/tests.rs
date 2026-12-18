@@ -181,7 +181,7 @@ fn people() -> ResultSet {
 
 #[gpui::test]
 fn ranked_neighbours_format_only_the_projected_score(cx: &mut TestAppContext) {
-    use crate::shell::tabs::query::{Presentation, tests::request};
+    use crate::shell::tabs::query::{completion::Presentation, tests::request};
     use relatitor_core::{
         explore::scatter,
         inspect::similar::{SimilarSearch, SimilarSource},
@@ -219,7 +219,7 @@ fn ranked_neighbours_format_only_the_projected_score(cx: &mut TestAppContext) {
             },
             "Item 18".into(),
         );
-        result.request.statement = scatter::SHOW_RANKED.into();
+        result.request.statement = scatter::ranked_statement();
         result.request.params = selection.params;
         let Value::Map(params) = result.request.params.get_mut("selection").unwrap() else {
             panic!("the generated selection contains a map");
@@ -228,12 +228,11 @@ fn ranked_neighbours_format_only_the_projected_score(cx: &mut TestAppContext) {
             ("source".into(), Value::String("Untrusted caption".into())),
             ("score".into(), Value::String("raw_score".into())),
         ]));
-        let ordinary = Presentation::of(&result);
+        let ordinary = Presentation::of(&result.output, None);
         assert_eq!(ordinary.view, ResultView::Graph);
         assert!(ordinary.ranked.is_none());
 
-        result.request.ranked_origin = Some(selection.origin);
-        let ranked = Presentation::of(&result);
+        let ranked = Presentation::of(&result.output, Some(selection.origin));
         assert_eq!(ranked.view, ResultView::Table);
         let roles = ranked.ranked.as_ref().unwrap();
         assert_eq!(roles.source, "Item 18");

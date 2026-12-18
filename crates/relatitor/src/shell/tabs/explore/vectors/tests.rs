@@ -255,6 +255,13 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
         assert_eq!(focused_label(cx), "Show as graph");
         press("tab", cx);
         assert_eq!(focused_label(cx), "Show as table");
+        let ranked = shell.read_with(cx, |s, _| {
+            let selection = &s.vector_view(id).unwrap().selection;
+            let ranked = selection.ranked.as_ref().unwrap().selection.clone();
+            assert_eq!(ranked.origin.search.index, "item_embedding");
+            assert_eq!(ranked.origin.search.source, SimilarSource::Node(18));
+            ranked
+        });
         press("space", cx);
         settle(&shell, cx, "ranked table", |s, cx| {
             s.query.get(id).is_some_and(|tab| !tab.is_busy(cx))
@@ -305,10 +312,8 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
                 panic!("{:?}", db.result())
             };
             assert_eq!(s.query.get(id).unwrap().view, ResultView::Table);
-            assert_eq!(result.request.statement, scatter::SHOW_RANKED);
-            let origin = result.request.ranked_origin.as_ref().unwrap();
-            assert_eq!(origin.search.index, "item_embedding");
-            assert_eq!(origin.search.source, SimilarSource::Node(18));
+            assert_eq!(result.request.statement, scatter::ranked_statement());
+            assert_eq!(result.request.params, ranked.params);
             assert_eq!(result.request.params["limit"], Value::Integer(10));
             check_rows(result.output.rows().unwrap());
             result.request.clone()
@@ -359,7 +364,6 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             assert_eq!(tab.summary.as_ref().unwrap().nodes, 10);
             let submitted = s.last_query_request(id).unwrap();
             assert_eq!(submitted.statement, scatter::SHOW_NODES);
-            assert!(submitted.ranked_origin.is_none());
         });
 
         // Even the same statement with the old source parameter shape is
@@ -383,7 +387,6 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             let tab = s.query.get(id).unwrap();
             assert_eq!(tab.view, ResultView::Graph);
             assert_eq!(tab.summary.as_ref().unwrap().nodes, 10);
-            assert!(s.last_query_request(id).unwrap().ranked_origin.is_none());
             let pin = tab.history.pins.first().unwrap();
             assert_eq!(pin.request, request);
             check_rows(pin.result(cx));
@@ -404,16 +407,7 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             check_ordinary(s, cx);
             assert_eq!(s.last_query_request(id).unwrap().statement, edited);
         });
-        shell.update(cx, |s, cx| {
-            s.run_ranked_query(
-                id,
-                scatter::RankedSelection {
-                    params: request.params.clone(),
-                    origin: request.ranked_origin.clone().unwrap(),
-                },
-                cx,
-            )
-        });
+        shell.update(cx, |s, cx| s.run_ranked_query(id, ranked, cx));
         settle(&shell, cx, "ranked rows before Explain", |s, cx| {
             !s.query.get(id).unwrap().is_busy(cx)
         });
@@ -593,8 +587,11 @@ fn search_by_meaning(choice: ThemeChoice, cx: &mut TestAppContext) {
             panic!("{:?}", db.result());
         };
         let request = &result.request;
-        assert_eq!(request.statement, scatter::SHOW_RANKED);
-        let origin = request.ranked_origin.as_ref().unwrap();
+        assert_eq!(request.statement, scatter::ranked_statement());
+        let selection = &s.vector_view(id).unwrap().selection;
+        let ranked = &selection.ranked.as_ref().unwrap().selection;
+        assert_eq!(request.params, ranked.params);
+        let origin = &ranked.origin;
         assert_eq!(origin.search.source, SimilarSource::Meaning);
         assert_eq!(origin.search.index, "item_embedding");
         assert_eq!(
@@ -619,7 +616,7 @@ fn search_by_meaning(choice: ThemeChoice, cx: &mut TestAppContext) {
     assert!(drawn("neighbour-source", cx));
     store.flush().unwrap();
     let history = store.history(&key).unwrap();
-    assert_eq!(history[0].statement, scatter::SHOW_RANKED);
+    assert_eq!(history[0].statement, scatter::ranked_statement());
     assert!(history[0].parameter_values.is_none());
 }
 

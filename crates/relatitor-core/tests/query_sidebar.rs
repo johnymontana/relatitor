@@ -56,7 +56,6 @@ fn rows(session: &Session, statement: String) -> Vec<Vec<Value>> {
         statement,
         params: Params::new(),
         kind: RunKind::Run,
-        ranked_origin: None,
         options: RunOptions {
             safe_mode: Some(true),
             ..RunOptions::default()

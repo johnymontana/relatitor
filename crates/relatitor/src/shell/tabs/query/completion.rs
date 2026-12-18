@@ -9,14 +9,20 @@ use std::time::{Instant, SystemTime};
 
 pub(super) struct PendingRun {
     pub(super) request: QueryRequest,
+    origin: Option<scatter::RankedOrigin>,
     started: Instant,
     snapshot_at: SystemTime,
 }
 
 impl PendingRun {
-    pub(super) fn new(request: QueryRequest, snapshot_at: SystemTime) -> Self {
+    pub(super) fn new(
+        request: QueryRequest,
+        snapshot_at: SystemTime,
+        origin: Option<scatter::RankedOrigin>,
+    ) -> Self {
         Self {
             request,
+            origin,
             started: Instant::now(),
             snapshot_at,
         }
@@ -26,19 +32,26 @@ impl PendingRun {
         self,
         state: RunState,
         output: Option<QueryOutput>,
-    ) -> Result<QueryResult, Box<QueryFailure>> {
+    ) -> Result<(QueryResult, Presentation), Box<QueryFailure>> {
         let Self {
             request,
+            origin,
             started,
             snapshot_at,
         } = self;
         match (state, output) {
-            (RunState::Finished { took }, Some(output)) => Ok(QueryResult {
-                request,
-                output,
-                took,
-                snapshot_at,
-            }),
+            (RunState::Finished { took }, Some(output)) => {
+                let presentation = Presentation::of(&output, origin);
+                Ok((
+                    QueryResult {
+                        request,
+                        output,
+                        took,
+                        snapshot_at,
+                    },
+                    presentation,
+                ))
+            }
             (state, _) => Err(Box::new(QueryFailure {
                 request,
                 error: match state {
@@ -53,7 +66,7 @@ impl PendingRun {
     }
 }
 
-/// Resolve the view and column roles from the request that produced these
+/// Resolve the view and column roles from the submission that produced these
 /// rows. Subsequent editor changes and failed attempts keep this presentation.
 pub(super) struct Presentation {
     pub(super) view: ResultView,
@@ -62,8 +75,8 @@ pub(super) struct Presentation {
 }
 
 impl Presentation {
-    pub(super) fn of(result: &QueryResult) -> Self {
-        match &result.output {
+    pub(super) fn of(output: &QueryOutput, origin: Option<scatter::RankedOrigin>) -> Self {
+        match output {
             QueryOutput::Plan(_) => Self {
                 view: ResultView::Plan,
                 summary: None,
@@ -71,7 +84,7 @@ impl Presentation {
             },
             QueryOutput::Rows(rows) => {
                 let summary = ResultSummary::of(rows);
-                let ranked = scatter::ranked_table(&result.request, rows);
+                let ranked = origin.and_then(|origin| origin.table(rows));
                 let view = if ranked.is_none() && summary.nodes > 0 {
                     ResultView::Graph
                 } else {

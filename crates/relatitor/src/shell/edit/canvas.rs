@@ -15,7 +15,7 @@ use gpui::{AppContext as _, Context, Task, Window, actions};
 use relatitor_core::{
     edit::{
         Stage, TempId, Validation,
-        canvas::{self, Connection, ConnectionDraft, Draft, FormError, Gesture, NodeDraft},
+        canvas::{self, Connection, ConnectionDraft, FormError, Gesture, NodeDraft},
     },
     graph::{
         GraphModel, Point, Selection,
@@ -91,26 +91,36 @@ pub(in crate::shell) enum Command {
 pub(in crate::shell) enum GestureReply<'a> {
     Preview(&'a [String; 2]),
     Create(canvas::NewNode),
-    Stage(Draft),
+    StageNode(NodeDraft),
+    StageConnection(ConnectionDraft),
     Reverse(ConnectionDraft),
     ChooseType(ConnectionDraft),
-    Type(ConnectionDraft),
+    Type(String),
     Cancel,
 }
 
-struct Form {
-    draft: Draft,
+struct FormLocation {
     revision: u64,
-    gesture: Gesture,
     at: Point,
     position: Option<Point>,
+}
+
+enum Form {
+    Create(FormLocation, NodeDraft),
+    Connect(ConnectionForm),
+}
+
+struct ConnectionForm {
+    location: FormLocation,
+    pair: Connection,
+    draft: ConnectionDraft,
     types: Vec<String>,
 }
 
 /// A preview can only return the draft to its own popup. It never owns a stage.
 struct ReversePreview {
     popup: u32,
-    connection: Form,
+    connection: ConnectionForm,
 }
 
 pub(in crate::shell) enum StageCompletion {
@@ -125,47 +135,54 @@ const QUERY: DatabaseTab = DatabaseTab::Query;
 const DEFAULT_ANCHOR: Point = Point { x: 48., y: 48. };
 
 impl Form {
-    fn editor(&self, direction: Option<String>) -> CanvasEditor {
-        let mut fields = Vec::new();
-        let mut items = vec![item("graph.stage", "Stage")];
-        let title = match &self.draft {
-            Draft::Create(node) => {
-                return CanvasEditor::Create(CreateInputs {
-                    revision: self.revision,
-                    at: self.at,
-                    labels: node.labels.clone(),
-                    properties: node.properties.clone(),
-                });
+    fn location(&self) -> &FormLocation {
+        match self {
+            Self::Create(location, _) => location,
+            Self::Connect(form) => &form.location,
+        }
+    }
+
+    fn editor(&self, stage: &Stage, graph: &GraphModel) -> Result<CanvasEditor, String> {
+        match self {
+            Self::Create(location, node) => Ok(CanvasEditor::Create(CreateInputs {
+                revision: location.revision,
+                at: location.at,
+                labels: node.labels.clone(),
+                properties: node.properties.clone(),
+            })),
+            Self::Connect(form) => {
+                let direction = canvas::direction(stage, graph, &form.pair)?;
+                Ok(form.editor(direction))
             }
-            Draft::Connect(edge) => {
-                fields.push(field("Relationship type", &edge.kind));
-                fields.push(field(
-                    "Relationship properties (JSON object)",
-                    &edge.properties,
-                ));
-                if let Some(node) = &edge.node {
-                    fields.extend(node_fields(&node.labels, &node.properties));
-                }
-                items.push(item("graph.reverse", "Reverse"));
-                if self.types.len() > 1 {
-                    items.push(item("graph.choose_type", "Choose type…"));
-                }
-                "Connect nodes"
-            }
-            Draft::Delete => "Delete selection",
-        };
+        }
+    }
+}
+
+impl ConnectionForm {
+    fn editor(&self, direction: String) -> CanvasEditor {
+        let edge = &self.draft;
+        let mut fields = vec![
+            field("Relationship type", &edge.kind),
+            field("Relationship properties (JSON object)", &edge.properties),
+        ];
+        if let Some(node) = &edge.node {
+            fields.extend(node_fields(&node.labels, &node.properties));
+        }
+        let mut items = vec![
+            item("graph.stage", "Stage"),
+            item("graph.reverse", "Reverse"),
+        ];
+        if self.types.len() > 1 {
+            items.push(item("graph.choose_type", "Choose type…"));
+        }
         items.push(item("graph.cancel", "Cancel"));
-        let title = match direction {
-            Some(detail) => format!("{title}\n{detail}"),
-            None => title.into(),
-        };
         CanvasEditor::Fields {
-            revision: self.revision,
+            revision: self.location.revision,
             popup: Popup {
                 id: 0,
-                at: self.at,
+                at: self.location.at,
                 kind: PopupKind::Editor,
-                title,
+                title: format!("Connect nodes\n{direction}"),
                 fields,
                 items,
             },
@@ -425,17 +442,6 @@ impl Shell {
         let Some(db) = self.route.workspace().get(id) else {
             return;
         };
-        let types: Vec<String> = db
-            .catalog()
-            .catalog()
-            .map(|catalog| {
-                catalog
-                    .relationship_types
-                    .iter()
-                    .map(|t| t.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
         let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
@@ -451,28 +457,47 @@ impl Shell {
             labels: String::new(),
             properties: "{}".into(),
         };
-        let draft = match &gesture {
-            Gesture::CreateNode => Draft::Create(blank()),
-            Gesture::Connect(pair) => Draft::Connect(ConnectionDraft {
-                kind: types.first().cloned().unwrap_or_default(),
-                properties: "{}".into(),
-                node: (!matches!(pair, Connection::Existing(_))).then(blank),
-            }),
-            Gesture::Delete(_) => Draft::Delete,
-        };
-        let form = Form {
-            draft,
+        let location = FormLocation {
             revision: lease.stage.revision(),
-            gesture,
             at,
             position,
-            types,
         };
-        if matches!(form.gesture, Gesture::Delete(_)) {
-            self.stage_gesture(id, form, window, cx);
-        } else {
-            self.show_form(id, form, None, window, cx);
-        }
+        let form = match gesture {
+            Gesture::CreateNode => Form::Create(location, blank()),
+            Gesture::Connect(pair) => {
+                let types: Vec<String> = db
+                    .catalog()
+                    .catalog()
+                    .map(|catalog| {
+                        catalog
+                            .relationship_types
+                            .iter()
+                            .map(|t| t.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let draft = ConnectionDraft {
+                    kind: types.first().cloned().unwrap_or_default(),
+                    properties: "{}".into(),
+                    node: (!matches!(pair, Connection::Existing(_))).then(blank),
+                };
+                Form::Connect(ConnectionForm {
+                    location,
+                    pair,
+                    draft,
+                    types,
+                })
+            }
+            Gesture::Delete(selection) => {
+                let Some(graph) = db.graph(QUERY) else { return };
+                match canvas::propose_delete(&lease.stage, graph, &selection) {
+                    Ok(candidate) => self.stage_canvas_candidate(id, candidate, None, window, cx),
+                    Err(error) => self.edit_warning(id, error.to_string(), cx),
+                }
+                return;
+            }
+        };
+        self.show_form(id, form, None, window, cx);
     }
 
     fn show_form(
@@ -486,26 +511,21 @@ impl Shell {
         let Some(lease) = self.edits.0.get_mut(&id) else {
             return;
         };
-        let direction = if let Gesture::Connect(pair) = &form.gesture {
-            let Some(graph) = self
-                .route
-                .workspace()
-                .get(id)
-                .and_then(|db| db.graph(QUERY))
-            else {
-                return;
-            };
-            match canvas::direction(&lease.stage, graph, pair) {
-                Ok(detail) => Some(detail),
-                Err(why) => {
-                    self.edit_warning(id, why, cx);
-                    return;
-                }
-            }
-        } else {
-            None
+        let Some(graph) = self
+            .route
+            .workspace()
+            .get(id)
+            .and_then(|db| db.graph(QUERY))
+        else {
+            return;
         };
-        let editor = form.editor(direction);
+        let editor = match form.editor(&lease.stage, graph) {
+            Ok(editor) => editor,
+            Err(why) => {
+                self.edit_warning(id, why, cx);
+                return;
+            }
+        };
         lease.canvas.form = Some(form);
         self.show_canvas_form(id, editor, warning, window, cx);
     }
@@ -551,76 +571,82 @@ impl Shell {
             return;
         };
         let canvas = &mut lease.canvas;
-        let Some(mut form) = canvas.form.take() else {
+        let Some(form) = canvas.form.take() else {
             return;
         };
-        if form.revision != lease.stage.revision() {
+        if form.location().revision != lease.stage.revision() {
             self.edit_warning(id, "The stage changed. Open the editor again.", cx);
             return;
         }
-        match reply {
-            GestureReply::Create(node) => {
-                if matches!(form.gesture, Gesture::CreateNode) {
-                    let candidate = canvas::propose_node(&lease.stage, node);
-                    self.stage_canvas_candidate(id, candidate, form.position, window, cx);
+        match (form, reply) {
+            (Form::Create(location, _), GestureReply::Create(node)) => {
+                let candidate = canvas::propose_node(&lease.stage, node);
+                self.stage_canvas_candidate(id, candidate, location.position, window, cx);
+            }
+            (Form::Create(location, _), GestureReply::StageNode(node)) => {
+                match canvas::propose_create(&lease.stage, &node) {
+                    Ok(candidate) => {
+                        self.stage_canvas_candidate(id, candidate, location.position, window, cx)
+                    }
+                    Err(error) => {
+                        self.show_form(id, Form::Create(location, node), Some(error), window, cx)
+                    }
                 }
             }
-            GestureReply::Stage(draft) => {
-                form.draft = draft;
-                self.stage_gesture(id, form, window, cx);
-            }
-            GestureReply::Reverse(edge) => {
-                if let Gesture::Connect(pair) = &mut form.gesture {
-                    pair.reverse();
-                    form.draft = Draft::Connect(edge);
-                    self.preview_reverse(id, form, window, cx);
-                }
-            }
-            GestureReply::ChooseType(edge) => {
-                let at = form.at;
+            (Form::Connect(mut form), GestureReply::ChooseType(edge)) => {
+                form.draft = edge;
+                let at = form.location.at;
                 let names = form.types.clone();
-                canvas.form = Some(form);
-                self.show_type_choices(id, at, names, edge, window, cx);
+                canvas.form = Some(Form::Connect(form));
+                self.show_type_choices(id, at, names, window, cx);
             }
-            GestureReply::Type(edge) => {
-                form.draft = Draft::Connect(edge);
-                self.show_form(id, form, None, window, cx);
+            (Form::Connect(mut form), GestureReply::Type(name)) => {
+                form.draft.kind = name;
+                self.show_form(id, Form::Connect(form), None, window, cx);
             }
-            GestureReply::Cancel | GestureReply::Preview(_) => {}
+            (Form::Connect(mut form), GestureReply::Reverse(edge)) => {
+                form.draft = edge;
+                form.pair.reverse();
+                if let Some((connection, candidate)) =
+                    self.connection_candidate(id, form, window, cx)
+                {
+                    self.preview_reverse(id, connection, candidate, window, cx);
+                }
+            }
+            (Form::Connect(mut form), GestureReply::StageConnection(edge)) => {
+                form.draft = edge;
+                if let Some((connection, candidate)) =
+                    self.connection_candidate(id, form, window, cx)
+                {
+                    self.stage_canvas_candidate(
+                        id,
+                        candidate,
+                        connection.location.position,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            // Cancelled or stale replies cannot change another kind of form.
+            _ => {}
         }
     }
 
-    fn gesture_candidate(
+    fn connection_candidate(
         &mut self,
         id: DatabaseId,
-        form: Form,
+        form: ConnectionForm,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(Form, canvas::Candidate)> {
+    ) -> Option<(ConnectionForm, canvas::Candidate)> {
         let stage = self.edits.stage(id)?;
         let graph = self.workspace().get(id)?.graph(QUERY)?;
-        match canvas::propose(stage, graph, &form.gesture, &form.draft) {
+        match canvas::propose_connection(stage, graph, &form.pair, &form.draft) {
             Ok(candidate) => Some((form, candidate)),
             Err(error) => {
-                if matches!(form.gesture, Gesture::Delete(_)) {
-                    self.edit_warning(id, error.to_string(), cx);
-                } else {
-                    self.show_form(id, form, Some(error), window, cx);
-                }
+                self.show_form(id, Form::Connect(form), Some(error), window, cx);
                 None
             }
-        }
-    }
-
-    fn stage_gesture(
-        &mut self,
-        id: DatabaseId,
-        form: Form,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((form, candidate)) = self.gesture_candidate(id, form, window, cx) {
-            self.stage_canvas_candidate(id, candidate, form.position, window, cx);
         }
     }
 
@@ -659,20 +685,17 @@ impl Shell {
     fn preview_reverse(
         &mut self,
         id: DatabaseId,
-        connection: Form,
+        connection: ConnectionForm,
+        candidate: canvas::Candidate,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((connection, candidate)) = self.gesture_candidate(id, connection, window, cx)
-        else {
-            return;
-        };
         let Some(job) = self.validate_canvas(id, &candidate.stage, cx) else {
             return;
         };
         let checking = Popup {
             id: 0,
-            at: connection.at,
+            at: connection.location.at,
             kind: PopupKind::Menu,
             title: "Checking direction…".into(),
             fields: Vec::new(),
@@ -708,7 +731,7 @@ impl Shell {
         let Some(stage) = self.edits.stage(id) else {
             return;
         };
-        if stage.revision() != form.revision {
+        if stage.revision() != form.location.revision {
             self.edit_warning(id, "The stage changed. Open the editor again.", cx);
             self.answer_popup(preview.popup, None, &[], window, cx);
             return;
@@ -721,7 +744,13 @@ impl Shell {
                 .map(|problem| problem.description()),
             Err(e) => Some(e.to_string()),
         };
-        self.show_form(id, form, warning.map(FormError::Message), window, cx);
+        self.show_form(
+            id,
+            Form::Connect(form),
+            warning.map(FormError::Message),
+            window,
+            cx,
+        );
     }
 
     pub(in crate::shell) fn check_canvas_candidate(

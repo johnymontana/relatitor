@@ -132,9 +132,7 @@ impl Properties {
 #[cfg(test)]
 mod tests {
     use super::super::FormError;
-    use super::super::{
-        Draft, Gesture, GraphModel, NewNode, NodeDraft, Stage, properties, propose, propose_node,
-    };
+    use super::super::{NewNode, NodeDraft, Stage, properties, propose_create, propose_node};
     use super::*;
     use crate::ontology::Neo4jType;
 
@@ -153,14 +151,12 @@ mod tests {
         assert_eq!(properties(1, &props.into_json()).unwrap(), typed);
         let stage = Stage::new();
         let direct = propose_node(&stage, NewNode::new("Item", typed).unwrap());
-        let mut from_page = propose(
+        let mut from_page = propose_create(
             &stage,
-            &GraphModel::new(),
-            &Gesture::CreateNode,
-            &Draft::Create(NodeDraft {
+            &NodeDraft {
                 labels: "Item".into(),
                 properties: json.into(),
-            }),
+            },
         )
         .unwrap();
         assert_eq!(direct.stage.compile(), from_page.stage.compile());

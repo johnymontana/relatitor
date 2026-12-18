@@ -84,13 +84,6 @@ pub struct ConnectionDraft {
     pub node: Option<NodeDraft>,
 }
 
-#[derive(Debug)]
-pub enum Draft {
-    Create(NodeDraft),
-    Connect(ConnectionDraft),
-    Delete,
-}
-
 pub fn graph_id(id: ElementId) -> String {
     match id {
         ElementId::Stored(n) => n.to_string(),
@@ -342,77 +335,79 @@ pub fn propose_node(stage: &Stage, node: NewNode) -> Candidate {
     }
 }
 
-/// Return a new candidate, preserving the caller's stage, identifiers and
-/// undo history on any error. A new end node and its edge are one undo step.
-pub fn propose(
+/// Page fields and native create controls share the same validated proposal.
+pub fn propose_create(stage: &Stage, node: &NodeDraft) -> Result<Candidate, FormError> {
+    Ok(propose_node(stage, node.validate(1)?))
+}
+
+pub fn propose_delete(
     stage: &Stage,
     graph: &GraphModel,
-    gesture: &Gesture,
-    draft: &Draft,
+    selection: &Selection,
 ) -> Result<Candidate, FormError> {
-    match (gesture, draft) {
-        (Gesture::CreateNode, Draft::Create(node)) => Ok(propose_node(stage, node.validate(1)?)),
-        (Gesture::Delete(selection), Draft::Delete) => {
-            let changes = Current::new(stage, graph).deletion(stage, selection)?;
-            let mut candidate = stage.clone();
-            candidate.push_group(changes);
-            Ok(Candidate {
-                stage: candidate,
-                new_node: None,
-                notice: None,
-            })
-        }
-        (Gesture::Connect(connection), Draft::Connect(edge)) => {
-            let kind = name(&edge.kind, "relationship type")?;
-            let properties = properties(1, &edge.properties)?;
-            let current = Current::new(stage, graph);
-            let mut candidate = stage.clone();
-            let mut changes = Vec::new();
-            let mut new_node = None;
-            let [start, end] = connection.endpoints(
-                |id| {
-                    current
-                        .node(id)
-                        .map(|(id, _)| id)
-                        .map_err(FormError::Message)
-                },
-                || {
-                    let draft = edge
-                        .node
-                        .as_ref()
-                        .ok_or_else(|| FormError::Message("Check the new endpoint.".into()))?;
-                    let node = draft.validate(3)?;
-                    let id = candidate.temporary_id();
-                    changes.push(node.change(id));
-                    new_node = Some(id);
-                    Ok(ElementId::Temporary(id))
-                },
-            )?;
-            if edge.node.is_some() != new_node.is_some() {
-                return Err(FormError::Message(
-                    "Check the endpoints and their fields.".into(),
-                ));
-            }
-            let change = Change::CreateRelationship {
-                temporary: candidate.temporary_id(),
-                start,
-                end,
-                kind,
-                properties: properties.0,
-            };
-            let notice = Some(change.description());
-            changes.push(change);
-            candidate.push_group(changes);
-            Ok(Candidate {
-                stage: candidate,
-                new_node,
-                notice,
-            })
-        }
-        _ => Err(FormError::Message(
-            "The fields changed. Open the form again.".into(),
-        )),
+    let changes = Current::new(stage, graph).deletion(stage, selection)?;
+    let mut candidate = stage.clone();
+    candidate.push_group(changes);
+    Ok(Candidate {
+        stage: candidate,
+        new_node: None,
+        notice: None,
+    })
+}
+
+/// Validate a connection without mutating the stage. Creating an endpoint
+/// and its relationship is one undo step.
+pub fn propose_connection(
+    stage: &Stage,
+    graph: &GraphModel,
+    connection: &Connection,
+    edge: &ConnectionDraft,
+) -> Result<Candidate, FormError> {
+    let kind = name(&edge.kind, "relationship type")?;
+    let properties = properties(1, &edge.properties)?;
+    let current = Current::new(stage, graph);
+    let mut candidate = stage.clone();
+    let mut changes = Vec::new();
+    let mut new_node = None;
+    let [start, end] = connection.endpoints(
+        |id| {
+            current
+                .node(id)
+                .map(|(id, _)| id)
+                .map_err(FormError::Message)
+        },
+        || {
+            let draft = edge
+                .node
+                .as_ref()
+                .ok_or_else(|| FormError::Message("Check the new endpoint.".into()))?;
+            let node = draft.validate(3)?;
+            let id = candidate.temporary_id();
+            changes.push(node.change(id));
+            new_node = Some(id);
+            Ok(ElementId::Temporary(id))
+        },
+    )?;
+    if edge.node.is_some() != new_node.is_some() {
+        return Err(FormError::Message(
+            "Check the endpoints and their fields.".into(),
+        ));
     }
+    let change = Change::CreateRelationship {
+        temporary: candidate.temporary_id(),
+        start,
+        end,
+        kind,
+        properties: properties.0,
+    };
+    let notice = Some(change.description());
+    changes.push(change);
+    candidate.push_group(changes);
+    Ok(Candidate {
+        stage: candidate,
+        new_node,
+        notice,
+    })
 }
 
 #[cfg(test)]

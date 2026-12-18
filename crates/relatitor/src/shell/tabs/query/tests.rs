@@ -817,7 +817,6 @@ pub(super) fn request(kind: RunKind) -> QueryRequest {
         statement: "MATCH (n) RETURN n".into(),
         params: Params::new(),
         kind,
-        ranked_origin: None,
         options: QueryGuardrails::default().run_options(),
     }
 }
@@ -1070,12 +1069,18 @@ fn the_default_view_follows_the_result() {
         snapshot_at: SystemTime::now(),
     };
     // The output determines presentation even when the run kind disagrees.
-    assert_eq!(Presentation::of(&explained).view, ResultView::Table);
+    assert_eq!(
+        completion::Presentation::of(&explained.output, None).view,
+        ResultView::Table
+    );
     let table = QueryResult {
         request: request(RunKind::Run),
         ..explained.clone()
     };
-    assert_eq!(Presentation::of(&table).view, ResultView::Table);
+    assert_eq!(
+        completion::Presentation::of(&table.output, None).view,
+        ResultView::Table
+    );
     assert_eq!(
         ResultView::ALL.map(ResultView::title),
         ["Graph", "Table", "Plan", "Raw"]

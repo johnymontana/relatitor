@@ -852,7 +852,6 @@ mod tests {
             statement: statement.into(),
             params: Params::new(),
             kind: RunKind::Run,
-            ranked_origin: None,
             options: RunOptions::default(),
         }
     }

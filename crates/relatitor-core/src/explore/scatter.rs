@@ -15,7 +15,6 @@ use crate::{
         style::{GroupChip, colour_groups},
     },
     inspect::similar::{MAX_NEIGHBOURS, SimilarHit, SimilarSearch},
-    query::QueryRequest,
     result::{
         Map, ResultSet, Value, group_thousands,
         table::{RankedTable, cell_text},
@@ -150,21 +149,21 @@ pub const SHOW_TABLE: &str = "MATCH (n) WHERE id(n) IN $ids RETURN id(n) AS id, 
 
 pub const SHOW_NODES: &str = "MATCH (n) WHERE id(n) IN $ids RETURN n LIMIT $limit";
 
-pub const SHOW_RANKED: &str = "UNWIND $selection.hits AS hit MATCH (node) WHERE id(node) = hit.id \
-RETURN hit.rank AS rank, hit.score AS score, node ORDER BY rank LIMIT $limit";
+const RANK: &str = "rank";
+const SCORE: &str = "score";
+const NODE: &str = "node";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RankingColumns {
-    rank: &'static str,
-    score: &'static str,
-    node: &'static str,
+pub fn ranked_statement() -> String {
+    format!(
+        "UNWIND $selection.hits AS hit MATCH ({NODE}) WHERE id({NODE}) = hit.id \
+RETURN hit.{RANK} AS {RANK}, hit.{SCORE} AS {SCORE}, {NODE} ORDER BY {RANK} LIMIT $limit"
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RankedOrigin {
     pub search: SimilarSearch,
     pub caption: String,
-    columns: RankingColumns,
 }
 
 #[derive(Clone)]
@@ -187,8 +186,8 @@ pub fn ranked_neighbours(
         .map(|(i, hit)| {
             Value::Map(Map::from([
                 ("id".into(), Value::Integer(hit.node.id)),
-                ("rank".into(), Value::Integer(i as i64 + 1)),
-                ("score".into(), Value::Float(hit.score)),
+                (RANK.into(), Value::Integer(i as i64 + 1)),
+                (SCORE.into(), Value::Float(hit.score)),
             ]))
         })
         .collect();
@@ -200,28 +199,20 @@ pub fn ranked_neighbours(
                 Value::Map(Map::from([("hits".into(), Value::List(hits))])),
             ),
         ]),
-        origin: RankedOrigin {
-            search,
-            caption,
-            columns: RankingColumns {
-                rank: "rank",
-                score: "score",
-                node: "node",
-            },
-        },
+        origin: RankedOrigin { search, caption },
     }
 }
 
-/// Resolve the projected roles against the returned columns, regardless of
-/// their order. Ordinary requests have no ranked roles.
-pub fn ranked_table(request: &QueryRequest, rows: &ResultSet) -> Option<RankedTable> {
-    let origin = request.ranked_origin.as_ref()?;
-    rows.column_index(origin.columns.rank)?;
-    rows.column_index(origin.columns.node)?;
-    Some(RankedTable {
-        source: origin.caption.clone(),
-        score_column: Some(rows.column_index(origin.columns.score)?),
-    })
+impl RankedOrigin {
+    /// Resolve roles by name, even when the engine reorders the columns.
+    pub fn table(self, rows: &ResultSet) -> Option<RankedTable> {
+        rows.column_index(RANK)?;
+        rows.column_index(NODE)?;
+        Some(RankedTable {
+            source: self.caption,
+            score_column: Some(rows.column_index(SCORE)?),
+        })
+    }
 }
 
 /// Graph and unranked Table selections only need the node ids.
@@ -513,22 +504,13 @@ mod tests {
             "Item 18".into(),
         );
         assert_eq!(selection.params["limit"], Value::Integer(3));
-        let mut request = QueryRequest {
-            statement: SHOW_RANKED.into(),
-            params: selection.params,
-            ranked_origin: Some(selection.origin),
-            kind: crate::query::RunKind::Run,
-            options: RunOptions::default(),
-        };
         let result = session
-            .run(SHOW_RANKED, request.params.clone(), RunOptions::default())
+            .run(ranked_statement(), selection.params, RunOptions::default())
             .wait()
             .unwrap();
-        let ranked = ranked_table(&request, &result).unwrap();
+        let ranked = selection.origin.table(&result).unwrap();
         assert_eq!(ranked.source, "Item 18");
         assert_eq!(ranked.score_column, Some(1));
-        request.ranked_origin = None;
-        assert!(ranked_table(&request, &result).is_none());
         assert_eq!(result.rows.len(), hits.len());
         for (i, hit) in hits.iter().enumerate() {
             assert_eq!(

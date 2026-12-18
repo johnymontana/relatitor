@@ -44,27 +44,35 @@ fn propose_fields(
     gesture: Gesture,
     values: &[&str],
 ) -> Result<Stage, FormError> {
-    let draft = match values {
-        [] => Draft::Delete,
-        [labels, props] if gesture == Gesture::CreateNode => Draft::Create(NodeDraft {
-            labels: labels.to_string(),
-            properties: props.to_string(),
-        }),
-        [kind, props, rest @ ..] => Draft::Connect(ConnectionDraft {
-            kind: kind.to_string(),
-            properties: props.to_string(),
-            node: match rest {
-                [labels, props] => Some(NodeDraft {
-                    labels: labels.to_string(),
-                    properties: props.to_string(),
-                }),
-                [] => None,
-                _ => panic!(),
+    let candidate = match (gesture, values) {
+        (Gesture::Delete(selection), []) => propose_delete(stage, graph, &selection),
+        (Gesture::CreateNode, [labels, props]) => propose_create(
+            stage,
+            &NodeDraft {
+                labels: labels.to_string(),
+                properties: props.to_string(),
             },
-        }),
+        ),
+        (Gesture::Connect(pair), [kind, props, rest @ ..]) => propose_connection(
+            stage,
+            graph,
+            &pair,
+            &ConnectionDraft {
+                kind: kind.to_string(),
+                properties: props.to_string(),
+                node: match rest {
+                    [labels, props] => Some(NodeDraft {
+                        labels: labels.to_string(),
+                        properties: props.to_string(),
+                    }),
+                    [] => None,
+                    _ => panic!(),
+                },
+            },
+        ),
         _ => panic!(),
     };
-    propose(stage, graph, &gesture, &draft).map(|candidate| candidate.stage)
+    candidate.map(|candidate| candidate.stage)
 }
 
 fn connect(from: &str, to: Option<&str>) -> Gesture {
@@ -173,20 +181,20 @@ fn edge_direction_can_start_at_a_new_or_already_pending_node() {
         stage: mut candidate,
         new_node,
         notice,
-    } = propose(
+    } = propose_connection(
         &stage,
         &graph,
-        &Gesture::Connect(Connection::FromNew {
+        &Connection::FromNew {
             to: graph_id(pending),
-        }),
-        &Draft::Connect(ConnectionDraft {
+        },
+        &ConnectionDraft {
             kind: "R".into(),
             properties: "{}".into(),
             node: Some(NodeDraft {
                 labels: "Item".into(),
                 properties: "{}".into(),
             }),
-        }),
+        },
     )
     .unwrap();
     assert!(notice.unwrap().contains("R"));
@@ -374,9 +382,9 @@ fn property_target_uses_id_and_kind_even_with_matching_captions() {
         key: "weight".into(),
         value: Value::Integer(42),
     });
-    let node = Gesture::Delete(Selection::of_nodes(["1"]));
+    let node = Selection::of_nodes(["1"]);
     assert!(
-        propose(&stage, &graph, &node, &Draft::Delete)
+        propose_delete(&stage, &graph, &node)
             .unwrap_err()
             .to_string()
             .contains("incident relationships first")
@@ -385,9 +393,7 @@ fn property_target_uses_id_and_kind_even_with_matching_captions() {
         id: ElementId::Stored(1),
     });
     assert!(property_target(&stage, &graph, &edit).is_err());
-    let result = propose(&stage, &graph, &node, &Draft::Delete)
-        .unwrap()
-        .stage;
+    let result = propose_delete(&stage, &graph, &node).unwrap().stage;
     assert!(matches!(
         result.changes().last(),
         Some(Change::DeleteNode {
@@ -423,19 +429,17 @@ fn new_endpoint_and_edge_are_grouped_and_deleted_in_dependency_order() {
     assert!(pair.undo());
     assert_eq!(pair.len(), 1);
     assert!(pair.redo());
-    let hidden = Gesture::Delete(Selection::of_nodes(["pending:1"]));
-    assert!(propose(&pair, &first, &hidden, &Draft::Delete).is_err());
+    let hidden = Selection::of_nodes(["pending:1"]);
+    assert!(propose_delete(&pair, &first, &hidden).is_err());
     let shown = graph(
         &["pending:1", "pending:2"],
         &[("pending:3", "pending:1", "pending:2")],
     );
-    let delete = Gesture::Delete(Selection {
+    let delete = Selection {
         nodes: vec!["pending:2".into(), "pending:2".into()],
         relationships: vec!["pending:3".into()],
-    });
-    let mut candidate = propose(&pair, &shown, &delete, &Draft::Delete)
-        .unwrap()
-        .stage;
+    };
+    let mut candidate = propose_delete(&pair, &shown, &delete).unwrap().stage;
     assert_eq!(candidate.len(), 5);
     assert_eq!(candidate.group(3), candidate.group(4));
     assert_ne!(candidate.group(3), candidate.group(2));

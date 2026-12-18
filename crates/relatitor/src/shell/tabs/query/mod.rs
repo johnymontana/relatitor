@@ -47,7 +47,7 @@ pub(in crate::shell) mod views;
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
-use completion::{PendingRun, Presentation};
+use completion::PendingRun;
 use gpui::{AnyElement, Context, FocusHandle, Focusable, Window, div, prelude::*};
 use relatitor_core::explore::scatter;
 use relatitor_core::query::{
@@ -339,7 +339,7 @@ impl Shell {
         selection: scatter::RankedSelection,
         cx: &mut Context<Shell>,
     ) {
-        self.open_in_query(id, scatter::SHOW_RANKED.into(), selection.params, cx);
+        self.open_in_query(id, scatter::ranked_statement(), selection.params, cx);
         self.run_query_with_origin(id, RunKind::Run, Some(selection.origin), cx);
     }
 
@@ -381,7 +381,6 @@ impl Shell {
             statement,
             params,
             kind,
-            ranked_origin,
             options: tab.guardrails.run_options(),
         };
         if let Err(missing) = query::check(&request) {
@@ -396,7 +395,7 @@ impl Shell {
         let runner = tab.runner.clone();
         let editor = tab.editor.clone();
         let sent = request.clone();
-        let pending = PendingRun::new(request, session.snapshot_time());
+        let pending = PendingRun::new(request, session.snapshot_time(), ranked_origin);
         let started = runner.update(cx, |r, cx| run_query(r, session, sent, cx));
         if started.is_err() {
             self.set_query_notice(id, Some(messages::busy_notice()), cx);
@@ -497,7 +496,14 @@ impl Shell {
         let output = tab.runner.update(cx, |r, _| r.take_result());
         let completed_at = SystemTime::now();
         let outcome = run.finish(state, output);
-        let entry = history::entry(self, outcome.as_ref().map_err(Box::as_ref), completed_at);
+        let entry = history::entry(
+            self,
+            outcome
+                .as_ref()
+                .map(|(result, _)| result)
+                .map_err(Box::as_ref),
+            completed_at,
+        );
         let (Some(db), Some(tab)) = (
             self.route.workspace_mut().get_mut(id),
             self.query.get_mut(id),
@@ -507,8 +513,7 @@ impl Shell {
         tab.notice = None;
         tab.history.shown_pin = None;
         match outcome {
-            Ok(result) => {
-                let presentation = Presentation::of(&result);
+            Ok((result, presentation)) => {
                 tab.result_stamp = format!(
                     "{} · {}",
                     query::history::clock_text(entry.at),
