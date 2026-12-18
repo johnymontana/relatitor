@@ -36,6 +36,7 @@ fn request(statement: &str, kind: RunKind, g: QueryGuardrails) -> QueryRequest {
         statement: statement.into(),
         params: Params::new(),
         kind,
+        ranked_origin: None,
         options: g.run_options(),
     }
 }

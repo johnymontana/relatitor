@@ -3,6 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use super::{ParamRow, params_from_rows};
+use crate::explore::scatter::RankedOrigin;
 use crate::result::{Notification, Plan, ResultSet};
 use crate::session::{Explained, Params, RunOptions, SessionError};
 
@@ -39,6 +40,8 @@ pub struct QueryRequest {
     pub statement: String,
     pub params: Params,
     pub kind: RunKind,
+    /// Set only when Explore submits its ranked selection to Query.
+    pub ranked_origin: Option<RankedOrigin>,
     /// The guardrails it runs under. The timeout is always set (ADR-0048).
     pub options: RunOptions,
 }

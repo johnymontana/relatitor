@@ -399,7 +399,7 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
         .flex_col()
         .gap_2()
         .pb_3();
-    if v.neighbours.semantic {
+    if v.neighbours.is_meaning_search() {
         panel = panel.child(SectionCaption::new("Search by meaning").rule());
         return Some(panel.child(neighbours(shell, id, v, cx)).into_any_element());
     }
@@ -527,7 +527,7 @@ fn neighbours(shell: &Shell, id: DatabaseId, v: &Vectors, cx: &mut Context<Shell
         );
     }
     if let Some(request) = &nn.request {
-        let params = if nn.semantic {
+        let params = if nn.is_meaning_search() {
             format!(
                 "$vector · {} dimensions · {} results",
                 v.property.as_ref().map_or(0, |p| p.dimension),
@@ -537,7 +537,7 @@ fn neighbours(shell: &Shell, id: DatabaseId, v: &Vectors, cx: &mut Context<Shell
             similar::params_text(&request.params)
         };
         body = body
-            .child(SectionCaption::new(if nn.semantic {
+            .child(SectionCaption::new(if nn.is_meaning_search() {
                 "Index search"
             } else {
                 "Find similar runs"

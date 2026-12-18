@@ -361,6 +361,7 @@ fn last_result_compares_typed_inputs_including_invalid_edits() {
         statement: "RETURN $x".into(),
         params: Params::from([("x".into(), Value::Integer(3))]),
         kind: RunKind::Run,
+        ranked_origin: None,
         options: QueryGuardrails::default().run_options(),
     };
     let matches = |kind, text| {
@@ -493,6 +494,7 @@ fn check_reports_every_missing_parameter_for_every_kind() {
             statement: "RETURN $x, $y".into(),
             params: Params::from([("y".to_owned(), Value::Integer(1))]),
             kind,
+            ranked_origin: None,
             options: QueryGuardrails::default().run_options(),
         };
         assert_eq!(
@@ -505,6 +507,7 @@ fn check_reports_every_missing_parameter_for_every_kind() {
         statement: "RETURN '$x' AS text".into(),
         params: Params::new(),
         kind: RunKind::Run,
+        ranked_origin: None,
         options: QueryGuardrails::default().run_options(),
     };
     assert_eq!(check(&ok), Ok(()));
@@ -738,6 +741,7 @@ fn in_namespace(
         statement: statement.into(),
         params: Params::new(),
         kind,
+        ranked_origin: None,
         options,
     };
     start(session, &request).wait()

@@ -180,20 +180,27 @@ fn people() -> ResultSet {
 #[gpui::test]
 fn ranked_neighbours_format_only_the_projected_score(cx: &mut TestAppContext) {
     use crate::shell::tabs::query::{Presentation, tests::request};
-    use relatitor_core::{explore::scatter, query::QueryOutput};
+    use relatitor_core::{
+        explore::scatter,
+        inspect::similar::{SimilarSearch, SimilarSource},
+        query::QueryOutput,
+        result::Map,
+    };
 
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let score = 0.765_012_345_678_912_3;
         let rows = result_of(
             &[
                 ("node", ColumnType::Node),
-                ("price", ColumnType::Float),
+                ("raw_score", ColumnType::Float),
                 ("score", ColumnType::Float),
+                ("rank", ColumnType::Integer),
             ],
             vec![vec![
                 node(1, "Item", "Sample"),
                 Value::Float(4.32165),
                 Value::Float(score),
+                Value::Integer(1),
             ]],
         );
         let mut result = QueryResult {
@@ -202,16 +209,33 @@ fn ranked_neighbours_format_only_the_projected_score(cx: &mut TestAppContext) {
             took: Duration::ZERO,
             snapshot_at: std::time::SystemTime::now(),
         };
-        result.request.statement =
-            "MATCH (node) RETURN node, node.price AS price, node.score AS score LIMIT 1".into();
+        let selection = scatter::ranked_neighbours(
+            &[],
+            SimilarSearch {
+                index: "item_embedding".into(),
+                source: SimilarSource::Node(18),
+            },
+            "Item 18".into(),
+        );
+        result.request.statement = scatter::SHOW_RANKED.into();
+        result.request.params = selection.params;
+        let Value::Map(params) = result.request.params.get_mut("selection").unwrap() else {
+            panic!("the generated selection contains a map");
+        };
+        params.extend(Map::from([
+            ("source".into(), Value::String("Untrusted caption".into())),
+            ("score".into(), Value::String("raw_score".into())),
+        ]));
         let ordinary = Presentation::of(&result);
         assert_eq!(ordinary.view, ResultView::Graph);
         assert!(ordinary.ranked.is_none());
 
-        result.request.statement = scatter::SHOW_RANKED.into();
-        result.request.params = scatter::ranked_neighbours(&[], "Item 18".into());
+        result.request.ranked_origin = Some(selection.origin);
         let ranked = Presentation::of(&result);
         assert_eq!(ranked.view, ResultView::Table);
+        let roles = ranked.ranked.as_ref().unwrap();
+        assert_eq!(roles.source, "Item 18");
+        assert_eq!(roles.score_column, Some(2));
         let mut app = cx.new_app();
         let (_harness, table, _, cx) = show(&mut app, rows);
         cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));

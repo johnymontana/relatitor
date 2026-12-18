@@ -26,6 +26,7 @@ fn explain(statement: &str) -> QueryRequest {
         statement: statement.to_owned(),
         params: Params::new(),
         kind: RunKind::Explain,
+        ranked_origin: None,
         options: guarded(),
     }
 }
@@ -132,6 +133,7 @@ fn a_plain_run_has_no_notifications() {
     // A session opens with safe mode on, as the app's default guardrails.
     let request = QueryRequest {
         kind: RunKind::Run,
+        ranked_origin: None,
         options: RunOptions::default(),
         ..explain("RETURN 1 AS one")
     };

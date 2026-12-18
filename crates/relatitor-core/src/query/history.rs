@@ -323,6 +323,7 @@ mod tests {
             statement: statement.into(),
             params,
             kind: RunKind::Run,
+            ranked_origin: None,
             options: RunOptions::default(),
         }
     }

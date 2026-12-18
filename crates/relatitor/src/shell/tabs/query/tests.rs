@@ -802,6 +802,7 @@ pub(super) fn request(kind: RunKind) -> QueryRequest {
         statement: "MATCH (n) RETURN n".into(),
         params: Params::new(),
         kind,
+        ranked_origin: None,
         options: QueryGuardrails::default().run_options(),
     }
 }

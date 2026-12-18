@@ -8,7 +8,9 @@ use crate::engine::{EngineSession, ontology::CustomValue};
 use crate::{
     catalog::{VECTOR_INDEX_OPTIONS, declared_dimensions},
     cypher::quote_name,
-    inspect::similar::{DEFAULT_NEIGHBOURS, SimilarRequest, VectorIndexChoice},
+    inspect::similar::{
+        DEFAULT_NEIGHBOURS, SimilarRequest, SimilarSearch, SimilarSource, VectorIndexChoice,
+    },
     model::{Embedding, ModelClient, ModelError},
     ontology::{self, Document, StoredDocument},
     result::Value,
@@ -270,6 +272,10 @@ impl Target {
             return Err("The model returned an invalid or all-zero vector. No search ran.".into());
         }
         Ok(SimilarRequest {
+            search: SimilarSearch {
+                index: self.index.clone(),
+                source: SimilarSource::Meaning,
+            },
             statement: SEMANTIC,
             params: Params::from([
                 ("index".into(), Value::String(self.index.clone())),

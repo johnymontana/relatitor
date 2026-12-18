@@ -425,6 +425,26 @@ impl Shell {
     /// with a notice. A parameter with no value is reported and nothing is
     /// sent.
     pub(crate) fn run_query(&mut self, id: DatabaseId, kind: RunKind, cx: &mut Context<Shell>) {
+        self.run_query_with_origin(id, kind, None, cx);
+    }
+
+    pub(in crate::shell) fn run_ranked_query(
+        &mut self,
+        id: DatabaseId,
+        selection: scatter::RankedSelection,
+        cx: &mut Context<Shell>,
+    ) {
+        self.open_in_query(id, scatter::SHOW_RANKED.into(), selection.params, cx);
+        self.run_query_with_origin(id, RunKind::Run, Some(selection.origin), cx);
+    }
+
+    fn run_query_with_origin(
+        &mut self,
+        id: DatabaseId,
+        kind: RunKind,
+        ranked_origin: Option<scatter::RankedOrigin>,
+        cx: &mut Context<Shell>,
+    ) {
         let Some(tab) = self.query.get(id) else {
             return;
         };
@@ -456,6 +476,7 @@ impl Shell {
             statement,
             params,
             kind,
+            ranked_origin,
             options: tab.guardrails.run_options(),
         };
         if let Err(missing) = query::check(&request) {
