@@ -435,3 +435,68 @@ fn save_writes_a_bundle_with_the_composed_counts() {
     assert_eq!(report.target, counts);
     assert_eq!(count_store(&RelateEngine, &target).unwrap(), counts);
 }
+
+#[test]
+fn the_example_composes_with_provenance_and_a_store_filter() {
+    let example = compose::Example::create().unwrap();
+    let previews = compose::preview(&example.plan, None, &CancelToken::new()).unwrap();
+    assert!(previews.iter().all(|p| p.exclusion.is_none()));
+    assert_eq!(previews[1].labels, ["Person", "Release", "Source"]);
+    let mappings = compose::name_mappings(&example.plan, &previews);
+    assert_eq!(mappings[1].len(), 3);
+    assert!(mappings.iter().flatten().all(|m| m.name == "name"));
+
+    // Only one shared cached ontology name can be composed.
+    let mut rows: Vec<Row> = example.plan.sources.iter().map(|s| s.row.clone()).collect();
+    assert_eq!(compose::shared_ontology(&rows), None, "not checked yet");
+    for (row, name) in rows
+        .iter_mut()
+        .zip(["Agent Memory", "Agent Memory", "Other"])
+    {
+        row.context.state = relatitor_core::fleet::context::State::Named;
+        row.context.last = Some(relatitor_core::ontology::DocumentMetadata {
+            name: Some(name.into()),
+            id: None,
+            version: None,
+        });
+    }
+    assert_eq!(compose::shared_ontology(&rows), None);
+    assert_eq!(compose::shared_ontology(&rows[..2]), Some("Agent Memory"));
+    assert_eq!(compose::shared_ontology(&rows[..1]), None, "two or more");
+
+    let composed = compose(&example.plan);
+    let session = composed.open().unwrap();
+    let result = session
+        .run(
+            "MATCH (n) RETURN n LIMIT 50",
+            Params::new(),
+            RunOptions::background(),
+        )
+        .wait()
+        .unwrap();
+    let graph = relatitor_core::result::Graph::from_values(result.rows.iter().flatten());
+    let decision = graph
+        .nodes
+        .iter()
+        .find(|n| n.labels == ["Decision"])
+        .unwrap();
+    let found = compose::provenance(&decision.properties).unwrap();
+    assert_eq!(found.sources, ["A", "C"]);
+    assert_eq!(found.status.as_deref(), Some("contradicted"));
+    assert_eq!(
+        found.conflicts,
+        [(
+            "status".to_owned(),
+            vec![
+                ("A".to_owned(), "approved".to_owned()),
+                ("C".to_owned(), "superseded".to_owned())
+            ]
+        )]
+    );
+    let (nodes, _) = compose::not_from(&graph, "B");
+    assert_eq!(
+        graph.nodes.len() - nodes.len(),
+        4,
+        "Ada, 2.4 and two sources"
+    );
+}

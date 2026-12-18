@@ -113,8 +113,15 @@ fn database_header(
         // snapshot and following live.
         .when(!nothing_open, |this| {
             let mode = route.mode();
-            let pill = Pill::new("mode", mode.label()).icon(mode_icon).tone(tone);
-            let pill = if super::open::can_follow_live(route) {
+            // A composed graph is a temporary snapshot of several stores.
+            let composed = super::home::compose::mode_label(shell);
+            let pill = Pill::new(
+                "mode",
+                composed.clone().unwrap_or_else(|| mode.label().into()),
+            )
+            .icon(mode_icon)
+            .tone(tone);
+            let pill = if composed.is_none() && super::open::can_follow_live(route) {
                 div()
                     .id("mode-toggle")
                     .debug_selector(|| "mode-toggle".into())
@@ -212,6 +219,7 @@ pub fn database(
         .flex_col()
         .size_full()
         .child(header)
+        .children(super::home::compose::bar(shell, cx))
         .children(super::edit::idle_offer(shell, cx))
         .children(super::edit::validation::bar(shell, cx))
         .children(super::edit::review::panel(shell, cx))
