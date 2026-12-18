@@ -14,7 +14,7 @@ use std::time::Duration;
 use gpui::{
     AppContext as _, Context, Entity, EntityInputHandler, Focusable, Task, Window, actions,
 };
-use relatitor_core::ask::{Answer, Conversation, Outcome, Question, Turn};
+use relatitor_core::ask::{Answer, Conversation, Outcome, Turn};
 use relatitor_core::graph::{GraphModel, result_view::result_graph, style::slot_map};
 use relatitor_core::model::{ModelClient, ProviderClient};
 use relatitor_core::provider::AskReadiness;
@@ -211,7 +211,8 @@ impl Thread {
 
     fn ready_text<'a>(&self, cx: &'a gpui::App) -> Option<&'a str> {
         let input = self.field.read(cx);
-        Question::ready_text(input.text(), input.composing())
+        let text = input.text().trim();
+        (!input.composing() && !text.is_empty()).then_some(text)
     }
 
     /// Append even when some of the draft is selected. Use the composer's
@@ -411,7 +412,7 @@ impl Shell {
         };
         let turn = match intent {
             SendIntent::Correction(review) => {
-                let Some(turn) = review.check(client) else {
+                let Ok(turn) = review.check(client) else {
                     return;
                 };
                 turn

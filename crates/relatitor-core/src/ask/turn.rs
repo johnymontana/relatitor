@@ -32,13 +32,23 @@ pub struct Question {
     pub options: RunOptions,
 }
 
-impl Question {
-    /// The button and shortcut must agree on whether the draft can be sent.
-    /// Keep line breaks and indentation inside a question or pasted query.
-    pub fn ready_text(text: &str, composing: bool) -> Option<&str> {
-        let text = text.trim();
-        (!composing && !text.is_empty()).then_some(text)
-    }
+fn effective_options(mut options: RunOptions) -> RunOptions {
+    options.timeout = Some(
+        options
+            .timeout
+            .filter(|d| !d.is_zero())
+            .unwrap_or(DEFAULT_TIMEOUT),
+    );
+    options.namespace = Namespace::Data;
+    options.safe_mode = None;
+    options
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewChange {
+    Unchanged,
+    Context,
+    Draft,
 }
 
 /// Previous questions and the latest answer for one open session. Start
@@ -134,12 +144,16 @@ pub struct Attempt {
     pub explain_time: Option<Duration>,
 }
 
+fn accepted(plan: &Explained) -> bool {
+    !plan.notifications.iter().any(Notification::is_warning)
+}
+
 impl Trace {
     /// Only a draft accepted by the planner with no warnings.
     pub fn final_draft(&self) -> Option<&Draft> {
         let last = self.attempts.last()?;
         let explained = last.explain.as_ref()?.as_ref().ok()?;
-        if explained.notifications.iter().any(Notification::is_warning) {
+        if !accepted(explained) {
             return None;
         }
         last.draft.as_ref().ok()
@@ -168,24 +182,34 @@ pub enum Progress {
     Finished,
 }
 
+#[derive(Clone, Copy)]
 enum Purpose {
     Question,
     Correction,
 }
 
+impl Purpose {
+    fn sharing(self, switches: AiDataSwitches) -> AiDataSwitches {
+        match self {
+            Self::Question => switches,
+            Self::Correction => AiDataSwitches::default(),
+        }
+    }
+}
+
 /// The shared draft and planner checks stop here. Only a normal question
 /// can send feedback to the model or execute a checked read.
 enum Checked {
-    Rejected(String),
-    Read,
+    Rejected(Arc<AskContext>, String),
+    Read(Draft),
     Write,
 }
 
 impl Checked {
     fn suggestion(self) -> Result<Outcome, AskError> {
         match self {
-            Self::Rejected(_) => Err(AskError::SuggestionRejected),
-            Self::Read => Ok(Outcome::Suggestion),
+            Self::Rejected(..) => Err(AskError::SuggestionRejected),
+            Self::Read(_) => Ok(Outcome::Suggestion),
             Self::Write => Ok(Outcome::NeedsApproval),
         }
     }
@@ -193,8 +217,8 @@ impl Checked {
 
 enum Stage {
     Context(ContextRead),
-    Generate(mpsc::Receiver<Result<Attempt, ModelError>>),
-    Explain(Pending<Explained>),
+    Generate(Arc<AskContext>, mpsc::Receiver<Result<Attempt, ModelError>>),
+    Explain(Arc<AskContext>, Draft, Pending<Explained>),
     Run(Pending<ResultSet>),
     Done,
 }
@@ -230,7 +254,12 @@ impl Conversation {
     }
 
     /// Prepare exactly one request locally. No model client or key is needed.
-    pub fn preview(&self, session: &Session, mut question: Question) -> Preview {
+    pub fn preview(&self, session: &Session, question: Question) -> Preview {
+        self.prepare(session, question, Purpose::Question)
+    }
+
+    fn prepare(&self, session: &Session, mut question: Question, purpose: Purpose) -> Preview {
+        question.switches = purpose.sharing(question.switches);
         let id = Some(session.worker_id());
         let conversation = if self.session == id {
             self.clone()
@@ -240,15 +269,7 @@ impl Conversation {
                 ..Self::default()
             }
         };
-        let options = &mut question.options;
-        options.timeout = Some(
-            options
-                .timeout
-                .filter(|d| !d.is_zero())
-                .unwrap_or(DEFAULT_TIMEOUT),
-        );
-        options.namespace = Namespace::Data;
-        options.safe_mode = None;
+        question.options = effective_options(question.options);
         let read = if !session.kind().is_read_only() {
             ContextRead::Done(Err(AskError::ReadOnlyRequired))
         } else if question.text.trim().is_empty() {
@@ -256,13 +277,14 @@ impl Conversation {
         } else {
             ContextRead::Pending(context(
                 session,
-                *options,
+                question.options,
                 question.switches,
                 conversation.latest.clone(),
                 DEFAULT_CONTEXT_BYTES,
             ))
         };
         Preview {
+            purpose,
             conversation,
             question,
             read,
@@ -273,7 +295,7 @@ impl Conversation {
 
 enum ContextRead {
     Pending(Pending<AskContext>),
-    Done(Result<AskContext, AskError>),
+    Done(Result<Arc<AskContext>, AskError>),
 }
 
 impl ContextRead {
@@ -282,7 +304,7 @@ impl ContextRead {
             let Some(result) = job.try_take() else {
                 return false;
             };
-            *self = Self::Done(result.map_err(AskError::Session));
+            *self = Self::Done(result.map(Arc::new).map_err(AskError::Session));
         }
         true
     }
@@ -298,6 +320,7 @@ impl Drop for ContextRead {
 
 /// Local, single-use preparation for a turn. Dropping it cancels a pending read.
 pub struct Preview {
+    purpose: Purpose,
     conversation: Conversation,
     question: Question,
     read: ContextRead,
@@ -305,6 +328,25 @@ pub struct Preview {
 }
 
 impl Preview {
+    pub fn change(
+        &self,
+        session: &Session,
+        text: &str,
+        model: &str,
+        switches: AiDataSwitches,
+        options: RunOptions,
+    ) -> PreviewChange {
+        if !self.belongs_to(session) || self.question.text != text || self.question.model != model {
+            PreviewChange::Draft
+        } else if self.question.switches != self.purpose.sharing(switches)
+            || self.question.options != effective_options(options)
+        {
+            PreviewChange::Context
+        } else {
+            PreviewChange::Unchanged
+        }
+    }
+
     pub fn belongs_to(&self, session: &Session) -> bool {
         self.conversation.belongs_to(session) && self.snapshot == session.snapshot_time()
     }
@@ -336,14 +378,10 @@ impl Preview {
 
     /// Use the reviewed bytes even when a live database subsequently changes.
     pub fn start(self, client: Arc<dyn ModelClient>) -> Turn {
-        self.turn(client, Purpose::Question)
-    }
-
-    fn turn(self, client: Arc<dyn ModelClient>, purpose: Purpose) -> Turn {
         let now = Instant::now();
         Turn {
             conversation: self.conversation,
-            purpose,
+            purpose: self.purpose,
             client,
             trace: Trace {
                 options: self.question.options,
@@ -363,9 +401,8 @@ impl Preview {
 pub struct CorrectionPreview(Preview);
 
 impl CorrectionPreview {
-    pub fn new(session: &Session, mut question: Question) -> Self {
-        question.switches = AiDataSwitches::default();
-        Self(Conversation::default().preview(session, question))
+    pub fn new(session: &Session, question: Question) -> Self {
+        Self(Conversation::default().prepare(session, question, Purpose::Correction))
     }
 
     pub fn poll(&mut self) -> bool {
@@ -378,10 +415,13 @@ impl CorrectionPreview {
         &self.0
     }
 
-    pub fn check(self, client: Arc<dyn ModelClient>) -> Option<Turn> {
-        self.0
-            .ready()
-            .then(|| self.0.turn(client, Purpose::Correction))
+    /// Return the same preview if it still needs polling or has a local error.
+    pub fn check(self, client: Arc<dyn ModelClient>) -> Result<Turn, Box<Self>> {
+        if self.0.ready() {
+            Ok(self.0.start(client))
+        } else {
+            Err(Box::new(self))
+        }
     }
 }
 
@@ -430,8 +470,8 @@ impl Turn {
     pub fn progress(&self) -> Progress {
         match self.stage {
             Stage::Context(_) => Progress::Context,
-            Stage::Generate(_) => Progress::Generating(self.trace.attempts.len() + 1),
-            Stage::Explain(_) => Progress::Explaining(self.trace.attempts.len()),
+            Stage::Generate(..) => Progress::Generating(self.trace.attempts.len() + 1),
+            Stage::Explain(..) => Progress::Explaining(self.trace.attempts.len()),
             Stage::Run(_) => Progress::Running,
             Stage::Done => Progress::Finished,
         }
@@ -441,7 +481,7 @@ impl Turn {
         self.cancel.cancel();
         match &self.stage {
             Stage::Context(ContextRead::Pending(job)) => job.cancel(),
-            Stage::Explain(job) => job.cancel(),
+            Stage::Explain(_, _, job) => job.cancel(),
             Stage::Run(job) => job.cancel(),
             _ => {}
         }
@@ -495,16 +535,15 @@ impl Turn {
         } else {
             match self.check(session)? {
                 None => return Ok(None),
-                Some(Checked::Rejected(reason)) => {
-                    self.generate(Some(reason))?;
+                Some(Checked::Rejected(context, reason)) => {
+                    self.generate(context, Some(reason))?;
                     return Ok(None);
                 }
-                Some(Checked::Read) => {
-                    let draft = self.trace.final_draft().expect("checked read");
+                Some(Checked::Read(draft)) => {
                     self.stage_started = Instant::now();
                     self.stage = Stage::Run(session.run(
-                        draft.statement.clone(),
-                        draft.params.clone(),
+                        draft.statement,
+                        draft.params,
                         self.question.options,
                     ));
                     return Ok(None);
@@ -538,10 +577,11 @@ impl Turn {
                     return Ok(None);
                 };
                 self.trace.context_time = self.stage_started.elapsed();
-                self.trace.context = Some(result.clone()?);
-                self.generate(None)?;
+                let context = result.clone()?;
+                self.trace.context = Some((*context).clone());
+                self.generate(context, None)?;
             }
-            Stage::Generate(channel) => {
+            Stage::Generate(context, channel) => {
                 let attempt = match channel.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => return Ok(None),
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -552,16 +592,23 @@ impl Turn {
                 self.trace.attempts.push(attempt);
                 let last = self.trace.attempts.last().unwrap();
                 match &last.draft {
-                    Err(reason) => return Ok(Some(Checked::Rejected(reason.instruction.clone()))),
+                    Err(reason) => {
+                        return Ok(Some(Checked::Rejected(
+                            context.clone(),
+                            reason.instruction.clone(),
+                        )));
+                    }
                     Ok(draft) => {
                         self.stage_started = Instant::now();
                         self.stage = Stage::Explain(
+                            context.clone(),
+                            draft.clone(),
                             session.explain(draft.statement.clone(), draft.params.clone()),
                         );
                     }
                 }
             }
-            Stage::Explain(job) => {
+            Stage::Explain(context, draft, job) => {
                 let Some(result) = job.try_take() else {
                     return Ok(None);
                 };
@@ -572,21 +619,22 @@ impl Turn {
                     // Only a statement diagnostic is feedback. Storage errors,
                     // paths, runtime errors and cancellation stay on the device.
                     Err(SessionError::Rejected { message, .. }) => {
-                        Checked::Rejected(message.clone())
+                        Checked::Rejected(context.clone(), message.clone())
                     }
                     Err(other) => return Err(AskError::Session(other.clone())),
-                    Ok(plan) if plan.notifications.iter().any(Notification::is_warning) => {
+                    Ok(plan) if !accepted(plan) => {
                         let warnings: Vec<_> = plan
                             .notifications
                             .iter()
                             .filter(|n| n.is_warning())
                             .collect();
                         Checked::Rejected(
+                            context.clone(),
                             serde_json::to_string(&warnings).expect("notifications serialize"),
                         )
                     }
                     Ok(plan) if plan.query_kind.writes() => Checked::Write,
-                    Ok(_) => Checked::Read,
+                    Ok(_) => Checked::Read(draft.clone()),
                 };
                 return Ok(Some(checked));
             }
@@ -595,16 +643,18 @@ impl Turn {
         Ok(None)
     }
 
-    fn generate(&mut self, correction: Option<String>) -> Result<(), AskError> {
+    fn generate(
+        &mut self,
+        context: Arc<AskContext>,
+        correction: Option<String>,
+    ) -> Result<(), AskError> {
         if self.trace.attempts.len() == MAX_ATTEMPTS {
             return Err(AskError::AttemptsExhausted);
         }
-        let request = self
-            .conversation
-            .request(&self.question, self.trace.context.as_ref().unwrap());
+        let request = self.conversation.request(&self.question, &context);
         let mut prompt = request.prompt();
         let question = request.question.to_owned();
-        let context = request.context.as_str().to_owned();
+        let worker_context = context.clone();
         if let Some(reason) = correction {
             let last = self.trace.attempts.last().unwrap();
             prompt.messages.push(Message::Assistant(last.reply.clone()));
@@ -621,20 +671,19 @@ impl Turn {
                 let now = Instant::now();
                 let mut reply = String::new();
                 let result = client.stream(&prompt, &cancel, &mut |chunk| reply.push_str(chunk));
-                let _ = sender.send(result.map(|usage| {
-                    Attempt {
-                        draft: draft::parse(&reply)
-                            .and_then(|draft| super::category::check(draft, &question, &context)),
-                        reply,
-                        usage,
-                        generation_time: now.elapsed(),
-                        explain: None,
-                        explain_time: None,
-                    }
+                let _ = sender.send(result.map(|usage| Attempt {
+                    draft: draft::parse(&reply).and_then(|draft| {
+                        super::category::check(draft, &question, worker_context.as_str())
+                    }),
+                    reply,
+                    usage,
+                    generation_time: now.elapsed(),
+                    explain: None,
+                    explain_time: None,
                 }));
             })
             .map_err(|_| AskError::WorkerUnavailable)?;
-        self.stage = Stage::Generate(receiver);
+        self.stage = Stage::Generate(context, receiver);
         Ok(())
     }
 }

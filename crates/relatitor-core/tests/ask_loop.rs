@@ -536,6 +536,45 @@ fn repeated_title_substitution_stops_at_the_repair_limit_without_running() {
 }
 
 #[test]
+fn preview_identity_uses_effective_guardrails_and_sharing() {
+    use relatitor_core::ask::PreviewChange::*;
+    use relatitor_core::session::{DEFAULT_TIMEOUT, Namespace};
+
+    let Some(session) = open("typed") else { return };
+    let mut q = question("Count");
+    q.options.timeout = None;
+    let mut options = q.options;
+    let mut sharing = q.switches;
+    let preview = Conversation::default().preview(&session, q);
+    let change = |options, sharing| preview.change(&session, "Count", "recorded", sharing, options);
+    options.timeout = Some(Duration::ZERO);
+    options.namespace = Namespace::System;
+    options.safe_mode = Some(true);
+    assert_eq!(change(options, sharing), Unchanged);
+    options.timeout = Some(DEFAULT_TIMEOUT + Duration::from_secs(1));
+    assert_eq!(change(options, sharing), Context);
+    options.timeout = Some(DEFAULT_TIMEOUT);
+    let mut limited = options;
+    limited.row_limit = Some(3);
+    assert_eq!(change(limited, sharing), Context);
+    sharing.result_rows = true;
+    assert_eq!(change(options, sharing), Context);
+    assert_eq!(
+        preview.change(&session, "Changed", "recorded", sharing, options),
+        Draft
+    );
+    assert_eq!(
+        preview.change(&session, "Count", "other", sharing, options),
+        Draft
+    );
+    let empty = Conversation::default().preview(&session, question(" \n "));
+    assert!(matches!(
+        empty.request(),
+        Some(Err(AskError::EmptyQuestion))
+    ));
+}
+
+#[test]
 fn ask_preview_matches_recorded_initial_follow_up_and_truncated_prompts() {
     use relatitor_core::ask::{ContextSource, DEFAULT_CONTEXT_BYTES, Request};
 
@@ -670,25 +709,26 @@ fn explain_failure_isolated_review_stops_at_the_first_draft_or_plan() {
     let shared = inspect(&prior.conversation);
     assert!(shared.0 == 1 && shared.1 > 0 && shared.2 > 0);
 
-    let unreviewed = client(&[COUNT]);
-    assert!(
-        CorrectionPreview::new(&session, follow_up())
-            .check(unreviewed.clone())
-            .is_none()
-    );
-    assert!(unreviewed.take_requests().is_empty());
-
     for reply in ["invalid output", MISS, COUNT, CREATE] {
         let recorded = client(&[reply, COUNT]);
         let mut review = CorrectionPreview::new(&session, follow_up());
+        for _ in 0..2 {
+            review = *review.check(recorded.clone()).err().expect("still pending");
+            assert!(review.preview().request().is_none());
+            assert!(recorded.take_requests().is_empty());
+        }
         wait_for_preview(|| review.poll());
+        assert!(review.poll());
         let request = review.preview().request().unwrap().unwrap();
         assert_eq!(request.thread, "[]");
         assert_eq!(request.context.samples(), 0);
         assert_eq!(request.context.rows(), 0);
         let expected = request.prompt();
         assert!(recorded.take_requests().is_empty());
-        let answer = finish(&session, &mut review.check(recorded.clone()).unwrap());
+        let Ok(mut turn) = review.check(recorded.clone()) else {
+            panic!("preview ready")
+        };
+        let answer = finish(&session, &mut turn);
         assert!(
             matches!(&recorded.take_requests()[..], [RecordedRequest::Prompt(actual)] if *actual == expected)
         );

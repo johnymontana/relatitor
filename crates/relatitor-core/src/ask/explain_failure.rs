@@ -164,7 +164,9 @@ RETURN "private", s'private {p}', 0xfeed, -1.2e5, true, FALSE, null, NaN, Inf /*
             }
             let expected = preview.preview().request().unwrap().unwrap().prompt();
             assert!(client.take_requests().is_empty());
-            let mut turn = preview.check(client.clone()).unwrap();
+            let Ok(mut turn) = preview.check(client.clone()) else {
+                panic!("preview ready")
+            };
             let answer = loop {
                 if let Some(answer) = turn.try_take(&session) {
                     break answer;
