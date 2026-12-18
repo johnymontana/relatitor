@@ -169,10 +169,13 @@ impl Row {
             && self.context.writer_seen.is_none_or(|seen| seen >= start)
     }
 
+    pub(super) fn complete_observation(&self) -> bool {
+        self.context.file_id.is_some() && self.status != Status::Unknown
+    }
+
     /// Consent covers the same file, checkpoint and writer interval.
     pub fn same_observation(&self, earlier: &Row) -> bool {
-        self.context.file_id.is_some()
-            && self.status != Status::Unknown
+        self.complete_observation()
             && self.same_store(earlier)
             && self.context.stamp == earlier.context.stamp
             && self.status == earlier.status

@@ -20,6 +20,10 @@ pub struct Field {
 }
 
 impl Field {
+    pub fn qualified_name(&self) -> String {
+        format!("{}.{}", self.label, self.property)
+    }
+
     pub fn new(label: &str, property: &str) -> Self {
         Self {
             label: label.into(),

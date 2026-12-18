@@ -213,3 +213,39 @@ fn approval_sends_the_reviewed_text_once_per_distinct_model(cx: &mut TestAppCont
         demo.read(|tab| assert_eq!(tab.text, text));
     }
 }
+
+#[gpui::test]
+fn rejected_review_preserves_local_work_and_refresh_rejects_old_rows(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        let recorded = demo.record();
+        let old = demo.read(|tab| tab.results_id.clone());
+        demo.shell.update(demo.ui, |s, cx| {
+            s.search_locally(cx);
+            let tab = s.fleet.investigation_mut().unwrap();
+            let Some(Check::Local(job)) = &tab.job else {
+                panic!()
+            };
+            let job = job.clone();
+            tab.unavailable.insert(0, Status::Unknown);
+            s.review_meaning(cx);
+            let tab = s.fleet.investigation_mut().unwrap();
+            assert!(!job.is_cancelled());
+            assert!(matches!(tab.job, Some(Check::Local(_))));
+            tab.unavailable.clear();
+        });
+        demo.wait();
+        demo.read(|tab| {
+            assert!(tab.database_at(&old, 0).is_none());
+            assert!(tab.result_at(&old, 0).is_none());
+            assert!(tab.result_at(&tab.results_id, 0).is_some());
+            assert!(tab.database_at(&tab.results_id, usize::MAX).is_none());
+            assert!(tab.result_at(&tab.results_id, usize::MAX).is_none());
+        });
+        assert!(recorded.take_requests().is_empty());
+    }
+}

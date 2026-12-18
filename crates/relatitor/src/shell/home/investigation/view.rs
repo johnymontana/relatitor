@@ -51,6 +51,18 @@ pub(super) fn back(shell: &Entity<Shell>) -> Div {
 }
 
 impl Investigation {
+    pub(super) fn database_at(&self, id: &Arc<()>, i: usize) -> Option<&Database> {
+        if !Arc::ptr_eq(id, &self.results_id) {
+            return None;
+        }
+        self.run.as_ref()?.databases().get(i)
+    }
+    pub(super) fn result_at(&self, id: &Arc<()>, i: usize) -> Option<(usize, usize, &Hit)> {
+        let &(db, h) = self.entries.get(i)?;
+        let hit = self.database_at(id, db)?.report.as_ref()?.hits.get(h)?;
+        Some((db, h, hit))
+    }
+
     pub(in crate::shell::home) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
         let shell = cx.entity();
         let body = column()
@@ -141,6 +153,7 @@ impl Investigation {
             return body.child("Review these databases. Search locally reads text and graph connections in read-only snapshots. Review search by meaning checks readiness locally before you decide whether to send your text.")
                 .child(context::target_list(&self.rows, cx)).into_any_element();
         }
+        let results_id = self.results_id.clone();
         let scope = shell.downgrade();
         let results = VirtualList::new("fleet-search-results", &self.list, move |i, _, cx| {
             let Some(shell) = scope.upgrade() else {
@@ -149,17 +162,12 @@ impl Investigation {
             let Some(tab) = shell.read(cx).fleet.investigation() else {
                 return div().into_any_element();
             };
-            let (db, h) = tab.entries[i];
-            let database = &tab.run.as_ref().unwrap().databases()[db];
-            tab.passage(
-                db,
-                h,
-                &database.report.as_ref().unwrap().hits[h],
-                &shell,
-                cx,
-            )
-            .into_any_element()
+            let Some((db, h, hit)) = tab.result_at(&results_id, i) else {
+                return div().into_any_element();
+            };
+            tab.passage(db, h, hit, &shell, cx).into_any_element()
         });
+        let results_id = self.results_id.clone();
         let scope = shell.downgrade();
         let coverage = VirtualList::new(
             "fleet-search-coverage",
@@ -171,7 +179,9 @@ impl Investigation {
                 let Some(tab) = shell.read(cx).fleet.investigation() else {
                     return div().into_any_element();
                 };
-                let database = &tab.run.as_ref().unwrap().databases()[i];
+                let Some(database) = tab.database_at(&results_id, i) else {
+                    return div().into_any_element();
+                };
                 tab.coverage(i, database, &shell, cx).into_any_element()
             },
         );

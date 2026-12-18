@@ -7,7 +7,7 @@ use relatitor_core::{
     shell::{DatabaseRef, Route},
 };
 
-fn unavailable(issue: Issue) -> &'static str {
+pub(super) fn unavailable(issue: Issue) -> &'static str {
     match issue {
         Issue::Missing => "Source missing. Check whether the record or database moved.",
         Issue::Changed => "Source changed. Search again to review the current record.",
@@ -63,10 +63,7 @@ impl Shell {
             _ => None,
         };
         let token = CancelToken::new();
-        tab.job = Some(Check {
-            token: token.clone(),
-            meaning: None,
-        });
+        tab.job = Some(Check::Local(token.clone()));
         tab.notice = Some(
             if destination {
                 "Checking the destination task…"
