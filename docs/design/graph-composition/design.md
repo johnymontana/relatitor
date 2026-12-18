@@ -18,6 +18,10 @@ Fleet can group stores by ontology name, compare their contents and run one stat
 | Nodes match on the ontology's `unique` keys first, then on normalised names (the Contents rule), then on suggested semantic similarity. The user reviews the suggested matches | Agent memories rarely share keys and often use different words for one thing ("export API" and "legacy download endpoint") | Keys only (misses most real overlap), keys and names without semantics |
 | Two kinds of contradiction in v1: different values for the same property on a matched node, and a relationship declared `max_count: 1` pointing to different targets in different stores | Both follow from the ontology, so no rule language is needed | Values only, or user-written conflict rules |
 | Only stores in one ontology-name group can be composed. Versions may differ, and the differences are shown | A shared ontology name defines labels, keys and single-target relationships for every store involved | Any stores with a manual mapping, or an identical id and version only |
+| "Agreed" uses a quorum the user sets. It defaults to every selected store and can be lowered (for example 2 of 3). An element below the quorum that nothing contradicts shows as "added by" its stores | One sparse memory shouldn't empty the base, and the user decides how much consensus counts | A fixed "all stores" rule, or a fixed majority |
+| Key and name matches apply automatically. Semantic matches are suggestions with their score and the text compared. The user accepts them one by one or accepts all above a threshold they pick | Semantic matching sets recall and is also the riskiest kind of merge, so the user stays in control without clicking through every pair | Confirming every match, or merging above a fixed threshold automatically |
+| v1 never resolves a contradiction. The combined graph keeps every conflicting value and target, tags each with its source and marks the element contradicted. Nothing is written back | Disagreement between agents is the finding. Resolving it, and any change to a source store, is separate work that can reuse edit mode and Review later | Picking a winner inside the composed graph, or staging the winner back into the source |
+| Provenance is stored in reserved properties on every node and relationship: `_sources` (store letters or names) and `_status` (`agreed`, `added` or `contradicted`). Conflicting values go in a per-property map. Cypher filters with, for example, `WHERE n._status = 'agreed'` | Plain Cypher works, and the ontology's labels and relationship types stay unchanged | Status labels mixed in with ontology labels, or source nodes linked by FROM relationships (heavier queries, and relationships can't point to relationships) |
 
 ## Scope
 
@@ -45,9 +49,8 @@ Out of scope for now: stores that don't share an ontology name, user-defined con
 
 ## Open questions
 
-- What does "agreed" mean with three or more stores: every store, a majority, or a threshold the user picks? And how are elements counted when a store has no node of that label at all?
-- Semantic matches: does the user confirm each one, or can matches above a threshold be accepted in bulk? What text is embedded, and with which model when stores use different models?
-- Contradictions: does the composed graph keep every conflicting value with its source, or can the user pick one? Is writing a resolution back to a source store in scope?
-- Provenance: how does the combined graph record which stores an element came from so that Cypher can filter on it (a reserved property, a label, a side table)?
+- When a store has no node of a given label, does it count against the quorum for that label's elements, or only stores that could hold the element?
+- Semantic matching: what text is embedded per label, and which model is used when the stores record different embedding models?
+- Reserved names: what happens when a source store already has a property called `_sources` or `_status`?
 - Size: what limits apply (nodes per store, number of stores), and what happens when a store is larger?
 - Research for planning: can the embedded engine create a temporary in-memory store to load the combined graph into, and can it be saved as `.rl` with the existing clone path?
