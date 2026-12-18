@@ -116,7 +116,7 @@ pub struct GraphView {
     /// Changes to graph counts before applying visibility filters.
     pending_counts: String,
     /// Each node's full caption, by id, for the search.
-    pub(in crate::shell) captions: HashMap<String, String>,
+    captions: HashMap<String, String>,
     /// The search field, made once.
     search: Option<Entity<TextInput>>,
     /// How many nodes the search text finds, while there is search text.
@@ -154,6 +154,11 @@ pub struct GraphView {
 }
 
 impl GraphView {
+    /// The full caption of a node in the Query graph, including hidden nodes.
+    pub(in crate::shell) fn node_caption(&self, id: &str) -> Option<&str> {
+        self.captions.get(id).map(String::as_str)
+    }
+
     pub fn legend(&self) -> &Legend {
         &self.legend
     }

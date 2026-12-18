@@ -2,12 +2,14 @@
 //! stage projection. Nothing in this projection changes the result (#70).
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Change, ElementId, Stage, Target, TempId, canvas::graph_id};
+use super::{
+    Change, ElementId, Stage, Target, TempId,
+    canvas::{graph_id, parse_id},
+};
 use crate::graph::{
     DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS, Point,
     explore::{Exploration, before_visibility, keep_hidden_chips},
-    result_view::{ResultGraph, legend, truncate_caption},
-    style::Legend,
+    result_view::{ResultGraph, truncate_caption},
 };
 use crate::result::{self, Value, group_thousands};
 use crate::settings::DatabasePreferences;
@@ -50,42 +52,10 @@ pub fn projected_graph(
     let mut graph = before_visibility(base, exploration, prefs);
     let before = graph.model.nodes().len();
     let pending = project(stage, positions, &mut graph.model);
-    if graph.model.nodes().len() != before {
-        let mut chips = legend(&graph.model);
-        match &mut graph.legend {
-            Legend::Labels(labels) => *labels = chips,
-            Legend::Groups {
-                label,
-                labels,
-                other,
-                ..
-            }
-            | Legend::Amounts {
-                label,
-                labels,
-                other,
-                ..
-            } => {
-                // Pending nodes have no committed style values. Show them
-                // in Other without changing any saved group or range.
-                chips.retain(|chip| chip.label != *label);
-                *labels = chips;
-                let neutral: Vec<_> = graph.model.nodes()[before..]
-                    .iter()
-                    .filter(|n| n.labels.first() == Some(label))
-                    .map(|n| GraphNode {
-                        slot: LABEL_SLOTS,
-                        ..n.clone()
-                    })
-                    .collect();
-                *other += neutral.len();
-                graph
-                    .model
-                    .update(neutral, vec![])
-                    .expect("created nodes are in the model");
-            }
-        }
-    }
+    let appended = before..graph.model.nodes().len();
+    graph
+        .legend
+        .include_unstyled_nodes(&mut graph.model, appended);
     keep_hidden_chips(&mut graph.legend, exploration.hidden_labels(), prefs);
     (graph, pending)
 }
@@ -99,7 +69,10 @@ fn deltas<'a>(
 ) -> Vec<String> {
     let mut counts = BTreeMap::new();
     for (id, name) in items {
-        let sign = match (id.starts_with("pending:"), removed.contains(id)) {
+        let sign = match (
+            matches!(parse_id(id), Ok(ElementId::Temporary(_))),
+            removed.contains(id),
+        ) {
             (true, false) => "+",
             (false, true) => "−",
             _ => continue,
@@ -125,158 +98,190 @@ pub fn project(
     if stage.is_empty() {
         return String::new();
     }
-    let mut detached = BTreeSet::new();
-    let mut nodes = Marks::default();
-    let mut edges = Marks::default();
-    let mut created = Vec::new();
-    let mut connected = Vec::new();
-    for change in stage.changes() {
-        match change {
-            Change::CreateNode {
-                temporary,
-                labels,
-                properties,
-            } => {
-                let id = graph_id(ElementId::Temporary(*temporary));
-                let name = ["name", "title", "caption"]
-                    .iter()
-                    .find_map(|key| match properties.get(*key) {
-                        Some(Value::String(s)) => Some(s.as_str()),
-                        _ => None,
-                    })
-                    .or_else(|| labels.first().map(String::as_str))
-                    .unwrap_or("Node");
-                let slot = model.slots_mut().slot_for(labels);
-                nodes.pending.insert(id.clone());
-                created.push(GraphNode {
-                    id,
-                    labels: labels.clone(),
-                    caption: truncate_caption(name, 48),
-                    slot,
-                    size: DEFAULT_NODE_SIZE,
-                    pinned: positions.get(temporary).copied(),
-                    amount: None,
-                });
-            }
-            Change::CreateRelationship {
-                temporary,
-                start,
-                end,
-                kind,
-                ..
-            } => {
-                let id = graph_id(ElementId::Temporary(*temporary));
-                edges.pending.insert(id.clone());
-                connected.push(GraphRelationship {
-                    id,
-                    from: graph_id(*start),
-                    to: graph_id(*end),
-                    rel_type: kind.clone(),
-                    caption: kind.clone(),
-                    width: 2.,
-                });
-            }
-            Change::DeleteNode { id, detach } => {
-                if *detach {
-                    detached.insert(graph_id(*id));
+    let (mut projection, detached) = Projection::collect(stage, positions);
+    projection.insert_creations(model);
+    projection.mark_detached_edges(model, &detached);
+    projection.apply_captions(model);
+    projection.summary(model)
+}
+
+#[derive(Default)]
+struct Projection {
+    nodes: Marks,
+    edges: Marks,
+    created: Vec<GraphNode>,
+    connected: Vec<GraphRelationship>,
+}
+
+impl Projection {
+    fn collect(stage: &Stage, positions: &BTreeMap<TempId, Point>) -> (Self, BTreeSet<String>) {
+        let mut detached = BTreeSet::new();
+        let mut projection = Self::default();
+        for change in stage.changes() {
+            match change {
+                Change::CreateNode {
+                    temporary,
+                    labels,
+                    properties,
+                } => {
+                    let id = graph_id(ElementId::Temporary(*temporary));
+                    let name = ["name", "title", "caption"]
+                        .iter()
+                        .find_map(|key| match properties.get(*key) {
+                            Some(Value::String(s)) => Some(s.as_str()),
+                            _ => None,
+                        })
+                        .or_else(|| labels.first().map(String::as_str))
+                        .unwrap_or("Node");
+                    projection.nodes.pending.insert(id.clone());
+                    projection.created.push(GraphNode {
+                        id,
+                        labels: labels.clone(),
+                        caption: truncate_caption(name, 48),
+                        slot: LABEL_SLOTS,
+                        size: DEFAULT_NODE_SIZE,
+                        pinned: positions.get(temporary).copied(),
+                        amount: None,
+                    });
                 }
-                nodes.removed.insert(graph_id(*id));
-            }
-            Change::DeleteRelationship { id } => {
-                edges.removed.insert(graph_id(*id));
-            }
-            Change::AddLabel { id, .. } | Change::RemoveLabel { id, .. } => {
-                nodes.pending.insert(graph_id(*id));
-            }
-            Change::SetProperty { target, .. } | Change::RemoveProperty { target, .. } => {
-                match target {
-                    Target::Node(id) => {
-                        nodes.pending.insert(graph_id(*id));
-                        if let Change::SetProperty {
-                            key,
-                            value: Value::String(text),
-                            ..
-                        } = change
-                            && matches!(key.as_str(), "name" | "title" | "caption")
-                        {
-                            nodes
-                                .names
-                                .insert(graph_id(*id), truncate_caption(text, 48));
+                Change::CreateRelationship {
+                    temporary,
+                    start,
+                    end,
+                    kind,
+                    ..
+                } => {
+                    let id = graph_id(ElementId::Temporary(*temporary));
+                    projection.edges.pending.insert(id.clone());
+                    projection.connected.push(GraphRelationship {
+                        id,
+                        from: graph_id(*start),
+                        to: graph_id(*end),
+                        rel_type: kind.clone(),
+                        caption: kind.clone(),
+                        width: 2.,
+                    });
+                }
+                Change::DeleteNode { id, detach } => {
+                    if *detach {
+                        detached.insert(graph_id(*id));
+                    }
+                    projection.nodes.removed.insert(graph_id(*id));
+                }
+                Change::DeleteRelationship { id } => {
+                    projection.edges.removed.insert(graph_id(*id));
+                }
+                Change::AddLabel { id, .. } | Change::RemoveLabel { id, .. } => {
+                    projection.nodes.pending.insert(graph_id(*id));
+                }
+                Change::SetProperty { target, .. } | Change::RemoveProperty { target, .. } => {
+                    match target {
+                        Target::Node(id) => {
+                            projection.nodes.pending.insert(graph_id(*id));
+                            if let Change::SetProperty {
+                                key,
+                                value: Value::String(text),
+                                ..
+                            } = change
+                                && matches!(key.as_str(), "name" | "title" | "caption")
+                            {
+                                projection
+                                    .nodes
+                                    .names
+                                    .insert(graph_id(*id), truncate_caption(text, 48));
+                            }
+                        }
+                        Target::Relationship(id) => {
+                            projection.edges.pending.insert(graph_id(*id));
                         }
                     }
-                    Target::Relationship(id) => {
-                        edges.pending.insert(graph_id(*id));
-                    }
+                }
+            }
+        }
+        (projection, detached)
+    }
+
+    fn insert_creations(&mut self, model: &mut GraphModel) {
+        // An edge can still be staged after a different query hid an endpoint.
+        // Only draw it while both ends are in this view.
+        if !self.created.is_empty() {
+            for node in &mut self.created {
+                node.slot = model.slots_mut().slot_for(&node.labels);
+            }
+            model
+                .add(std::mem::take(&mut self.created), Vec::new())
+                .expect("temporary ids are unique");
+        }
+        self.connected
+            .retain(|r| model.node(&r.from).is_some() && model.node(&r.to).is_some());
+        if !self.connected.is_empty() {
+            model
+                .add(Vec::new(), std::mem::take(&mut self.connected))
+                .expect("both endpoints are visible");
+        }
+    }
+
+    fn mark_detached_edges(&mut self, model: &GraphModel, detached: &BTreeSet<String>) {
+        // A self-loop, an edge between two detached nodes or an explicit
+        // delete of the same edge still removes just one relationship.
+        if !detached.is_empty() {
+            for edge in model.relationships() {
+                if detached.contains(&edge.from) || detached.contains(&edge.to) {
+                    self.edges.removed.insert(edge.id.clone());
                 }
             }
         }
     }
-    // An edge can still be staged after a different query hid an endpoint.
-    // Only draw it while both ends are in this view.
-    if !created.is_empty() {
-        model
-            .add(created, Vec::new())
-            .expect("temporary ids are unique");
+
+    fn summary(&self, model: &GraphModel) -> String {
+        let mut pending = deltas(
+            model.nodes().iter().map(|n| {
+                (
+                    n.id.as_str(),
+                    n.labels.first().map_or("unlabelled", String::as_str),
+                )
+            }),
+            &self.nodes.removed,
+        );
+        pending.extend(deltas(
+            model
+                .relationships()
+                .iter()
+                .map(|r| (r.id.as_str(), r.rel_type.as_str())),
+            &self.edges.removed,
+        ));
+        pending.join(" · ")
     }
-    connected.retain(|r| model.node(&r.from).is_some() && model.node(&r.to).is_some());
-    if !connected.is_empty() {
-        model
-            .add(Vec::new(), connected)
-            .expect("both endpoints are visible");
-    }
-    // A self-loop, an edge between two detached nodes or an explicit
-    // delete of the same edge still removes just one relationship.
-    if !detached.is_empty() {
-        for edge in model.relationships() {
-            if detached.contains(&edge.from) || detached.contains(&edge.to) {
-                edges.removed.insert(edge.id.clone());
-            }
-        }
-    }
-    let mut pending = deltas(
-        model.nodes().iter().map(|n| {
-            (
-                n.id.as_str(),
-                n.labels.first().map_or("unlabelled", String::as_str),
-            )
-        }),
-        &nodes.removed,
-    );
-    pending.extend(deltas(
-        model
+
+    fn apply_captions(&self, model: &mut GraphModel) {
+        let changed_nodes = model
+            .nodes()
+            .iter()
+            .filter_map(|node| {
+                self.nodes
+                    .caption(&node.id, &node.caption)
+                    .map(|caption| GraphNode {
+                        caption,
+                        ..node.clone()
+                    })
+            })
+            .collect();
+        let changed_edges = model
             .relationships()
             .iter()
-            .map(|r| (r.id.as_str(), r.rel_type.as_str())),
-        &edges.removed,
-    ));
-    let changed_nodes = model
-        .nodes()
-        .iter()
-        .filter_map(|node| {
-            nodes
-                .caption(&node.id, &node.caption)
-                .map(|caption| GraphNode {
-                    caption,
-                    ..node.clone()
-                })
-        })
-        .collect();
-    let changed_edges = model
-        .relationships()
-        .iter()
-        .filter_map(|edge| {
-            edges
-                .caption(&edge.id, &edge.caption)
-                .map(|caption| GraphRelationship {
-                    caption,
-                    ..edge.clone()
-                })
-        })
-        .collect();
-    model
-        .update(changed_nodes, changed_edges)
-        .expect("only visible elements were marked");
-    pending.join(" · ")
+            .filter_map(|edge| {
+                self.edges
+                    .caption(&edge.id, &edge.caption)
+                    .map(|caption| GraphRelationship {
+                        caption,
+                        ..edge.clone()
+                    })
+            })
+            .collect();
+        model
+            .update(changed_nodes, changed_edges)
+            .expect("only visible elements were marked");
+    }
 }
 
 #[cfg(test)]
@@ -304,6 +309,49 @@ mod tests {
             )
             .unwrap();
         graph
+    }
+
+    #[test]
+    fn detach_marks_each_present_edge_once_and_ignores_a_missing_endpoint() {
+        let mut model = result();
+        let edge = |id: &str, to: &str| GraphRelationship {
+            id: id.into(),
+            from: "1".into(),
+            to: to.into(),
+            rel_type: "KNOWS".into(),
+            caption: "KNOWS".into(),
+            width: 2.,
+        };
+        model
+            .add(vec![], vec![edge("10", "1"), edge("11", "2")])
+            .unwrap();
+        let mut stage = Stage::new();
+        stage.push(Change::DeleteRelationship {
+            id: ElementId::Stored(10),
+        });
+        stage.push(Change::DeleteNode {
+            id: ElementId::Stored(1),
+            detach: true,
+        });
+        stage.create_relationship(
+            ElementId::Stored(1),
+            ElementId::Stored(2),
+            "PENDING".into(),
+            Default::default(),
+        );
+        stage.create_relationship(
+            ElementId::Stored(2),
+            ElementId::Stored(3),
+            "MISSING".into(),
+            Default::default(),
+        );
+
+        let summary = project(&stage, &BTreeMap::new(), &mut model);
+        assert_eq!(summary, "−1 Person · −2 KNOWS");
+        assert_eq!(model.relationships().len(), 3);
+        for edge in model.relationships() {
+            assert!(edge.caption.starts_with("Delete · "));
+        }
     }
 
     #[test]

@@ -122,7 +122,14 @@ impl Shell {
                     .as_ref()
                     .filter(|(at, _)| at == key)
                     .map(|(_, node)| inspector::caption(node))
-                    .or_else(|| self.query.get(id)?.views.graph.captions.get(key).cloned());
+                    .or_else(|| {
+                        self.query
+                            .get(id)?
+                            .views
+                            .graph
+                            .node_caption(key)
+                            .map(str::to_owned)
+                    });
                 if let Some(caption) = caption {
                     target.description.push_str(" · ");
                     target.description.push_str(&truncate_caption(&caption, 48));

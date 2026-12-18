@@ -323,6 +323,29 @@ fn pending_counts_ignore_visibility_and_do_not_count_the_same_element_twice() {
 }
 
 #[test]
+fn ordinary_and_pending_counts_share_render_removals() {
+    use crate::edit::{Stage, preview::projected_graph};
+
+    let base = base();
+    let mut view = Exploration::new();
+    view.remove(&Selection::of_nodes(["1"]));
+    view.hide_label("Person");
+
+    let ordinary = explored_graph(&base, &view, None);
+    let mut stage = Stage::new();
+    stage.create_node(vec!["Person".into()], Map::new());
+    let (pending, deltas) = projected_graph(&base, &view, None, &stage, &Default::default());
+
+    assert_eq!(view_counts(&ordinary.model), (2, 1));
+    assert_eq!(chips_of(&ordinary.legend), [("Person".into(), 0, 2)]);
+    assert_eq!(view_counts(&pending.model), (4, 2));
+    assert_eq!(chips_of(&pending.legend), [("Person".into(), 0, 4)]);
+    assert_eq!(deltas, "+1 Person");
+    assert_eq!(view_counts(&visible(&ordinary.model, &view)), (0, 0));
+    assert_eq!(view_counts(&visible(&pending.model, &view)), (0, 0));
+}
+
+#[test]
 fn pending_counts_keep_property_groups_and_absent_hidden_labels() {
     use crate::edit::{Stage, preview::projected_graph};
     let mut prefs = DatabasePreferences::default();

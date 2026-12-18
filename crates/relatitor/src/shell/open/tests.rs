@@ -1125,8 +1125,10 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
         tests::{focused_label, press},
     };
     use relatitor_core::{
-        edit::{Change, ElementId},
+        edit::{Change, ElementId, canvas::graph_id},
+        graph::Point,
         query::RunKind,
+        shell::{DatabaseTab, Selected, SelectedElements},
     };
     let Some(source) = fixture("ontology.rl") else {
         return;
@@ -1140,18 +1142,60 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
         cx.simulate_accessibility_activation();
         let id = edit_copy(&shell, &file, cx);
         select_people(&shell, id, "chip-1-0", 2, cx);
-        shell.update(cx, |s, cx| {
+        let (node, edge, caption) = shell.update(cx, |s, cx| {
             s.show_result_view(id, ResultView::Graph, cx);
             let stage = s.edits.stage_mut(id).unwrap();
-            stage.create_node(vec!["Person".into()], Default::default());
-            stage.create_relationship(
+            let element = stage.create_node(vec!["Person".into()], Default::default());
+            let edge = stage.create_relationship(
                 ElementId::Stored(20),
                 ElementId::Stored(21),
                 "KNOWS".into(),
                 Default::default(),
             );
+            let ElementId::Temporary(temporary) = element else {
+                unreachable!()
+            };
+            s.edits
+                .canvas_mut(id)
+                .unwrap()
+                .positions
+                .insert(temporary, Point { x: 10., y: 20. });
+            let caption = s
+                .query
+                .get(id)
+                .unwrap()
+                .views
+                .graph
+                .node_caption("20")
+                .unwrap()
+                .to_owned();
             cx.notify();
+            (graph_id(element), graph_id(edge), caption)
         });
+        let selected = || {
+            [
+                Selected::Node(node.clone()),
+                Selected::Relationship(edge.clone()),
+            ]
+        };
+        let select = |items: &[Selected], cx: &mut VisualTestContext| {
+            shell.update(cx, |s, cx| {
+                s.route
+                    .workspace_mut()
+                    .get_mut(id)
+                    .unwrap()
+                    .select_many(SelectedElements::from_items(items.iter().cloned()));
+                cx.notify();
+            });
+        };
+        let check_selection = |items: &[Selected], cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.workspace().get(id).unwrap().selected_elements().items(),
+                    items
+                );
+            });
+        };
         wait_until(&shell, cx, "checked", |s| s.edits.validation(id).is_some());
         let check =
             |visible: &str, label: &str, pending: &str, rows: usize, cx: &mut VisualTestContext| {
@@ -1180,6 +1224,31 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
         let all = "6 nodes · 1 relationship in view";
         let pending = "+1 Person · +1 KNOWS";
         check(all, "Person 6", pending, 5, cx);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for label in ["Create node…", "Draw edge", "Connect nodes…"] {
+            assert!(tree.contains(label), "missing canvas control {label}");
+        }
+        shell.update(cx, |s, cx| {
+            s.change_preferences(
+                id,
+                |p| p.graph_style.set_colour_by("Person", Some("name".into())),
+                cx,
+            );
+        });
+        redraw(&shell, cx);
+        assert!(drawn("legend-other", cx));
+        shell.read_with(cx, |s, _| {
+            let legend = s.query.get(id).unwrap().views.graph.legend();
+            assert!(matches!(
+                legend,
+                relatitor_core::graph::style::Legend::Groups { other: 1, .. }
+            ));
+        });
+        shell.update(cx, |s, cx| {
+            s.change_preferences(id, |p| p.graph_style.set_colour_by("Person", None), cx);
+        });
+        redraw(&shell, cx);
+        select(&selected(), cx);
         click("graph-search", cx);
         press("tab", cx);
         assert_eq!(focused_label(cx), "Person 6");
@@ -1192,8 +1261,31 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
             5,
             cx,
         );
+        check_selection(&selected(), cx);
+        shell.read_with(cx, |s, _| {
+            assert_eq!(
+                s.query.get(id).unwrap().views.graph.node_caption("20"),
+                Some(caption.as_str())
+            );
+        });
         press("enter", cx);
         check(all, "Person 6", pending, 5, cx);
+        check_selection(&selected(), cx);
+        let assert_pinned = |pinned, cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                let model = s
+                    .workspace()
+                    .get(id)
+                    .unwrap()
+                    .graph(DatabaseTab::Query)
+                    .unwrap();
+                assert_eq!(model.node(&node).unwrap().pinned, pinned);
+            });
+        };
+        assert_pinned(Some(Point { x: 10., y: 20. }), cx);
+        palette_action("Unpin every node and lay the graph out again", cx);
+        assert_pinned(None, cx);
+        check_selection(&selected(), cx);
         palette_action("Undo the last staged edit", cx);
         check(
             "6 nodes · 0 relationships in view",
@@ -1202,7 +1294,19 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
             5,
             cx,
         );
+        check_selection(&[Selected::Node(node.clone())], cx);
         palette_action("Redo the last staged edit", cx);
+        check(all, "Person 6", pending, 5, cx);
+        assert_pinned(None, cx);
+        palette_action("Remove the selected elements from the view", cx);
+        check(
+            "5 nodes · 1 relationship in view",
+            "Person 6",
+            pending,
+            5,
+            cx,
+        );
+        palette_action("Show the last result again", cx);
         check(all, "Person 6", pending, 5, cx);
         shell.update(cx, |s, cx| {
             s.edits.stage_mut(id).unwrap().push(Change::DeleteNode {
@@ -1235,9 +1339,11 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
             2,
             cx,
         );
+        select(&selected(), cx);
         palette_action("Discard staged changes", cx);
         click("review-discard-confirm", cx);
         check("2 nodes · 0 relationships in view", "Person 2", "", 2, cx);
+        check_selection(&[], cx);
         shell.update(cx, |s, cx| s.close_database(id, cx));
         wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
     }
