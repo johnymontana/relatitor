@@ -41,6 +41,18 @@ fn edit_typed(theme: ThemeChoice, cx: &mut TestAppContext) {
     assert!(drawn("inspector-fields".into(), cx));
 
     click("inspector-edit-title".into(), cx);
+    replace_input("Cancel this title", cx);
+    click("inspector-cancel".into(), cx);
+    assert!(!drawn("inspector-stage".into(), cx));
+    shell.read_with(cx, |s, _| {
+        assert_eq!(
+            s.workspace().get(id).unwrap().selection(),
+            Some(&Selected::Node(event.id.to_string()))
+        );
+        assert_eq!(s.edits.stage(id).unwrap().len(), 0);
+    });
+
+    click("inspector-edit-title".into(), cx);
     replace_input("Meetup", cx);
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -190,4 +202,31 @@ fn native_and_list_vectors_stay_read_only(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(drawn("inspector-field-message".into(), cx));
     assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+}
+
+#[gpui::test]
+fn property_target_invalid_element_ids_do_not_start_an_inspector_read(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = fixture_copy("basic") else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell_in(theme, &mut app);
+        let id = open(&shell, &path, cx);
+        for (selected, selector) in [
+            (
+                Selected::Node("not-a-node-id".into()),
+                "inspector-node-waiting",
+            ),
+            (
+                Selected::Relationship("not-a-relationship-id".into()),
+                "inspector-relationship-waiting",
+            ),
+        ] {
+            select(&shell, id, Some(selected), cx);
+            assert!(matches!(details(&shell, id, cx), Details::NotFound));
+            assert!(!shell.read_with(cx, |s, cx| s.inspector.get(id).unwrap().is_busy(cx)));
+            assert!(cx.debug_bounds(selector).is_some());
+        }
+    }
 }

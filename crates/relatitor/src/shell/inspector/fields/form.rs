@@ -1,7 +1,7 @@
 //! One open editor belongs to one selection. Preview and Stage both validate
 //! against the current element and the stage, including changes made by undo.
 
-use super::{Editing, Element, Field, Shell};
+use super::{Editing, Element, Field, Shell, current_text};
 use crate::{
     shell::tabs::system_first_weekday,
     theme::ActiveTheme,
@@ -13,7 +13,10 @@ use crate::{
         text_input::{InputEvent, TextInput},
     },
 };
-use gpui::{App, Context, Div, Entity, EntityId, Focusable, Subscription, Window, div, prelude::*};
+use gpui::{
+    App, Context, Div, Entity, EntityId, FocusHandle, Focusable, Subscription, Window, div,
+    prelude::*,
+};
 use relatitor_core::{
     edit::{
         Change, Stage, Target,
@@ -27,14 +30,79 @@ use relatitor_core::{
 pub(in crate::shell::inspector) struct Form {
     field: Field,
     target: Target,
-    kind: Kind,
     key: Entity<TextInput>,
-    value: Entity<TextInput>,
+    value: ValueEditor,
     longitude: Entity<TextInput>,
     picker: Entity<DatePicker>,
     calendar: bool,
-    boolean: gpui::FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+enum ValueEditor {
+    Text {
+        kind: Kind,
+        input: Entity<TextInput>,
+        _subscription: Subscription,
+    },
+    Boolean {
+        value: bool,
+        focus: FocusHandle,
+        // Preserve the spelling if the user switches back without choosing a segment.
+        original_text: Option<String>,
+    },
+}
+
+impl ValueEditor {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Text { kind, .. } => *kind,
+            Self::Boolean { .. } => Kind::Boolean,
+        }
+    }
+
+    fn boolean(text: &str, cx: &Context<Shell>) -> Self {
+        let parsed = Kind::Boolean.parse(text, "");
+        let value = matches!(parsed, Ok(Value::Boolean(true)));
+        Self::Boolean {
+            value,
+            focus: cx.focus_handle(),
+            original_text: parsed.ok().map(|_| text.to_owned()),
+        }
+    }
+
+    fn text(
+        kind: Kind,
+        text: &str,
+        id: DatabaseId,
+        owner: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Self {
+        let input = cx.new(|cx| TextInput::new(cx).text_value(text));
+        let subscription = subscribe_input(&input, id, owner, window, cx);
+        Self::Text {
+            kind,
+            input,
+            _subscription: subscription,
+        }
+    }
+}
+
+fn subscribe_input(
+    input: &Entity<TextInput>,
+    id: DatabaseId,
+    owner: EntityId,
+    window: &mut Window,
+    cx: &mut Context<Shell>,
+) -> Subscription {
+    cx.subscribe_in(
+        input,
+        window,
+        move |shell, _, event, window, cx| match event {
+            InputEvent::Changed => shell.change_field(id, owner, |_, _| {}, cx),
+            InputEvent::Submitted => shell.stage_field(id, owner, window, cx),
+        },
+    )
 }
 
 fn date_of(text: &str) -> Option<relatitor_core::result::Date> {
@@ -69,12 +137,28 @@ impl Shell {
         }
     }
 
-    fn field_form(&mut self, id: DatabaseId) -> Option<&mut Form> {
-        match &mut self.inspector.get_mut(id)?.editing {
-            Editing::Idle => None,
-            Editing::Inline(form) => Some(form),
-            Editing::Graph(panel) => panel.form.as_mut(),
+    fn change_field(
+        &mut self,
+        id: DatabaseId,
+        owner: EntityId,
+        change: impl FnOnce(&mut Form, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.inspector.get_mut(id) else {
+            return;
+        };
+        let Some(form) = state
+            .editing
+            .form_mut()
+            .filter(|form| form.owner() == owner)
+        else {
+            return;
+        };
+        change(form, cx);
+        if let Editing::Graph(panel) = &mut state.editing {
+            panel.clear_rejection();
         }
+        cx.notify();
     }
 
     fn stage_field(
@@ -104,25 +188,6 @@ impl Shell {
                 }
             }
         }
-    }
-
-    fn choose_field_kind(
-        &mut self,
-        id: DatabaseId,
-        kind: Kind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(form) = self.field_form(id) else {
-            return;
-        };
-        form.kind = kind;
-        form.calendar = false;
-        if kind == Kind::Boolean && kind.parse(form.value.read(cx).text(), "").is_err() {
-            form.value.update(cx, |v, cx| v.set_text("false", cx));
-        }
-        form.focus_value(window, cx);
-        cx.notify();
     }
 }
 
@@ -156,55 +221,48 @@ impl Form {
         let key = cx.new(|cx| {
             TextInput::new(cx).placeholder(if label { "Label name" } else { "Property name" })
         });
-        let value = cx.new(|cx| TextInput::new(cx).text_value(&text));
+        let owner = key.entity_id();
+        let value = if kind == Kind::Boolean {
+            ValueEditor::boolean(&text, cx)
+        } else {
+            ValueEditor::text(kind, &text, id, owner, window, cx)
+        };
         let longitude = cx.new(|cx| TextInput::new(cx).placeholder("Longitude").text_value(&lon));
         let cursor = date_of(&text).unwrap_or_else(today);
         let picker = cx.new(|cx| {
             DatePicker::new("inspector-field-date", cursor, system_first_weekday(), cx).day_only()
         });
-        let owner = value.entity_id();
-        let mut subscriptions = Vec::new();
-        for input in [&key, &value, &longitude] {
-            subscriptions.push(cx.subscribe_in(
-                input,
-                window,
-                move |shell, _, event, window, cx| match event {
-                    InputEvent::Changed => {
-                        if let Some(state) = shell.inspector.get_mut(id)
-                            && let Editing::Graph(panel) = &mut state.editing
-                        {
-                            panel.field_changed(owner);
-                        }
-                        cx.notify();
-                    }
-                    InputEvent::Submitted => shell.stage_field(id, owner, window, cx),
-                },
-            ));
-        }
-        subscriptions.push(
+        let subscriptions = vec![
+            subscribe_input(&key, id, owner, window, cx),
+            subscribe_input(&longitude, id, owner, window, cx),
             cx.subscribe_in(&picker, window, move |shell, _, event, window, cx| {
-                if let DatePickerEvent::Chosen((date, _)) = event
-                    && let Some(form) = shell.field_form(id)
-                    && form.owner() == owner
-                {
-                    let text = form.kind.with_date(form.value.read(cx).text(), *date);
-                    form.value.update(cx, |v, cx| v.set_text(&text, cx));
-                    form.calendar = false;
-                    window.focus(&form.value.focus_handle(cx), cx);
-                    cx.notify();
+                if let DatePickerEvent::Chosen((date, _)) = event {
+                    shell.change_field(
+                        id,
+                        owner,
+                        |form, cx| {
+                            if let ValueEditor::Text { kind, input, .. } = &form.value
+                                && form.calendar
+                            {
+                                let text = kind.with_date(input.read(cx).text(), *date);
+                                input.update(cx, |v, cx| v.set_text(&text, cx));
+                                form.calendar = false;
+                                form.focus_value(window, cx);
+                            }
+                        },
+                        cx,
+                    );
                 }
             }),
-        );
+        ];
         let form = Form {
             field,
             target: element.target,
-            kind,
             key,
             value,
             longitude,
             picker,
             calendar: false,
-            boolean: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         if matches!(form.field, Field::Property(_)) {
@@ -216,7 +274,8 @@ impl Form {
     }
 
     pub(super) fn owner(&self) -> EntityId {
-        self.value.entity_id()
+        // This input lives for the whole form, including switches of value editor.
+        self.key.entity_id()
     }
 
     pub(super) fn change(
@@ -236,11 +295,11 @@ impl Form {
     }
 
     pub(super) fn focus_value(&self, window: &mut Window, cx: &mut Context<Shell>) {
-        if self.kind == Kind::Boolean {
-            window.focus(&self.boolean, cx);
-        } else {
-            window.focus(&self.value.focus_handle(cx), cx);
-        }
+        let focus = match &self.value {
+            ValueEditor::Text { input, .. } => input.focus_handle(cx),
+            ValueEditor::Boolean { focus, .. } => focus.clone(),
+        };
+        window.focus(&focus, cx);
     }
 
     fn proposal(
@@ -288,9 +347,12 @@ impl Form {
         if observed.is_some_and(|v| !editable(v)) {
             return Err("Vector properties are read-only.".into());
         }
-        let value = self
-            .kind
-            .parse(self.value.read(cx).text(), self.longitude.read(cx).text())?;
+        let value = match &self.value {
+            ValueEditor::Text { kind, input, .. } => {
+                kind.parse(input.read(cx).text(), self.longitude.read(cx).text())?
+            }
+            ValueEditor::Boolean { value, .. } => Value::Boolean(*value),
+        };
         let warning = observed.and_then(|original| warning(original, &value));
         Ok((
             Change::SetProperty {
@@ -319,7 +381,7 @@ impl Form {
                         SMALL
                             .apply(div())
                             .text_color(theme.muted)
-                            .child(format!("Current · {}", super::graph::current_text(value))),
+                            .child(format!("Current · {}", current_text(value))),
                     )
                 }),
             Field::NewProperty => body
@@ -351,13 +413,13 @@ impl Form {
                 .flex()
                 .gap_2()
                 .justify_end()
-                .child(
+                .child(div().debug_selector(|| "inspector-cancel".into()).child(
                     Button::new("inspector-cancel", "Cancel").on_click(cx.listener(
                         move |shell, _, window, cx| {
                             shell.cancel_field(id, window, cx);
                         },
                     )),
-                )
+                ))
                 .child(
                     div().debug_selector(|| "inspector-stage".into()).child(
                         Button::new("inspector-stage", "Stage")
@@ -372,6 +434,8 @@ impl Form {
     }
 
     fn value_editor(&self, id: DatabaseId, cx: &mut Context<Shell>) -> Div {
+        let owner = self.owner();
+        let kind = self.value.kind();
         let options = Kind::ALL.into_iter().fold(
             SegmentedControl::new("inspector-field-kind"),
             |options, k| options.option(Segment::new(k.title())),
@@ -379,34 +443,77 @@ impl Form {
         let mut body = div().flex().flex_col().gap_2().child(
             options
                 .wrap()
-                .selected(Kind::ALL.iter().position(|k| *k == self.kind).unwrap_or(0))
-                .on_select(cx.listener(move |shell, at: &usize, w, cx| {
-                    shell.choose_field_kind(id, Kind::ALL[*at], w, cx)
+                .selected(
+                    Kind::ALL
+                        .iter()
+                        .position(|k| *k == kind)
+                        .expect("every inspector value kind has a segment"),
+                )
+                .on_select(cx.listener(move |shell, at: &usize, window, cx| {
+                    let kind = Kind::ALL[*at];
+                    shell.change_field(
+                        id,
+                        owner,
+                        |form, cx| {
+                            match &mut form.value {
+                                ValueEditor::Text { input, .. } if kind == Kind::Boolean => {
+                                    form.value = ValueEditor::boolean(input.read(cx).text(), cx);
+                                }
+                                ValueEditor::Text { kind: current, .. } => *current = kind,
+                                ValueEditor::Boolean {
+                                    value,
+                                    original_text,
+                                    ..
+                                } if kind != Kind::Boolean => {
+                                    let text = original_text.as_deref().unwrap_or(if *value {
+                                        "true"
+                                    } else {
+                                        "false"
+                                    });
+                                    form.value =
+                                        ValueEditor::text(kind, text, id, owner, window, cx);
+                                }
+                                ValueEditor::Boolean { .. } => {}
+                            }
+                            form.calendar = false;
+                            form.focus_value(window, cx);
+                        },
+                        cx,
+                    );
                 })),
         );
-        if self.kind == Kind::Boolean {
-            let yes = matches!(
-                Kind::Boolean.parse(self.value.read(cx).text(), ""),
-                Ok(Value::Boolean(true))
-            );
-            return body.child(
-                div().id("boolean-value").track_focus(&self.boolean).child(
-                    SegmentedControl::new("inspector-boolean")
-                        .option(Segment::new("False"))
-                        .option(Segment::new("True"))
-                        .selected(usize::from(yes))
-                        .on_select(cx.listener(move |shell, at: &usize, _, cx| {
-                            if let Some(form) = shell.field_form(id) {
-                                form.value.update(cx, |value, cx| {
-                                    value.set_text(if *at == 1 { "true" } else { "false" }, cx)
-                                });
-                                cx.notify();
-                            }
-                        })),
-                ),
-            );
-        }
-        let title = match self.kind {
+        let input = match &self.value {
+            ValueEditor::Text { input, .. } => input,
+            ValueEditor::Boolean { value, focus, .. } => {
+                return body.child(
+                    div().id("boolean-value").track_focus(focus).child(
+                        SegmentedControl::new("inspector-boolean")
+                            .option(Segment::new("False"))
+                            .option(Segment::new("True"))
+                            .selected(usize::from(*value))
+                            .on_select(cx.listener(move |shell, at: &usize, _, cx| {
+                                shell.change_field(
+                                    id,
+                                    owner,
+                                    |form, _| {
+                                        if let ValueEditor::Boolean {
+                                            value,
+                                            original_text,
+                                            ..
+                                        } = &mut form.value
+                                        {
+                                            *value = *at == 1;
+                                            *original_text = None;
+                                        }
+                                    },
+                                    cx,
+                                );
+                            })),
+                    ),
+                );
+            }
+        };
+        let title = match kind {
             Kind::Point => "Latitude",
             Kind::List => "List of scalar values",
             Kind::Literal => "Cypher literal",
@@ -415,13 +522,13 @@ impl Form {
         };
         body = body
             .child(SMALL.apply(div()).child(title))
-            .child(self.value.clone());
-        if self.kind == Kind::Point {
+            .child(input.clone());
+        if kind == Kind::Point {
             body = body
                 .child(SMALL.apply(div()).child("Longitude"))
                 .child(self.longitude.clone());
         }
-        if matches!(self.kind, Kind::Date | Kind::Datetime) {
+        if matches!(kind, Kind::Date | Kind::Datetime) {
             body = body
                 .child(
                     div().debug_selector(|| "inspector-calendar".into()).child(
@@ -435,10 +542,18 @@ impl Form {
                         )
                         .on_click(cx.listener(
                             move |shell, _, window, cx| {
-                                if let Some(form) = shell.field_form(id) {
+                                let Some(state) = shell.inspector.get_mut(id) else {
+                                    return;
+                                };
+                                if let Some(form) = state
+                                    .editing
+                                    .form_mut()
+                                    .filter(|form| form.owner() == owner)
+                                    && let ValueEditor::Text { input, .. } = &form.value
+                                {
                                     form.calendar = !form.calendar;
                                     if form.calendar {
-                                        if let Some(day) = date_of(form.value.read(cx).text()) {
+                                        if let Some(day) = date_of(input.read(cx).text()) {
                                             form.picker
                                                 .update(cx, |picker, cx| picker.move_to(day, cx));
                                         }
