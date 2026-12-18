@@ -126,9 +126,7 @@ impl Investigation {
                     Button::new("fleet-search-local", "Search locally")
                         .kind(ButtonKind::Primary)
                         .disabled(self.stale)
-                        .on_click(
-                            cx.listener(|s, _, _, cx| s.check_search(SearchRequest::Local, cx)),
-                        ),
+                        .on_click(cx.listener(|s, _, _, cx| s.search_locally(cx))),
                 ),
             )
             .child(control(
@@ -136,7 +134,7 @@ impl Investigation {
                 "fleet-search-review",
                 "Review search by meaning…",
                 self.stale,
-                |s, cx| s.check_search(SearchRequest::Review, cx),
+                Shell::review_meaning,
             ));
         let body = body.child(bar).child(search);
         if self.run.is_none() {
@@ -317,7 +315,7 @@ impl Shell {
             }
             setup::Event::Rerun(key) => {
                 if tab.rows.iter().any(|row| &row.identity() == key) {
-                    self.check_search(SearchRequest::Review, cx);
+                    self.review_meaning(cx);
                 } else {
                     tab.notice = Some("The setup database is no longer selected.".into());
                 }

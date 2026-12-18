@@ -250,7 +250,7 @@ impl Fleet {
         }
         let cursor = self.table.cursor();
         self.table.replace(snapshot);
-        self.check_investigation_selection(true);
+        self.check_investigation_selection(true, cx);
         self.scanning = false;
         self.sync_list(self.table.cursor() != cursor, cx);
     }

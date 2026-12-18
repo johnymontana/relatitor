@@ -226,6 +226,16 @@ pub enum State {
     Complete,
 }
 
+impl From<SessionError> for State {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Locked { .. } => State::Busy,
+            SessionError::Cancelled => State::Stopped,
+            error => State::Failed(error.to_string()),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Database {
     pub row: Row,
@@ -237,14 +247,23 @@ pub struct Run {
     started_at: SystemTime,
     text: String,
     databases: Vec<Database>,
-    pending: usize,
     cancel: CancelToken,
     stage: Stage,
 }
 
 enum Stage {
-    Preparing(mpsc::Receiver<std::io::Result<Reads<Report>>>),
-    Reading(Reads<Report>),
+    Preparing {
+        readers: mpsc::Receiver<std::io::Result<Reads<Report>>>,
+        pending: usize,
+    },
+    Reading {
+        pool: Reads<Report>,
+        pending: usize,
+    },
+    Extending {
+        index: usize,
+        pool: Reads<Report>,
+    },
     Finished,
 }
 
@@ -300,16 +319,46 @@ impl Proposal {
         client: Arc<dyn ModelClient>,
         cancel: CancelToken,
     ) -> Result<Run, String> {
+        self.verify(settings, cancel)?.submit(client)
+    }
+
+    /// Verify stores on a worker, without sending anything. The caller can
+    /// recheck the live query and selection before starting the provider.
+    pub fn verify(
+        self,
+        settings: Option<&Path>,
+        cancel: CancelToken,
+    ) -> Result<VerifiedSearch, String> {
         let verified = self
             .plan
             .verify(settings, &cancel)
             .map_err(|e| e.to_string())?;
+        Ok(VerifiedSearch {
+            targets: self.targets,
+            settings: settings.map(Path::to_owned),
+            text: self.text,
+            verified,
+            cancel,
+        })
+    }
+}
+
+pub struct VerifiedSearch {
+    targets: Vec<Target>,
+    settings: Option<std::path::PathBuf>,
+    text: String,
+    verified: meaning::Verified,
+    cancel: CancelToken,
+}
+
+impl VerifiedSearch {
+    pub fn submit(self, client: Arc<dyn ModelClient>) -> Result<Run, String> {
         Run::launch(
             self.targets,
-            settings,
+            self.settings.as_deref(),
             self.text,
-            Some((verified, client)),
-            cancel,
+            Some((self.verified, client)),
+            self.cancel,
         )
     }
 }
@@ -385,10 +434,12 @@ impl Run {
         Ok(Self {
             started_at,
             text,
-            pending: databases.len(),
+            stage: Stage::Preparing {
+                readers: rx,
+                pending: databases.len(),
+            },
             databases,
             cancel,
-            stage: Stage::Preparing(rx),
         })
     }
 
@@ -396,7 +447,11 @@ impl Run {
         &self.databases
     }
     pub fn pending(&self) -> usize {
-        self.pending
+        match &self.stage {
+            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => *pending,
+            Stage::Extending { .. } => 1,
+            Stage::Finished => 0,
+        }
     }
 
     /// Extend just one completed result. The original row, query and
@@ -407,7 +462,11 @@ impl Run {
         fields: Vec<Field>,
         settings: Option<&Path>,
     ) -> Result<(), String> {
-        let Some(db) = self.databases.get_mut(index).filter(|_| self.pending == 0) else {
+        let Some(db) = self
+            .databases
+            .get_mut(index)
+            .filter(|_| matches!(self.stage, Stage::Finished))
+        else {
             return Err("Wait for the current search to finish.".into());
         };
         let Some(report) = &db.report else {
@@ -449,25 +508,26 @@ impl Run {
         )
         .map_err(|error| error.to_string())?;
         self.started_at = started_at;
-        self.stage = Stage::Reading(pool);
-        self.pending = 1;
+        self.stage = Stage::Extending { index, pool };
         db.state = State::Waiting;
         Ok(())
     }
 
     pub fn searching_fields(&self) -> bool {
-        self.pending != 0
-            && self.databases.iter().any(|db| {
-                db.report.is_some() && matches!(db.state, State::Waiting | State::Reading)
-            })
+        matches!(self.stage, Stage::Extending { .. })
     }
 
     /// Nonblocking. Completed stores remain visible when another one fails.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        if let Stage::Preparing(rx) = &self.stage {
-            match rx.try_recv() {
-                Ok(Ok(pool)) => self.stage = Stage::Reading(pool),
+        if let Stage::Preparing { readers, pending } = &self.stage {
+            match readers.try_recv() {
+                Ok(Ok(pool)) => {
+                    self.stage = Stage::Reading {
+                        pool,
+                        pending: *pending,
+                    }
+                }
                 Err(TryRecvError::Empty) => return false,
                 Ok(Err(error)) => return self.end(State::Failed(error.to_string())),
                 Err(TryRecvError::Disconnected) => {
@@ -475,7 +535,7 @@ impl Run {
                 }
             }
         }
-        while let Stage::Reading(pool) = &self.stage {
+        while let Stage::Reading { pool, .. } | Stage::Extending { pool, .. } = &self.stage {
             match pool.take() {
                 Ok(Event::Started(i)) => {
                     if self.databases[i].state == State::Waiting {
@@ -519,41 +579,51 @@ impl Run {
 
     fn finish(&mut self, index: usize, result: Result<Report, SessionError>) {
         let db = &mut self.databases[index];
-        if !matches!(db.state, State::Waiting | State::Reading) {
-            return;
-        }
-        db.state = match result {
-            Ok(report) => {
-                if let Some(previous) = &mut db.report {
-                    previous.extend_fields(report);
-                    previous.state()
-                } else {
-                    let state = report.state();
-                    db.report = Some(report);
-                    state
+        match &mut self.stage {
+            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => {
+                if !matches!(db.state, State::Waiting | State::Reading) {
+                    return; // Already withdrawn or completed.
+                }
+                db.state = match result {
+                    Ok(report) => db.report.insert(report).state(),
+                    Err(error) => State::from(error),
+                };
+                *pending -= 1;
+                if *pending != 0 {
+                    return;
+                }
+                if matches!(self.stage, Stage::Preparing { .. }) {
+                    self.cancel.cancel();
                 }
             }
-            Err(SessionError::Locked { .. }) => State::Busy,
-            Err(SessionError::Cancelled) => State::Stopped,
-            Err(error) => State::Failed(error.to_string()),
-        };
-        self.pending -= 1;
-        if self.pending == 0 {
-            if matches!(self.stage, Stage::Preparing(_)) {
-                self.cancel.cancel();
+            Stage::Extending { index: target, .. } if *target == index => {
+                db.state = match result {
+                    Ok(report) => {
+                        let previous = db.report.as_mut().expect("extending a completed report");
+                        previous.extend_fields(report);
+                        previous.state()
+                    }
+                    Err(error) => State::from(error),
+                };
             }
-            self.stage = Stage::Finished;
+            Stage::Extending { .. } | Stage::Finished => return,
         }
+        self.stage = Stage::Finished;
     }
 
     fn end(&mut self, state: State) -> bool {
-        self.stage = Stage::Finished;
-        self.pending = 0;
-        for db in &mut self.databases {
-            if matches!(db.state, State::Waiting | State::Reading) {
-                db.state = state.clone();
+        match self.stage {
+            Stage::Extending { index, .. } => self.databases[index].state = state,
+            Stage::Preparing { .. } | Stage::Reading { .. } => {
+                for db in &mut self.databases {
+                    if matches!(db.state, State::Waiting | State::Reading) {
+                        db.state = state.clone();
+                    }
+                }
             }
+            Stage::Finished => return false,
         }
+        self.stage = Stage::Finished;
         true
     }
 
@@ -562,8 +632,9 @@ impl Run {
         // request must not add queued hits to it after the query changed.
         if !self.searching_fields() {
             self.poll();
+            self.cancel.cancel();
         }
-        self.cancel.cancel();
+        // Dropping an extension cancels its own reader only.
         self.end(State::Stopped);
     }
 }
@@ -580,14 +651,13 @@ mod tests {
     use crate::fleet::{Registry, Sources};
     use crate::session::{Location, Session};
 
-    #[test]
-    fn stop_collects_queued_report_before_releasing_pending_read() {
+    fn two_tasks() -> (tempfile::TempDir, Vec<Row>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("first.rl");
         let db = relate::Database::open(path.to_str().unwrap()).unwrap();
         db.connect()
             .unwrap()
-            .query("CREATE (:Task {title: 'export API'})")
+            .query("CREATE (:Task {title: 'export API', id: 'export API'})")
             .unwrap();
         db.checkpoint().unwrap();
         drop(db);
@@ -599,6 +669,84 @@ mod tests {
             })
             .rows;
         assert_eq!(rows.len(), 2);
+        (dir, rows)
+    }
+
+    #[test]
+    fn cancelled_extension_discards_queued_hits_and_only_changes_its_target() {
+        let (_dir, rows) = two_tasks();
+        let mut run = Run::start(
+            rows.into_iter().map(Target::from).collect(),
+            None,
+            "export API",
+        )
+        .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while run.pending() != 0 {
+            assert!(std::time::Instant::now() < until);
+            run.poll();
+            std::thread::yield_now();
+        }
+        let field = Field::new("Task", "id");
+        let first = run.databases[0].state.clone();
+        let target = Target {
+            row: run.databases[1].row.clone(),
+            mapping: None,
+            fields: vec![field.clone()],
+        };
+        let session = Session::open_snapshot(
+            &crate::engine::RelateEngine,
+            &Location::path(&target.row.path),
+        )
+        .unwrap();
+        for stop in [true, false] {
+            let late = snapshot::read(
+                &session,
+                &CancelToken::new(),
+                &target,
+                "export API",
+                None,
+                snapshot::Scope::SelectedFields,
+            )
+            .unwrap();
+            assert_eq!(late.hits.len(), 1);
+            let (events, updates) = mpsc::channel();
+            run.stage = Stage::Extending {
+                index: 1,
+                pool: Reads::from_updates(updates),
+            };
+            run.databases[1].state = State::Waiting;
+            events.send(Event::Started(1)).unwrap();
+            events.send(Event::Done(1, Ok(late))).unwrap();
+            run.withdraw(0, true);
+            assert!(run.searching_fields());
+            assert_eq!(run.pending(), 1);
+            if stop {
+                run.stop();
+                assert_eq!(run.databases[1].state, State::Stopped);
+            } else {
+                run.withdraw(1, false);
+                assert!(matches!(run.databases[1].state, State::Failed(_)));
+            }
+            let state = run.databases[1].state.clone();
+            run.withdraw(1, true);
+            assert!(!run.poll());
+            assert!(!run.searching_fields());
+            assert!(!run.cancel.is_cancelled());
+            assert_eq!(run.pending(), 0);
+            assert_eq!(run.databases[0].state, first);
+            assert_eq!(run.databases[1].state, state);
+            for db in &run.databases {
+                let report = db.report.as_ref().unwrap();
+                assert!(report.omitted.contains(&field));
+                assert_eq!(report.hits[0].reasons.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn stop_collects_queued_report_before_releasing_pending_read() {
+        let (_dir, rows) = two_tasks();
         let session =
             Session::open_snapshot(&crate::engine::RelateEngine, &Location::path(&rows[0].path))
                 .unwrap();
@@ -645,9 +793,11 @@ mod tests {
                     report: None,
                 })
                 .collect(),
-            pending: 2,
             cancel: CancelToken::new(),
-            stage: Stage::Preparing(readers),
+            stage: Stage::Preparing {
+                readers,
+                pending: 2,
+            },
         };
         let assert_stopped = |run: &Run| {
             assert_eq!(run.pending(), 0);

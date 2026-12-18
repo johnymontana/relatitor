@@ -298,8 +298,16 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
         // one. A fast reader can already have delivered its report by the
         // time a second simulated click runs.
         demo.shell.update(demo.ui, |s, cx| {
-            s.check_search(SearchRequest::Local, cx);
-            let job = s.fleet.investigation().unwrap().job.clone().unwrap();
+            s.search_locally(cx);
+            let job = s
+                .fleet
+                .investigation()
+                .unwrap()
+                .job
+                .as_ref()
+                .unwrap()
+                .token
+                .clone();
             s.stop_search(cx);
             assert!(job.is_cancelled());
         });
@@ -326,7 +334,7 @@ fn single_target_stop_missing_source_and_stale_updates(cx: &mut TestAppContext) 
         );
         // Deliver the watcher update before the worker can publish a new run.
         demo.shell.update(demo.ui, |s, cx| {
-            s.check_search(SearchRequest::Local, cx);
+            s.search_locally(cx);
             assert!(s.fleet.investigation().unwrap().busy());
             s.fleet.replace(Default::default(), cx);
         });
@@ -370,7 +378,10 @@ fn stop_syncs_completed_hits_into_the_results_list(cx: &mut TestAppContext) {
         demo.shell.update(demo.ui, |s, cx| {
             let tab = s.fleet.investigation_mut().unwrap();
             tab.run = Some(run);
-            tab.job = Some(pending_check.clone());
+            tab.job = Some(Check {
+                token: pending_check.clone(),
+                meaning: None,
+            });
             cx.notify();
         });
         demo.ui.run_until_parked();
@@ -476,8 +487,8 @@ fn late_send_cannot_replace_a_new_local_search_or_renew_consent(cx: &mut TestApp
         demo.wait();
         demo.shell.update(demo.ui, |s, cx| {
             s.approve_meaning(cx);
-            assert!(s.fleet.investigation().unwrap().pending_send.is_some());
-            s.check_search(SearchRequest::Local, cx);
+            assert!(s.fleet.investigation().unwrap().meaning_check().is_some());
+            s.search_locally(cx);
         });
         demo.wait();
         demo.read(|tab| {
@@ -542,7 +553,7 @@ fn replaced_store_cannot_receive_consent_or_replace_results(cx: &mut TestAppCont
         demo.shell.update(demo.ui, |s, cx| {
             s.approve_meaning(cx);
             assert!(s.fleet.investigation().unwrap().busy());
-            s.fleet.check_investigation_selection(true);
+            s.fleet.check_investigation_selection(true, cx);
             assert!(!s.fleet.investigation().unwrap().busy());
         });
         demo.ui.run_until_parked();
@@ -588,7 +599,7 @@ fn watcher_drops_one_pending_read_and_keeps_the_other_hit_usable(cx: &mut TestAp
         // Hold both the refresh callback and the GPUI poller until the
         // watcher has reported the disappearance and the same file's return.
         demo.shell.update(demo.ui, |s, cx| {
-            s.check_search(SearchRequest::Local, cx);
+            s.search_locally(cx);
             assert!(s.fleet.investigation().unwrap().busy());
             s.fleet.replace(removed, cx);
             fs::rename(&away, docs).unwrap();
@@ -729,14 +740,14 @@ fn watcher_withdraws_a_pending_send_without_losing_completed_hits(cx: &mut TestA
         snapshot.rows.retain(|row| row.path != docs);
         demo.shell.update(demo.ui, |s, cx| {
             s.approve_meaning(cx);
-            assert!(s.fleet.investigation().unwrap().pending_send.is_some());
+            assert!(s.fleet.investigation().unwrap().meaning_check().is_some());
             s.fleet.replace(snapshot, cx);
         });
         demo.wait();
         assert!(recorded.take_requests().is_empty());
         demo.read(|tab| {
             assert!(!tab.stale);
-            assert!(tab.pending_send.is_none());
+            assert!(tab.job.is_none());
             assert!(matches!(tab.page, Page::Results));
             assert!(tab.selected[0].reference(tab).is_ok());
             assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
@@ -778,15 +789,15 @@ fn a_debounced_writer_withdraws_consent_and_pending_send_until_reviewed(cx: &mut
             assert_eq!(idle.rows[0].metadata, original.metadata);
             demo.shell.update(demo.ui, |s, cx| {
                 match stage {
-                    Stage::Checking => s.check_search(SearchRequest::Review, cx),
+                    Stage::Checking => s.review_meaning(cx),
                     Stage::Consent => {}
                     Stage::Sending => {
                         s.approve_meaning(cx);
-                        assert!(s.fleet.investigation().unwrap().pending_send.is_some());
+                        assert!(s.fleet.investigation().unwrap().meaning_check().is_some());
                     }
                 }
                 s.fleet.replace(idle, cx);
-                assert!(s.fleet.investigation().unwrap().pending_send.is_none());
+                assert!(s.fleet.investigation().unwrap().job.is_none());
             });
             demo.wait();
             assert!(recorded.take_requests().is_empty());
@@ -927,5 +938,112 @@ fn missing_context_preserves_other_hits_and_withdraws_send(cx: &mut TestAppConte
         demo.click("fleet-search-send");
         demo.wait();
         assert_eq!(recorded.take_requests().len(), 1);
+    }
+}
+
+#[gpui::test]
+fn changed_text_or_same_count_replacement_cannot_send_or_replace_local_hits(
+    cx: &mut TestAppContext,
+) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut demo = example(theme, &mut app);
+        demo.click("fleet-check-1");
+        demo.click("fleet-check-2");
+        demo.search();
+        demo.click("fleet-select-1-0");
+        let client = demo.record();
+        let input = demo.read(|tab| tab.query.clone());
+        let unchanged = |tab: &Investigation| {
+            assert!(matches!(tab.page, Page::Results));
+            assert_eq!(tab.notice.as_deref(), Some(REVIEW_AGAIN));
+            assert_eq!(tab.run.as_ref().unwrap().databases()[0].state, State::Empty);
+            assert!(tab.selected[0].reference(tab).is_ok());
+        };
+
+        // set_text emits no input event. Both the approval and the worker
+        // callback must check the text even without an earlier cancellation.
+        for before_approval in [true, false] {
+            demo.click("fleet-search-review");
+            demo.wait();
+            demo.shell.update(demo.ui, |s, cx| {
+                if !before_approval {
+                    s.approve_meaning(cx);
+                    assert!(s.fleet.investigation().unwrap().meaning_check().is_some());
+                }
+                input.update(cx, |input, cx| input.set_text("edited query", cx));
+                if before_approval {
+                    s.approve_meaning(cx);
+                    assert!(!s.fleet.investigation().unwrap().busy());
+                }
+            });
+            demo.wait();
+            assert!(client.take_requests().is_empty());
+            demo.read(unchanged);
+            input.update(demo.ui, |input, cx| input.set_text(AGENT_QUERY, cx));
+        }
+
+        demo.click("fleet-search-review");
+        demo.wait();
+        demo.shell.update(demo.ui, |s, cx| {
+            s.approve_meaning(cx);
+            assert!(s.fleet.investigation().unwrap().meaning_check().is_some());
+            let table = &mut s.fleet.table;
+            table.click(1, true, false);
+            table.click(3, true, false);
+            assert_eq!(table.selected().len(), 2);
+        });
+        demo.wait();
+        assert!(client.take_requests().is_empty());
+        demo.read(unchanged);
+    }
+}
+
+#[gpui::test]
+fn approval_sends_the_reviewed_text_once_per_distinct_model(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let mut demo = example(theme, &mut app);
+        // Docs and its copy use small. A third store uses large.
+        change_store(
+            &demo._dir.0.join("agents/exporter.rl"),
+            "CREATE VECTOR INDEX samples FOR (n:Sample) ON (n.v) OPTIONS {indexConfig:{`vector.dimensions`:4}};
+             CREATE (:Sample {v:vector([0.5,1.0,0.5,-0.5],4,FLOAT32), embedding_model:'text-embedding-3-large'});",
+        );
+        demo.click("fleet-check-0");
+        demo.click("fleet-search");
+        let client = Arc::new(RecordedClient::new([0, 1].map(|_| {
+            RecordedReply::Embedding(Embedding {
+                vector: AGENT_VECTOR.to_vec(),
+                usage: Usage::default(),
+            })
+        })));
+        let text = "  Export API?  ";
+        demo.shell.update(demo.ui, |s, cx| {
+            let tab = s.fleet.investigation_mut().unwrap();
+            tab.client = client.clone();
+            tab.query.update(cx, |input, cx| input.set_text(text, cx));
+        });
+        demo.click("fleet-search-review");
+        demo.wait();
+        assert!(client.take_requests().is_empty());
+        let models = ["text-embedding-3-small", "text-embedding-3-large"];
+        demo.read(|tab| {
+            let Page::Consent(p) = &tab.page else {
+                panic!("no disclosure")
+            };
+            assert_eq!(p.text(), text);
+            assert_eq!(p.plan().models(), models);
+        });
+        demo.click("fleet-search-send");
+        demo.wait();
+        assert!(
+            client.take_requests()
+                == models.map(|model| RecordedRequest::Embedding {
+                    model: model.into(),
+                    text: text.into(),
+                })
+        );
+        demo.read(|tab| assert_eq!(tab.text, text));
     }
 }

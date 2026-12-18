@@ -148,7 +148,7 @@ impl Investigation {
 
 impl Shell {
     pub(super) fn search_selected_fields(&mut self, cx: &mut Context<Shell>) {
-        self.fleet.check_investigation_selection(false);
+        self.fleet.check_investigation_selection(false, cx);
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };

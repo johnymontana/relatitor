@@ -63,7 +63,10 @@ impl Shell {
             _ => None,
         };
         let token = CancelToken::new();
-        tab.job = Some(token.clone());
+        tab.job = Some(Check {
+            token: token.clone(),
+            meaning: None,
+        });
         tab.notice = Some(
             if destination {
                 "Checking the destination task…"
