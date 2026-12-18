@@ -237,6 +237,7 @@ pub fn lines_statement(
     Ok(CompiledFilter {
         statement,
         params,
+        exclusive_date_end: None,
         second_step: None,
     })
 }
@@ -263,6 +264,7 @@ pub fn paths_statement(
     Ok(CompiledFilter {
         statement,
         params,
+        exclusive_date_end: None,
         second_step: None,
     })
 }

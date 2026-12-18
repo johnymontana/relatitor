@@ -393,7 +393,9 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
     assert_eq!(found[lisbon].caption, "Lisbon");
     // The side panel lists only the places in the filter.
     assert!(drawn("explore-map-top", cx));
-    shell.update(cx, |s, cx| s.select_map_place(id, lisbon, cx));
+    shell.update(cx, |s, cx| {
+        s.select_map_place(id, found[lisbon].id.clone(), cx)
+    });
     assert_eq!(
         selection(&shell, id, cx),
         Some(Selected::Node(found[lisbon].id.clone()))
@@ -1234,6 +1236,20 @@ fn map_positions_keep_merida_and_its_roads_in_spain_until_previewed(cx: &mut Tes
         }
         press("tab space", cx);
         check(true, cx);
+        for enabled in [true, false] {
+            let point = if enabled { preview } else { stored };
+            let position = map_point(&shell, id, point, cx);
+            cx.simulate_mouse_move(position, None, Modifiers::none());
+            cx.run_until_parked();
+            assert!(map.read_with(cx, |m, _| m.hovered().is_some()));
+            press("enter", cx);
+            check(!enabled, cx);
+            assert!(map.read_with(cx, |m, _| m.hovered().is_none()));
+            shell.read_with(cx, |s, _| {
+                let lens = &s.explore.get(id).unwrap().map;
+                assert_eq!((lens.hovered, lens.lines.hovered), (None, None));
+            });
+        }
         press("enter", cx);
         check(false, cx);
 

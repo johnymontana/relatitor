@@ -246,6 +246,8 @@ pub struct CompiledFilter {
     pub statement: String,
     pub params: Params,
     pub second_step: Option<SecondStep>,
+    /// The exclusive upper bound of the compiled date predicate, when present.
+    pub exclusive_date_end: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -443,6 +445,7 @@ fn assemble(
         lines.push(format!("MATCH (n:{label})"));
     }
 
+    let exclusive_date_end = dates.exclusive_end();
     let dates = dates.clauses(&mut params)?;
     lines.extend(dates.join);
     conditions.extend(dates.places);
@@ -496,6 +499,7 @@ fn assemble(
         return Ok(CompiledFilter {
             statement: lines.join("\n"),
             params,
+            exclusive_date_end,
             second_step: Some(SecondStep::PointInPolygon {
                 ring,
                 output: output_lines.join("\n"),
@@ -508,6 +512,7 @@ fn assemble(
     Ok(CompiledFilter {
         statement: lines.join("\n"),
         params,
+        exclusive_date_end,
         second_step: None,
     })
 }
@@ -598,6 +603,14 @@ enum DateQuery<'a> {
 }
 
 impl DateQuery<'_> {
+    fn exclusive_end(&self) -> Option<Value> {
+        let bounds = match self {
+            Self::Filter(range) => &range.as_ref()?.bounds,
+            Self::Counts(_, bounds) => (*bounds)?,
+        };
+        Some(bounds.values().1)
+    }
+
     fn clauses(self, params: &mut Params) -> Result<DateClauses, FilterError> {
         let mut clauses = DateClauses {
             join: None,

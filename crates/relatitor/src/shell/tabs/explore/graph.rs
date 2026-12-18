@@ -132,12 +132,13 @@ impl GraphLens {
     }
 
     pub(super) fn match_count(&self, snapshot: SystemTime, cx: &gpui::App) -> Option<u64> {
-        if self.ran_for.as_ref()?.1 != snapshot
-            || !matches!(self.runner.read(cx).state(), RunState::Finished { .. })
-        {
-            return None;
-        }
-        self.counts()?.total
+        super::ready_snapshot(
+            self.ran_for.as_ref()?.1,
+            snapshot,
+            self.runner.read(cx).state(),
+        )
+        .then(|| self.counts()?.total)
+        .flatten()
     }
 
     /// Whether a read is running.
@@ -170,7 +171,7 @@ impl GraphLens {
 /// After the frame, while the Graph lens of `id` shows: reads the sample
 /// again when the filter or the snapshot changed, restyles when the colours
 /// changed, and brings the graph in step with the selection.
-fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some((Some(filter), snapshot)) = super::lens_input(shell, id, Lens::Graph) else {
         return;
     };

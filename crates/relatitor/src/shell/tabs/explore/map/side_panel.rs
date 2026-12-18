@@ -87,25 +87,26 @@ pub fn side_panel(
     let top: Vec<AnyElement> = top_places(&points.places, TOP_PLACES)
         .into_iter()
         .map(|place| {
-            let at = points
-                .places
-                .iter()
-                .position(|p| p.id == place.id)
-                .unwrap_or_default();
+            let node = place.id.clone();
             // Whole weights show as the row's count; others in its words.
             let row = if whole && place.weight >= 0. {
-                ListRow::new(("explore-map-top", at), place.caption.clone())
+                ListRow::new(format!("explore-map-top-{node}"), place.caption.clone())
                     .count(place.weight as u64)
             } else {
                 ListRow::new(
-                    ("explore-map-top", at),
+                    format!("explore-map-top-{node}"),
                     format!("{} · {}", place.caption, weight_words(place.weight)),
                 )
             };
-            row.selected(selected == Some(place.id.as_str()))
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.select_map_place(id, at, cx);
-                }))
+            let selector = format!("explore-map-top-{node}");
+            div()
+                .debug_selector(|| selector)
+                .child(
+                    row.selected(selected == Some(place.id.as_str()))
+                        .on_click(cx.listener(move |shell, _, _, cx| {
+                            shell.select_map_place(id, node.clone(), cx);
+                        })),
+                )
                 .into_any_element()
         })
         .collect();

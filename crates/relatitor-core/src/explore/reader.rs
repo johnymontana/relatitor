@@ -292,6 +292,7 @@ pub fn statement(mapping: &DocumentMapping) -> CompiledFilter {
             quote_name(&mapping.document_label)
         ),
         params,
+        exclusive_date_end: None,
         second_step: None,
     }
 }

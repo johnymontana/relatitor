@@ -235,10 +235,13 @@ pub(super) async fn map_select(
     let mut words = None;
     let outcome = update(this, cx, |shell, _, cx| {
         let id = shell.open_showing().ok_or(NO_DATABASE)?;
-        shell
-            .select_map_place(id, at, cx)
+        let place = shell
+            .map_places(id)
+            .into_iter()
+            .nth(at)
             .ok_or("the Map lens has fewer places")?;
-        words = shell.map_places(id).get(at).map(|p| p.caption.clone());
+        shell.select_map_place(id, place.id, cx);
+        words = Some(place.caption);
         Ok(())
     });
     if let Some(words) = words {

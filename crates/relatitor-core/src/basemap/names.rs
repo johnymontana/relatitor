@@ -96,11 +96,42 @@ fn names() -> &'static Names {
     })
 }
 
+#[derive(Clone)]
 struct Resolved {
     source: Arc<Index>,
     corners: [LonLat; 2],
     label: LonLat,
     drawing: Arc<Shape>,
+}
+
+impl Resolved {
+    fn area(self, entry: Entry, caption: &str, at: LonLat, index: IndexFor) -> AreaMatch {
+        let conflict = (self.source.containing(at) != Some(entry.feature)).then(|| {
+            let country = if entry.level == Level::State {
+                index(Level::Country).and_then(|countries| {
+                    let id = countries.containing(self.label)?;
+                    Some(countries.name(id).to_owned())
+                })
+            } else {
+                None
+            };
+            Conflict {
+                stored: at,
+                country,
+            }
+        });
+        AreaMatch {
+            caption: caption.to_owned(),
+            name: entry.primary,
+            alternate: entry.alternate,
+            level: entry.level,
+            label: self.label,
+            feature: entry.feature,
+            conflict,
+            corners: self.corners,
+            drawing: self.drawing,
+        }
+    }
 }
 
 /// Use the first eligible level in each round (exact, then alternate),
@@ -148,39 +179,12 @@ pub fn match_places<'a>(
             };
             let distance = distance_m(at, outline.label);
             let rank = (e.rank(), distance);
-            if best.as_ref().is_none_or(|(prev, _)| rank < *prev) {
-                let conflict = (outline.source.containing(at) != Some(e.feature)).then(|| {
-                    let country = if e.level == Level::State {
-                        index(Level::Country).and_then(|countries| {
-                            let id = countries.containing(outline.label)?;
-                            Some(countries.name(id).to_owned())
-                        })
-                    } else {
-                        None
-                    };
-                    Conflict {
-                        stored: at,
-                        country,
-                    }
-                });
-                best = Some((
-                    rank,
-                    AreaMatch {
-                        caption: caption.to_owned(),
-                        name: e.primary,
-                        alternate: e.alternate,
-                        level: e.level,
-                        label: outline.label,
-                        feature: e.feature,
-                        conflict,
-                        corners: outline.corners,
-                        drawing: outline.drawing.clone(),
-                    },
-                ));
+            if best.as_ref().is_none_or(|(prev, _, _)| rank < *prev) {
+                best = Some((rank, *e, outline.clone()));
             }
         }
-        if let Some((_, area)) = best {
-            hits.insert(id.to_owned(), area);
+        if let Some((_, entry, outline)) = best {
+            hits.insert(id.to_owned(), outline.area(entry, caption, at, index));
         }
     }
     hits
@@ -190,6 +194,36 @@ pub fn match_places<'a>(
 mod tests {
     use super::*;
     use crate::basemap::{Feature, Kind, Layer, Tier, outline::DrawTier};
+
+    #[test]
+    fn duplicate_names_resolve_to_the_nearest_outline() {
+        fn regions(level: Level) -> Option<Arc<Index>> {
+            static TIER: OnceLock<Arc<DrawTier>> = OnceLock::new();
+            let tier = TIER.get_or_init(|| {
+                Arc::new(
+                    crate::basemap::outline::decode(include_bytes!(
+                        "../../../../assets/basemap/tier-c.rbt"
+                    ))
+                    .unwrap(),
+                )
+            });
+            Index::new(tier.clone(), level).map(Arc::new)
+        }
+
+        let bolivia = LonLat::new(-61., -17.);
+        let argentina = LonLat::new(-69., -48.);
+        let hits = match_places(
+            [
+                ("bolivia", "Santa Cruz", bolivia),
+                ("argentina", "Santa Cruz", argentina),
+            ],
+            regions,
+        );
+        assert_eq!(hits["bolivia"].feature, 751);
+        assert_eq!(hits["argentina"].feature, 1336);
+        assert!(hits["bolivia"].conflict.is_none());
+        assert!(hits["argentina"].conflict.is_none());
+    }
 
     #[test]
     fn map_positions_only_anchor_inside_or_on_the_outline() {
