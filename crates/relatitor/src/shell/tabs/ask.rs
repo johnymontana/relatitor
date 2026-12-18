@@ -24,7 +24,7 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState, PreferencesState
 use super::query::views::table::ResultTable;
 use crate::services::AppSecrets;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
-use crate::shell::{Shell, keys};
+use crate::shell::{Shell, keys, provider_settings::ProviderFocus};
 use crate::ui::text_input::{InputEvent, TextInput};
 use preview::SendIntent;
 
@@ -112,6 +112,7 @@ pub(in crate::shell) struct AskTabs {
     threads: HashMap<DatabaseId, Thread>,
     correction: Option<correction::Correction>,
     picking: bool,
+    settings_return: Option<(DatabaseId, Scope)>,
     #[cfg(test)]
     client: Option<Arc<dyn ModelClient>>,
 }
@@ -317,13 +318,47 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
 }
 
 impl Shell {
-    pub(in crate::shell) fn resume_ask(
+    pub(in crate::shell) fn prepare_ask_provider(&mut self, cx: &mut Context<Self>) {
+        if !self.can_return_to_ask() {
+            self.ask.settings_return = None;
+        }
+        let target = self
+            .workspace()
+            .active()
+            .filter(|db| db.state() == &OpenState::Open && visible(self))
+            .map(|db| db.id());
+        self.prepare_provider(target, cx);
+    }
+
+    pub(in crate::shell) fn can_return_to_ask(&self) -> bool {
+        self.route.scope() == Scope::Settings
+            && self
+                .ask
+                .settings_return
+                .is_some_and(|(id, _)| self.workspace().active_id() == Some(id))
+    }
+
+    fn open_ask_provider_settings(
         &mut self,
         id: DatabaseId,
-        scope: Scope,
+        field: ProviderFocus,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.ask
+            .settings_return
+            .get_or_insert((id, self.route.scope()));
+        self.show_model_settings(cx);
+        self.focus_provider_field(field, window, cx);
+    }
+
+    pub(in crate::shell) fn return_to_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_return_to_ask() {
+            return;
+        }
+        let Some((id, scope)) = self.ask.settings_return.take() else {
+            return;
+        };
         self.navigate(cx, |route| {
             match scope {
                 Scope::Database => route.show_database(),
@@ -376,16 +411,16 @@ impl Shell {
         let (Some(id), Some(model)) = (self.workspace().active_id(), choice(self)) else {
             return;
         };
-        if self.provider.readiness(id, Some(&model)) != AskReadiness::Ready {
+        let AskReadiness::Ready(model) = self.provider.readiness(id, Some(&model)) else {
             return;
-        }
+        };
         let Some(secrets) = cx.try_global::<AppSecrets>() else {
             return;
         };
         let client = Arc::new(ProviderClient::new(model.provider, secrets.secrets.clone()));
         #[cfg(test)]
         let client = self.ask.client.clone().unwrap_or(client);
-        self.start_question(model, client, cx);
+        self.start_question(model.clone(), client, cx);
     }
 
     fn start_question(

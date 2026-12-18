@@ -20,7 +20,7 @@ fn ask_readiness_keyboard_returns_to_the_draft_in_tab_and_rail(cx: &mut TestAppC
             s.persist.store = Some(store.clone());
             s.ask.client = Some(client.clone());
             s.select_tab(DatabaseTab::Ask, cx);
-            s.prepare_provider(cx);
+            s.prepare_ask_provider(cx);
             assert_eq!(s.provider.readiness(id, None), AskReadiness::Checking);
         });
         cx.run_until_parked();
@@ -128,46 +128,49 @@ fn ask_readiness_unavailable_retries_locally_without_sending(cx: &mut TestAppCon
         }
     }
 
-    let Some((_temp, path)) = basic_copy() else {
-        return;
-    };
-    let (shell, cx) = open(cx, ThemeChoice::Dark);
-    cx.simulate_accessibility_activation();
-    let service = cx.update(|_, cx| {
-        let service = cx.global::<AppSecrets>().clone();
-        cx.set_global(AppSecrets {
-            secrets: Arc::new(Locked),
-            memory: true,
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let Some((_temp, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open(&mut app, theme);
+        cx.simulate_accessibility_activation();
+        let service = cx.update(|_, cx| {
+            let service = cx.global::<AppSecrets>().clone();
+            cx.set_global(AppSecrets {
+                secrets: Arc::new(Locked),
+                memory: true,
+            });
+            service
         });
-        service
-    });
-    let id = open_query(&shell, &path, cx);
-    let client = Arc::new(RecordedClient::new([]));
-    let store = configure_model(&shell, &path, client.clone(), cx);
-    shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
-    cx.run_until_parked();
-    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
-    assert!(tree.contains("Keychain unavailable") && tree.contains("Retry"));
-    assert!(!tree.contains("sensitive detail") && !tree.contains("Add API key"));
-    let draft = shell.read_with(cx, |s, _| s.ask.threads[&id].field.clone());
-    cx.update(|w, cx| {
-        w.focus(&draft.focus_handle(cx), cx);
-        cx.set_global(service);
-    });
-    cx.simulate_input("Keep this question");
-    press(keys("cmd-enter", "ctrl-enter"), cx);
-    assert!(client.take_requests().is_empty());
-    assert_eq!(
-        draft.read_with(cx, |f, _| f.text().to_owned()),
-        "Keep this question"
-    );
-    // Local review is available even while the keychain is locked.
-    press("shift-tab shift-tab shift-tab enter", cx);
-    assert!(
-        cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
-            .contains("OpenAI · recorded")
-    );
-    assert!(client.take_requests().is_empty());
-    shell.update(cx, |s, _| s.persist.store = None);
-    store.flush().unwrap();
+        let id = open_query(&shell, &path, cx);
+        let client = Arc::new(RecordedClient::new([]));
+        let store = configure_model(&shell, &path, client.clone(), cx);
+        shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Keychain unavailable") && tree.contains("Retry"));
+        assert!(!tree.contains("sensitive detail") && !tree.contains("Add API key"));
+        let draft = shell.read_with(cx, |s, _| s.ask.threads[&id].field.clone());
+        cx.update(|w, cx| {
+            w.focus(&draft.focus_handle(cx), cx);
+            cx.set_global(service);
+        });
+        cx.simulate_input("Keep this question");
+        press(keys("cmd-enter", "ctrl-enter"), cx);
+        assert!(client.take_requests().is_empty());
+        assert_eq!(
+            draft.read_with(cx, |f, _| f.text().to_owned()),
+            "Keep this question"
+        );
+        // Local review is available even while the keychain is locked.
+        press("shift-tab shift-tab shift-tab enter", cx);
+        assert!(
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("OpenAI · recorded")
+        );
+        assert!(client.take_requests().is_empty());
+        shell.update(cx, |s, _| s.persist.store = None);
+        store.flush().unwrap();
+    }
 }
