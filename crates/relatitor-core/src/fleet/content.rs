@@ -4,6 +4,8 @@
 
 mod details;
 mod fields;
+#[cfg(test)]
+mod tests;
 pub use details::{Coverage, Detail, Group, Score};
 pub use fields::{Field, FieldIssue, FieldSchema, Mapping};
 
@@ -18,7 +20,7 @@ use super::{
 };
 use crate::catalog;
 use crate::cypher::quote_name;
-use crate::result::{ResultSet, Value, table::cell_text};
+use crate::result::{Value, table::cell_text};
 use crate::session::{CancelToken, Params, RunOptions, SessionError};
 
 pub const NORMALIZATION: &str = "Names are lowercased. Leading and trailing whitespace is removed and internal whitespace becomes one space. Blank or non-text names are excluded.";
@@ -66,6 +68,15 @@ impl Mode {
     }
     pub fn needs_property(self) -> bool {
         matches!(self, Self::Values | Self::Vectors)
+    }
+
+    fn jobs(self) -> &'static [ReadJob] {
+        match self {
+            Self::Names => &[ReadJob::Names],
+            Self::Relationships => &[ReadJob::Names, ReadJob::DirectedEdges],
+            Self::Values => &[ReadJob::Values],
+            Self::Vectors => &[ReadJob::Vectors],
+        }
     }
 }
 
@@ -200,7 +211,9 @@ pub fn compare(
                 statement: catalog::NODE_PROPERTIES.into(),
                 params: Params::new(),
             })?)?;
-            let result = read_fields(&mapping, mode, &schema, cancel, execute);
+            let result = read_fields(&mapping, mode, &schema, cancel, |request| {
+                Ok(execute(request)?.rows)
+            });
             Ok((schema, result))
         })
     })
@@ -229,7 +242,7 @@ fn read_fields(
     mode: Mode,
     schema: &FieldSchema,
     cancel: &CancelToken,
-    mut execute: impl FnMut(Query) -> Result<ResultSet, SessionError>,
+    mut execute: impl FnMut(Query) -> Result<Vec<Vec<Value>>, SessionError>,
 ) -> Result<Facts, SessionError> {
     mapping
         .check(mode, schema)
@@ -240,55 +253,85 @@ fn read_fields(
             ),
         })?;
     let mut facts = Facts::default();
-    let mut run = |edges: bool| {
+    for job in mode.jobs() {
         let mut offset = 0;
         loop {
             if cancel.is_cancelled() {
                 return Err(SessionError::Cancelled);
             }
-            let data = execute(query(mapping, mode, edges, offset))?.rows;
+            let data = execute(job.query(mapping, offset))?;
             let count = data.len();
             for row in data {
                 if cancel.is_cancelled() {
                     return Err(SessionError::Cancelled);
                 }
-                facts.add(mode, edges, &row)?;
+                job.decode(&mut facts, &row)?;
             }
             if count < PAGE {
                 break;
             }
             offset += PAGE as i64;
         }
-        Ok(())
-    };
-    run(false)?;
-    if mode == Mode::Relationships {
-        run(true)?;
     }
     Ok(facts)
 }
 
-fn query(mapping: &Mapping, mode: Mode, edges: bool, offset: i64) -> Query {
-    let label = quote_name(&mapping.label);
-    let mut params = Params::from([
-        ("name".into(), Value::String(mapping.name.clone())),
-        ("offset".into(), Value::Integer(offset)),
-        ("limit".into(), Value::Integer(PAGE as i64)),
-    ]);
-    let statement = if edges {
-        format!(
-            "MATCH (a:{label})-[r]->(b:{label}) RETURN a[$name], type(r), b[$name] ORDER BY id(r) SKIP $offset LIMIT $limit"
-        )
-    } else {
-        let extra = if mode.needs_property() {
-            params.insert("property".into(), Value::String(mapping.property.clone()));
-            ", n[$property]"
-        } else {
-            ""
+/// Each variant fixes both the projection and the row shape for every page.
+#[derive(Clone, Copy)]
+enum ReadJob {
+    Names,
+    DirectedEdges,
+    Values,
+    Vectors,
+}
+
+impl ReadJob {
+    fn query(self, mapping: &Mapping, offset: i64) -> Query {
+        let label = quote_name(&mapping.label);
+        let mut params = Params::from([
+            ("name".into(), Value::String(mapping.name.clone())),
+            ("offset".into(), Value::Integer(offset)),
+            ("limit".into(), Value::Integer(PAGE as i64)),
+        ]);
+        let statement = match self {
+            Self::Names => format!(
+                "MATCH (n:{label}) RETURN n[$name] ORDER BY id(n) SKIP $offset LIMIT $limit"
+            ),
+            Self::DirectedEdges => format!(
+                "MATCH (a:{label})-[r]->(b:{label}) RETURN a[$name], type(r), b[$name] ORDER BY id(r) SKIP $offset LIMIT $limit"
+            ),
+            Self::Values | Self::Vectors => {
+                params.insert("property".into(), Value::String(mapping.property.clone()));
+                format!(
+                    "MATCH (n:{label}) RETURN n[$name], n[$property] ORDER BY id(n) SKIP $offset LIMIT $limit"
+                )
+            }
         };
-        format!("MATCH (n:{label}) RETURN n[$name]{extra} ORDER BY id(n) SKIP $offset LIMIT $limit")
-    };
-    Query { statement, params }
+        Query { statement, params }
+    }
+
+    fn decode(self, facts: &mut Facts, row: &[Value]) -> Result<(), SessionError> {
+        match (self, row) {
+            (Self::Names, [name]) => facts.add_name(name, None),
+            (Self::DirectedEdges, [start, Value::String(kind), end]) => {
+                if let (Some(start), Some(end)) = (normalize(start), normalize(end)) {
+                    *facts.edges.entry((start, kind.clone(), end)).or_default() += 1;
+                } else {
+                    facts.profile.skipped_edges += 1;
+                }
+            }
+            (Self::Values, [name, field]) => {
+                facts.add_value(field)?;
+                facts.add_name(name, None);
+            }
+            (Self::Vectors, [name, field]) => {
+                let vector = facts.add_vector(field);
+                facts.add_name(name, vector);
+            }
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
 }
 
 fn normalize(value: &Value) -> Option<String> {
@@ -310,51 +353,42 @@ fn invalid() -> SessionError {
 }
 
 impl Facts {
-    fn add(&mut self, mode: Mode, edges: bool, row: &[Value]) -> Result<(), SessionError> {
-        if edges {
-            let [start, Value::String(kind), end] = row else {
-                return Err(invalid());
-            };
-            if let (Some(start), Some(end)) = (normalize(start), normalize(end)) {
-                *self.edges.entry((start, kind.clone(), end)).or_default() += 1;
-            } else {
-                self.profile.skipped_edges += 1;
-            }
-            return Ok(());
-        }
+    fn add_value(&mut self, field: &Value) -> Result<(), SessionError> {
+        self.profile.non_null += usize::from(!matches!(field, Value::Null));
+        let key = serde_json::to_string(field).map_err(|_| invalid())?;
+        self.values
+            .entry(key)
+            .or_insert_with(|| {
+                let text = if matches!(field, Value::Null) {
+                    "NULL".into()
+                } else {
+                    format!("{} · {}", field.type_name(), cell_text(field))
+                };
+                (text, 0)
+            })
+            .1 += 1;
+        Ok(())
+    }
+
+    fn add_vector(&mut self, field: &Value) -> Option<Vec<f64>> {
+        let Some(values) = field
+            .vector_coordinates()
+            .filter(|v| !v.is_empty() && v.iter().all(|x| x.is_finite()))
+        else {
+            self.profile.skipped_vectors += 1;
+            return None;
+        };
+        *self.profile.dimensions.entry(values.len()).or_default() += 1;
+        self.profile.coordinates += values.len();
+        self.profile.zeros += values.iter().filter(|&&v| v == 0.).count();
+        Some(values)
+    }
+
+    fn add_name(&mut self, field: &Value, vector: Option<Vec<f64>>) {
         self.profile.nodes += 1;
-        let mut vector = None;
-        if mode.needs_property() {
-            let field = row.get(1).ok_or_else(invalid)?;
-            if mode == Mode::Values {
-                self.profile.non_null += usize::from(!matches!(field, Value::Null));
-                let key = serde_json::to_string(field).map_err(|_| invalid())?;
-                self.values
-                    .entry(key)
-                    .or_insert_with(|| {
-                        let text = if matches!(field, Value::Null) {
-                            "NULL".into()
-                        } else {
-                            format!("{} · {}", field.type_name(), cell_text(field))
-                        };
-                        (text, 0)
-                    })
-                    .1 += 1;
-            } else if let Some(values) = field
-                .vector_coordinates()
-                .filter(|v| !v.is_empty() && v.iter().all(|x| x.is_finite()))
-            {
-                *self.profile.dimensions.entry(values.len()).or_default() += 1;
-                self.profile.coordinates += values.len();
-                self.profile.zeros += values.iter().filter(|&&v| v == 0.).count();
-                vector = Some(values);
-            } else {
-                self.profile.skipped_vectors += 1;
-            }
-        }
-        let Some(name) = normalize(row.first().ok_or_else(invalid)?) else {
+        let Some(name) = normalize(field) else {
             self.profile.unnamed += 1;
-            return Ok(());
+            return;
         };
         let entry = self.names.entry(name.clone()).or_default();
         entry.count += 1;
@@ -364,6 +398,5 @@ impl Facts {
         } else {
             entry.vector = vector;
         }
-        Ok(())
     }
 }
