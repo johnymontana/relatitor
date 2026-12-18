@@ -30,6 +30,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_11,
     to_version_12,
     to_version_13,
+    to_version_14,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -92,6 +93,13 @@ fn to_version_7() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 13 to 14 (graph composition). A store without `Composition`
+/// nodes has no accepted matches. The version keeps a version-13 build from
+/// saving over them.
+fn to_version_14() -> Vec<Statement> {
+    Vec::new()
+}
+
 /// The statements that take a store at `from` to the end of `steps`, ending
 /// with the version, or nothing if it is already there.
 pub(super) fn statements(from: u64, steps: &[Step]) -> Vec<Statement> {
@@ -147,8 +155,9 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_thirteen() {
-        assert_eq!(SCHEMA_VERSION, 13);
+    fn the_schema_is_at_fourteen() {
+        assert_eq!(SCHEMA_VERSION, 14);
+        assert_eq!(statements(13, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(12, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(11, MIGRATIONS).len(), 1, "only the version");
         assert_eq!(statements(10, MIGRATIONS).len(), 1, "only the version");

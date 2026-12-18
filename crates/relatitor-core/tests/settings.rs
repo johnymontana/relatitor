@@ -15,11 +15,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use relatitor_core::query::saved::{new_saved_query, params_of};
 use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
-    AppSettings, ColourSlot, DEFAULT_TIMEOUT_SECS, DatabaseGuardrails, DatabasePreferences,
-    DocumentMapping, HistoryEntry, HistoryOutcome, Lens, MAX_HISTORY_PER_DATABASE, MemorySecrets,
-    ModelChoice, ModelProvider, PropertyRef, RememberedRowLimit, RootSource, SCHEMA_VERSION,
-    STORE_FILE, SavedParameter, SavedQuery, SecretKey, SecretValue, Secrets, SettingsError,
-    SettingsNotice, SettingsStore, StoreIdentity, ThemeChoice, TimeGrain, default_root,
+    AcceptedMatch, AppSettings, ColourSlot, Composition, CompositionSource, DEFAULT_TIMEOUT_SECS,
+    DatabaseGuardrails, DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome, Lens,
+    MAX_HISTORY_PER_DATABASE, MatchEnd, MemorySecrets, ModelChoice, ModelProvider, PropertyRef,
+    RememberedRowLimit, RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery,
+    SecretKey, SecretValue, Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity,
+    ThemeChoice, TimeGrain, default_root,
 };
 use relatitor_core::shell::{Rect, WindowPlacement};
 
@@ -1770,4 +1771,90 @@ fn a_saved_query_with_times_loads_with_the_time_kind() {
         ]
     );
     assert_eq!(params_from_rows(&rows), Ok(params));
+}
+
+#[test]
+fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    write_raw_store(
+        &path,
+        &[
+            "CREATE (:SettingsSchema {version: 13})",
+            "CREATE (:AppSettings {theme: 'light'})",
+        ],
+    );
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.notice(), None);
+    assert_eq!(SCHEMA_VERSION, 14);
+    assert_eq!(store.composition("Agent Memory").unwrap(), None);
+
+    let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
+    let end = |file: &str, text: &str, keys: Option<&str>| MatchEnd {
+        path: dir.path().join(file),
+        text: text.into(),
+        keys_json: keys.map(str::to_owned),
+    };
+    let composition = Composition {
+        ontology_name: "Agent Memory".into(),
+        updated_at: at,
+        sources: vec![
+            CompositionSource {
+                path: dir.path().join("planner"),
+                checkpoint_lsn: Some(42),
+                composed_at: at,
+            },
+            CompositionSource {
+                path: dir.path().join("researcher"),
+                checkpoint_lsn: None,
+                composed_at: at,
+            },
+        ],
+        matches: vec![AcceptedMatch {
+            label: "Concept".into(),
+            left: end("planner", "export API", None),
+            right: end(
+                "researcher",
+                "legacy download endpoint",
+                Some(r#"{"id":"C-1"}"#),
+            ),
+            score: 0.86,
+            model: "text-embedding-3-small".into(),
+            accepted_at: at,
+        }],
+    };
+    store.save_composition(&composition).unwrap();
+    drop(store);
+
+    let again = SettingsStore::at(dir.path());
+    assert_eq!(
+        again.composition("Agent Memory").unwrap(),
+        Some(composition.clone())
+    );
+    assert_eq!(
+        again.composition("agent memory").unwrap(),
+        None,
+        "case-sensitive"
+    );
+    let mut fewer = composition.clone();
+    fewer.matches.clear();
+    again.save_composition(&fewer).unwrap();
+    assert_eq!(again.composition("Agent Memory").unwrap(), Some(fewer));
+    drop(again);
+
+    assert_eq!(
+        read_raw(&path, "MATCH (s:SettingsSchema) RETURN s.version"),
+        [[relate::Value::Int(14)]]
+    );
+    assert_eq!(
+        read_raw(
+            &path,
+            "MATCH (c:Composition)-[:HAS_SOURCE]->(s:CompositionSource) \
+             RETURN c.key, s.store_key ORDER BY s.path"
+        )
+        .len(),
+        2
+    );
+    let theme = read_raw(&path, "MATCH (a:AppSettings) RETURN a.theme");
+    assert_eq!(theme, [[relate::Value::String("light".into())]]);
 }

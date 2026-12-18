@@ -11,10 +11,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::SettingsError;
 use super::app::{AppSettings, Guardrails, ModelChoice, ModelProvider, ThemeChoice};
 use super::database::{
-    AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
-    FleetPreferences, HistoryEntry, HistoryOutcome, LabelStyle, Lens, LensChoices,
-    MAX_ONTOLOGY_VERSIONS, OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit,
-    SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
+    AcceptedMatch, AiDataSwitches, ColourSlot, Composition, CompositionSource, DatabaseGuardrails,
+    DatabasePreferences, DocumentMapping, FleetPreferences, HistoryEntry, HistoryOutcome,
+    LabelStyle, Lens, LensChoices, MAX_ONTOLOGY_VERSIONS, MatchEnd, OntologyVersion, PropertyRef,
+    RelationshipStyle, RememberedRowLimit, SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
 use crate::result::Value;
 use crate::session::{Namespace, Params, RunOptions, Session, SessionError};
@@ -1298,6 +1298,165 @@ pub(super) fn library_statements(stored: &[SavedQuery], merged: &[&SavedQuery]) 
         ));
     }
     statements
+}
+
+// --- Accepted matches for graph composition (version 14) ------------------------
+
+const READ_COMPOSITION: &str = "MATCH (c:Composition {key: $key}) \
+     WHERE c.ontology_name = $name RETURN c.updated_at";
+const READ_COMPOSITION_SOURCES: &str = "MATCH (c:Composition {key: $key})-[:HAS_SOURCE]->\
+     (s:CompositionSource) WHERE c.ontology_name = $name \
+     RETURN s.path, s.checkpoint_lsn, s.composed_at ORDER BY s.path";
+const READ_ACCEPTED_MATCHES: &str = "MATCH (c:Composition {key: $key})-[:HAS_ACCEPTED_MATCH]->\
+     (m:AcceptedMatch) WHERE c.ontology_name = $name \
+     RETURN m.label, m.left_path, m.left_text, m.left_keys_json, m.right_path, m.right_text, \
+     m.right_keys_json, m.score, m.model, m.accepted_at ORDER BY m.accepted_at, id(m)";
+const DELETE_COMPOSITION_PARTS: &str = "MATCH (:Composition {key: $key})-\
+     [:HAS_SOURCE|HAS_ACCEPTED_MATCH]->(n) DETACH DELETE n";
+const DELETE_COMPOSITION: &str = "MATCH (c:Composition {key: $key}) DETACH DELETE c";
+const CREATE_COMPOSITION: &str =
+    "CREATE (:Composition {key: $key, ontology_name: $name, updated_at: $updated_at})";
+const CREATE_COMPOSITION_SOURCES: &str = "MATCH (c:Composition {key: $key}) \
+     UNWIND $items AS item CREATE (c)-[:HAS_SOURCE]->(:CompositionSource {path: item.path, \
+     store_key: item.store_key, checkpoint_lsn: item.checkpoint_lsn, \
+     composed_at: item.composed_at})";
+const CREATE_ACCEPTED_MATCHES: &str = "MATCH (c:Composition {key: $key}) \
+     UNWIND $items AS item CREATE (c)-[:HAS_ACCEPTED_MATCH]->(:AcceptedMatch {\
+     label: item.label, left_path: item.left_path, left_text: item.left_text, \
+     left_keys_json: item.left_keys_json, right_path: item.right_path, \
+     right_text: item.right_text, right_keys_json: item.right_keys_json, \
+     score: item.score, model: item.model, accepted_at: item.accepted_at})";
+
+fn composition_params(name: &str) -> Params {
+    Params::from([
+        ("key".to_owned(), Value::String(Composition::key(name))),
+        ("name".to_owned(), Value::String(name.to_owned())),
+    ])
+}
+
+/// The group's composition, or `None` when none is saved. Rows of the
+/// wrong shape are skipped.
+pub(super) fn read_composition(
+    session: &dyn Rows,
+    name: &str,
+) -> Result<Option<Composition>, SessionError> {
+    let rows = session.rows(READ_COMPOSITION, composition_params(name))?;
+    let Some(updated_at) = rows.first().and_then(|row| int(row.first()?)) else {
+        return Ok(None);
+    };
+    let sources = session
+        .rows(READ_COMPOSITION_SOURCES, composition_params(name))?
+        .into_iter()
+        .filter_map(|row| {
+            let [path, lsn, at] = row.as_slice() else {
+                return None;
+            };
+            Some(CompositionSource {
+                path: PathBuf::from(text(path)?),
+                checkpoint_lsn: int(lsn).and_then(|n| u64::try_from(n).ok()),
+                composed_at: time_from_millis(int(at)?),
+            })
+        })
+        .collect();
+    let matches = session
+        .rows(READ_ACCEPTED_MATCHES, composition_params(name))?
+        .into_iter()
+        .filter_map(|row| {
+            let [label, lp, lt, lk, rp, rt, rk, score, model, at] = row.as_slice() else {
+                return None;
+            };
+            let end = |path: &Value, text_value: &Value, keys: &Value| {
+                Some(MatchEnd {
+                    path: PathBuf::from(text(path)?),
+                    text: text(text_value)?,
+                    keys_json: text(keys),
+                })
+            };
+            Some(AcceptedMatch {
+                label: text(label)?,
+                left: end(lp, lt, lk)?,
+                right: end(rp, rt, rk)?,
+                score: float(score)?,
+                model: text(model)?,
+                accepted_at: time_from_millis(int(at)?),
+            })
+        })
+        .collect();
+    Ok(Some(Composition {
+        ontology_name: name.to_owned(),
+        updated_at: time_from_millis(updated_at),
+        sources,
+        matches,
+    }))
+}
+
+/// Replace the group's composition, its sources and accepted matches.
+pub(super) fn composition_statements(composition: &Composition) -> Vec<Statement> {
+    let key = || {
+        (
+            "key",
+            Value::String(Composition::key(&composition.ontology_name)),
+        )
+    };
+    let at = |time: SystemTime| Value::Integer(millis_since_epoch(time));
+    let sources = composition
+        .sources
+        .iter()
+        .map(|s| {
+            map([
+                ("path", path_value(&s.path)),
+                (
+                    "store_key",
+                    Value::String(StoreIdentity::new(s.path.clone(), None).key()),
+                ),
+                (
+                    "checkpoint_lsn",
+                    s.checkpoint_lsn.map_or(Value::Null, |n| {
+                        Value::Integer(i64::try_from(n).unwrap_or(i64::MAX))
+                    }),
+                ),
+                ("composed_at", at(s.composed_at)),
+            ])
+        })
+        .collect();
+    let matches = composition
+        .matches
+        .iter()
+        .map(|m| {
+            map([
+                ("label", Value::String(m.label.clone())),
+                ("left_path", path_value(&m.left.path)),
+                ("left_text", Value::String(m.left.text.clone())),
+                ("left_keys_json", optional(m.left.keys_json.clone())),
+                ("right_path", path_value(&m.right.path)),
+                ("right_text", Value::String(m.right.text.clone())),
+                ("right_keys_json", optional(m.right.keys_json.clone())),
+                ("score", optional_float(Some(m.score))),
+                ("model", Value::String(m.model.clone())),
+                ("accepted_at", at(m.accepted_at)),
+            ])
+        })
+        .collect();
+    vec![
+        statement(DELETE_COMPOSITION_PARTS, [key()]),
+        statement(DELETE_COMPOSITION, [key()]),
+        statement(
+            CREATE_COMPOSITION,
+            [
+                key(),
+                ("name", Value::String(composition.ontology_name.clone())),
+                ("updated_at", at(composition.updated_at)),
+            ],
+        ),
+        statement(
+            CREATE_COMPOSITION_SOURCES,
+            [key(), ("items", Value::List(sources))],
+        ),
+        statement(
+            CREATE_ACCEPTED_MATCHES,
+            [key(), ("items", Value::List(matches))],
+        ),
+    ]
 }
 
 // --- Names and values ---------------------------------------------------------
