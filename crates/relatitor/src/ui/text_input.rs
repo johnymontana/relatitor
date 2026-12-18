@@ -20,15 +20,14 @@
 
 mod buffer;
 mod multiline;
+mod single_line;
 
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, ElementId, ElementInputHandler, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, GlobalElementId, Hsla, KeyBinding, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill,
-    point, prelude::*, px, relative, size,
+    App, Bounds, Context, CursorStyle, ElementId, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, SharedString, UTF16Selection, Window, actions, div, point, prelude::*, px, size,
 };
 
 pub use buffer::TextBuffer;
@@ -160,7 +159,7 @@ pub fn field_look(state: Interaction, theme: &Theme) -> Look {
 
 /// Layout and line breaks always follow the same mode.
 enum Mode {
-    SingleLine,
+    SingleLine(single_line::SingleLine),
     Multiline(multiline::Wrapped),
 }
 
@@ -169,12 +168,32 @@ impl Mode {
         matches!(self, Self::Multiline(_))
     }
 
-    fn normalize(&self, text: &str) -> String {
-        let separator = match self {
-            Self::SingleLine => " ",
-            Self::Multiline(_) => "\n",
-        };
-        text.replace("\r\n", "\n").replace(['\r', '\n'], separator)
+    fn normalize(
+        &self,
+        text: &str,
+        selection: Option<Range<usize>>,
+    ) -> (String, Option<Range<usize>>) {
+        let separator = if self.is_multiline() { '\n' } else { ' ' };
+        let mut normalized = String::with_capacity(text.len());
+        let mut mapped = selection.as_ref().map(|_| 0..0);
+        let mut previous_cr = false;
+        for (offset, character) in text.char_indices() {
+            match character {
+                '\n' if previous_cr => {}
+                '\r' | '\n' => normalized.push(separator),
+                _ => normalized.push(character),
+            }
+            previous_cr = character == '\r';
+            if let (Some(source), Some(target)) = (&selection, &mut mapped) {
+                if offset < source.start {
+                    target.start = normalized.len();
+                }
+                if offset < source.end {
+                    target.end = normalized.len();
+                }
+            }
+        }
+        (normalized, mapped)
     }
 }
 
@@ -196,8 +215,6 @@ pub struct TextInput {
     read_only: bool,
     preview: Option<Interaction>,
     mode: Mode,
-    last_layout: Option<ShapedLine>,
-    last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
 }
 
@@ -224,9 +241,7 @@ impl TextInput {
             disabled: false,
             read_only: false,
             preview: None,
-            mode: Mode::SingleLine,
-            last_layout: None,
-            last_bounds: None,
+            mode: Mode::SingleLine(single_line::SingleLine::default()),
             is_selecting: false,
         }
     }
@@ -284,7 +299,7 @@ impl TextInput {
 
     /// Starting text.
     pub fn text_value(mut self, text: &str) -> Self {
-        self.load(self.mode.normalize(text));
+        self.load(self.mode.normalize(text, None).0);
         self
     }
 
@@ -351,7 +366,7 @@ impl TextInput {
     /// emitted. It takes no `Window`, so it does not tell the platform's input
     /// method that the text changed.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.load(self.mode.normalize(text));
+        self.load(self.mode.normalize(text, None).0);
         cx.notify();
     }
 
@@ -369,8 +384,8 @@ impl TextInput {
         self.is_live() && !self.read_only
     }
 
-    fn incoming_text(&self, text: &str) -> Option<String> {
-        (self.can_edit() && (!self.masked || text.is_ascii())).then(|| self.mode.normalize(text))
+    fn accepts_incoming_text(&self, text: &str) -> bool {
+        self.can_edit() && (!self.masked || text.is_ascii())
     }
 
     /// Check at dispatch, before the action can touch the clipboard or history.
@@ -493,33 +508,45 @@ impl TextInput {
         }
     }
 
-    fn clear(&mut self, _: &Clear, window: &mut Window, cx: &mut Context<Self>) {
+    fn can_clear(&self) -> bool {
+        self.can_edit() && self.clearable && !self.buffer.is_empty()
+    }
+
+    fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(false, |b| Some(b.clear()), window, cx);
     }
 
+    fn clear_on_escape(&mut self, _: &Clear, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_clear() {
+            self.clear(window, cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = text_clipboard::read(cx).and_then(|text| self.incoming_text(&text)) {
+        if let Some(text) = text_clipboard::read(cx).filter(|text| self.accepts_incoming_text(text))
+        {
+            let (text, _) = self.mode.normalize(&text, None);
             self.edit(false, |b| Some(b.replace(None, text)), window, cx);
         }
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if self.masked {
-            return;
-        }
+    fn copy_selection(&self, cx: &mut Context<Self>) -> bool {
         let selected = self.buffer.selected_text();
-        if !selected.is_empty() {
-            text_clipboard::write(selected.to_owned(), cx);
+        if self.masked || selected.is_empty() {
+            return false;
         }
+        text_clipboard::write(selected.to_owned(), cx);
+        true
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if self.masked {
-            return;
-        }
-        let selected = self.buffer.selected_text();
-        if !selected.is_empty() {
-            text_clipboard::write(selected.to_owned(), cx);
+        if self.can_edit() && self.copy_selection(cx) {
             self.edit(false, |b| Some(b.replace(None, "")), window, cx);
         }
     }
@@ -570,20 +597,10 @@ impl TextInput {
         if self.buffer.is_empty() {
             return 0;
         }
-        if let Mode::Multiline(wrapped) = &self.mode {
-            return wrapped.index(position).unwrap_or(self.buffer.cursor());
+        match &self.mode {
+            Mode::Multiline(wrapped) => wrapped.index(position).unwrap_or(self.buffer.cursor()),
+            Mode::SingleLine(single) => single.drag_index(position, self.text().len()),
         }
-        let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
-            return 0;
-        };
-        if position.y < bounds.top() {
-            return 0;
-        }
-        if position.y > bounds.bottom() {
-            return self.buffer.text().len();
-        }
-        line.closest_index_for_x(position.x - bounds.left())
     }
 }
 
@@ -661,9 +678,10 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(text) = self.incoming_text(new_text) else {
+        if !self.accepts_incoming_text(new_text) {
             return;
-        };
+        }
+        let (text, _) = self.mode.normalize(new_text, None);
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
         self.edit(true, |b| Some(b.replace(range, text)), window, cx);
     }
@@ -676,18 +694,14 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(text) = self.incoming_text(new_text) else {
+        if !self.accepts_incoming_text(new_text) {
             return;
-        };
+        }
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
         // The platform's selection refers to the original UTF-16 text.
-        // Only CRLF loses a byte when normalising either kind of input.
-        let selected = new_selected_range_utf16.map(|selected| {
-            let original = TextBuffer::new(new_text);
-            let range = original.range_from_utf16(&selected);
-            let offset = |i| i - new_text[..i].matches("\r\n").count();
-            offset(range.start)..offset(range.end)
-        });
+        let selected = new_selected_range_utf16
+            .map(|selected| TextBuffer::new(new_text).range_from_utf16(&selected));
+        let (text, selected) = self.mode.normalize(new_text, selected);
         self.edit(
             true,
             |b| Some(b.replace_and_mark(range, text, selected)),
@@ -703,29 +717,11 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        if let Mode::Multiline(wrapped) = &self.mode {
-            return wrapped.bounds(self.buffer.range_from_utf16(&range_utf16));
-        }
-        let layout = self.last_layout.as_ref()?;
-        let matches = if self.masked {
-            layout.text.len() == self.buffer.text().len()
-        } else {
-            layout.text.as_ref() == self.buffer.text()
-        };
-        if !matches {
-            return None;
-        }
         let range = self.buffer.range_from_utf16(&range_utf16);
-        Some(Bounds::from_corners(
-            point(
-                bounds.left() + layout.x_for_index(range.start),
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + layout.x_for_index(range.end),
-                bounds.bottom(),
-            ),
-        ))
+        match &self.mode {
+            Mode::Multiline(wrapped) => wrapped.bounds(range),
+            Mode::SingleLine(single) => single.bounds(self, range, bounds),
+        }
     }
 
     fn selection_bounds_for_range(
@@ -746,20 +742,10 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<usize> {
-        if let Mode::Multiline(wrapped) = &self.mode {
-            return Some(self.buffer.offset_to_utf16(wrapped.index(point)?));
-        }
-        let local = self.last_bounds?.localize(&point)?;
-        let layout = self.last_layout.as_ref()?;
-        let matches = if self.masked {
-            layout.text.len() == self.buffer.text().len()
-        } else {
-            layout.text.as_ref() == self.buffer.text()
+        let index = match &self.mode {
+            Mode::Multiline(wrapped) => wrapped.index(point)?,
+            Mode::SingleLine(single) => single.index(self, point)?,
         };
-        if !matches {
-            return None;
-        }
-        let index = layout.closest_index_for_x(local.x);
         Some(self.buffer.offset_to_utf16(index))
     }
 }
@@ -775,7 +761,7 @@ impl Render for TextInput {
         };
         let focused = live && self.focus_handle.is_focused(window);
         let style = if self.mono { MONO } else { BODY };
-        let show_clear = self.clearable && !self.buffer.is_empty() && !self.read_only;
+        let show_clear = self.can_clear();
         let multiline = self.mode.is_multiline();
         let show_hint = self.hint.is_some() && self.buffer.is_empty() && !focused;
 
@@ -862,11 +848,9 @@ impl Render for TextInput {
                 .on_action(cx.listener(Self::home))
                 .on_action(cx.listener(Self::end))
                 // Otherwise Escape belongs to the enclosing popover or dialog.
-                .when(show_clear, |el| {
-                    el.on_action(Self::edit_listener(cx, Self::clear))
-                })
+                .on_action(cx.listener(Self::clear_on_escape))
                 .on_action(Self::edit_listener(cx, Self::paste))
-                .on_action(Self::edit_listener(cx, Self::cut))
+                .on_action(cx.listener(Self::cut))
                 .on_action(cx.listener(Self::copy))
                 .on_action(cx.listener(Self::show_character_palette))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -885,21 +869,14 @@ impl Render for TextInput {
                         .child(icon(each).size(px(14.))),
                 )
             })
-            .map(|el| {
-                if let Mode::Multiline(wrapped) = &self.mode {
+            .map(|el| match &self.mode {
+                Mode::Multiline(wrapped) => {
                     el.child(wrapped.render(self, style.line_height_px(), focused, cx))
-                } else {
-                    el.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .child(TextElement {
-                                input: cx.entity(),
-                                show_caret: focused || state == Interaction::Focused,
-                            }),
-                    )
                 }
+                Mode::SingleLine(_) => el.child(single_line::SingleLine::render(
+                    focused || state == Interaction::Focused,
+                    cx,
+                )),
             })
             .when(show_hint, |this| {
                 let hint = self.hint.clone().unwrap_or_default();
@@ -911,6 +888,7 @@ impl Render for TextInput {
                 )
             })
             .when(show_clear, |this| {
+                let text = theme.text;
                 this.child(
                     div()
                         .id("clear")
@@ -921,203 +899,17 @@ impl Render for TextInput {
                         .size(px(18.))
                         .rounded(px(4.))
                         .text_color(theme.muted)
-                        .when(live, |this| {
-                            let hover = with_alpha(theme.text, 0.08);
-                            let text = theme.text;
-                            this.cursor_pointer()
-                                .hover(move |s| s.bg(hover).text_color(text))
-                                .on_click(Self::edit_listener(cx, |this, _, window, cx| {
-                                    this.clear(&Clear, window, cx);
-                                    window.focus(&this.focus_handle, cx);
-                                }))
-                        })
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(with_alpha(text, 0.08)).text_color(text))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.can_clear() {
+                                this.clear(window, cx);
+                                window.focus(&this.focus_handle, cx);
+                            }
+                        }))
                         .child(icon(Icon::Close).size(px(12.))),
                 )
             })
-    }
-}
-
-/// Draws the line of text, the selection and the caret, and registers the input
-/// handler while the input has the focus.
-struct TextElement {
-    input: gpui::Entity<TextInput>,
-    show_caret: bool,
-}
-
-struct PrepaintState {
-    line: Option<ShapedLine>,
-    caret: Option<PaintQuad>,
-    selection: Option<PaintQuad>,
-}
-
-impl Element for TextElement {
-    type RequestLayoutState = ();
-    type PrepaintState = PrepaintState;
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.size.width = relative(1.).into();
-        style.size.height = window.line_height().into();
-        (window.request_layout(style, [], cx), ())
-    }
-
-    fn prepaint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Self::PrepaintState {
-        let theme = cx.theme().clone();
-        let input = self.input.read(cx);
-        let buffer = &input.buffer;
-        let style = window.text_style();
-        let (display, colour) = if buffer.is_empty() {
-            (input.placeholder.clone(), theme.muted.into())
-        } else {
-            (SharedString::from(input.display_text()), style.color)
-        };
-        let run = TextRun {
-            len: display.len(),
-            font: style.font(),
-            color: colour,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = match buffer.marked().filter(|_| !buffer.is_empty()) {
-            Some(marked) => [
-                TextRun {
-                    len: marked.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked.end - marked.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display.len() - marked.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect(),
-            None => vec![run],
-        };
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let line = window
-            .text_system()
-            .shape_line(display, font_size, &runs, None);
-        let selected = buffer.selection();
-        let (selection, caret) = if selected.is_empty() || buffer.is_empty() {
-            let x = if buffer.is_empty() {
-                px(0.)
-            } else {
-                line.x_for_index(buffer.cursor())
-            };
-            (
-                None,
-                Some(fill(
-                    Bounds::new(
-                        point(bounds.left() + x, bounds.top()),
-                        size(px(1.5), bounds.bottom() - bounds.top()),
-                    ),
-                    Hsla::from(theme.accent),
-                )),
-            )
-        } else {
-            (
-                Some(fill(
-                    Bounds::from_corners(
-                        point(
-                            bounds.left() + line.x_for_index(selected.start),
-                            bounds.top(),
-                        ),
-                        point(
-                            bounds.left() + line.x_for_index(selected.end),
-                            bounds.bottom(),
-                        ),
-                    ),
-                    Hsla::from(with_alpha(theme.accent, 0.3)),
-                )),
-                None,
-            )
-        };
-        PrepaintState {
-            line: Some(line),
-            caret,
-            selection,
-        }
-    }
-
-    fn paint(
-        &mut self,
-        _id: Option<&GlobalElementId>,
-        _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        prepaint: &mut Self::PrepaintState,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let (focus_handle, live) = {
-            let input = self.input.read(cx);
-            (input.focus_handle.clone(), input.is_live())
-        };
-        if live {
-            window.handle_input(
-                &focus_handle,
-                ElementInputHandler::new(bounds, self.input.clone()),
-                cx,
-            );
-        }
-        if let Some(selection) = prepaint.selection.take() {
-            window.paint_quad(selection);
-        }
-        let Some(line) = prepaint.line.take() else {
-            return;
-        };
-        if let Err(err) = line.paint(
-            bounds.origin,
-            window.line_height(),
-            gpui::TextAlign::Left,
-            None,
-            window,
-            cx,
-        ) {
-            log::warn!("text input: could not paint the text: {err}");
-        }
-        if self.show_caret
-            && let Some(caret) = prepaint.caret.take()
-        {
-            window.paint_quad(caret);
-        }
-        self.input.update(cx, |input, _| {
-            input.last_layout = Some(line);
-            input.last_bounds = Some(bounds);
-        });
     }
 }
 
@@ -1127,7 +919,7 @@ mod tests {
     use crate::ui::interaction::assert_states_differ;
     use relatitor_core::settings::ThemeChoice;
 
-    fn focused_input(
+    pub(super) fn focused_input(
         app: &mut gpui::TestAppContext,
         theme: ThemeChoice,
         build: impl FnOnce(TextInput) -> TextInput,
@@ -1212,9 +1004,9 @@ mod tests {
     #[gpui::test]
     fn line_mode_applies_to_loading_paste_composition_and_enter(cx: &mut gpui::TestAppContext) {
         for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
-            for (multi, expected) in [(false, "a b c d"), (true, "a\nb\nc\nd")] {
+            for (multi, expected) in [(false, "🙂 漢 é d"), (true, "🙂\n漢\né\nd")] {
                 let mut app = cx.new_app();
-                let raw = "a\r\nb\rc\nd";
+                let raw = "🙂\r\n漢\ré\nd";
                 let (input, cx) = focused_input(&mut app, theme, |i| {
                     let i = if multi { i.multiline() } else { i };
                     i.text_value(raw)
@@ -1229,10 +1021,17 @@ mod tests {
                 cx.simulate_keystrokes(command!("v"));
                 input.update_in(cx, |i, window, cx| {
                     assert_eq!(i.text(), expected);
-                    i.set_text("", cx);
-                    i.replace_and_mark_text_in_range(None, raw, Some(3..4), window, cx);
+                    i.set_text("é🙂", cx);
+                    i.replace_and_mark_text_in_range(Some(0..3), raw, Some(4..7), window, cx);
                     assert_eq!(i.text(), expected);
-                    assert_eq!(i.buffer.selected_text(), "b");
+                    assert_eq!(
+                        i.buffer.selected_text(),
+                        if multi { "漢\né" } else { "漢 é" }
+                    );
+                    assert_eq!(
+                        i.selected_text_range(false, window, cx).unwrap().range,
+                        3..6
+                    );
                     assert_eq!(i.buffer.marked(), Some(0..expected.len()));
                     i.replace_text_in_range(None, raw, window, cx);
                     assert!(!i.composing());
@@ -1249,6 +1048,49 @@ mod tests {
                 }
                 assert!(events.try_recv().is_err());
             }
+        }
+    }
+
+    #[gpui::test]
+    fn escape_uses_live_clear_eligibility_before_repaint(cx: &mut gpui::TestAppContext) {
+        struct Parent {
+            input: gpui::Entity<TextInput>,
+            escapes: usize,
+        }
+
+        impl Render for Parent {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .on_action(cx.listener(|parent, _: &Clear, _, _| parent.escapes += 1))
+                    .child(self.input.clone())
+            }
+        }
+
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let mut app = cx.new_app();
+            app.update(|cx| {
+                crate::theme::init_for_tests(theme, cx);
+                crate::ui::init(cx);
+            });
+            let (parent, cx) = app.add_window_view(|window, cx| {
+                let input = cx.new(|cx| TextInput::new(cx).clearable(true).text_value("present"));
+                window.focus(&input.focus_handle(cx), cx);
+                Parent { input, escapes: 0 }
+            });
+            cx.run_until_parked();
+            let input = parent.read_with(cx, |p, _| p.input.clone());
+            input.update_in(cx, |i, w, cx| {
+                i.set_text("", cx);
+                w.dispatch_action(Box::new(Clear), cx);
+            });
+            parent.read_with(cx, |p, _| assert_eq!(p.escapes, 1));
+            cx.run_until_parked();
+            input.update_in(cx, |i, w, cx| {
+                i.set_text("new", cx);
+                w.dispatch_action(Box::new(Clear), cx);
+            });
+            parent.read_with(cx, |p, _| assert_eq!(p.escapes, 1));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), ""));
         }
     }
 
@@ -1311,36 +1153,36 @@ mod tests {
 
     #[gpui::test]
     fn an_api_key_is_masked_for_the_platform_and_cannot_be_copied(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            crate::theme::init_for_tests(relatitor_core::settings::ThemeChoice::Light, cx);
-            crate::ui::init(cx);
-        });
-        let (view, cx) =
-            cx.add_window_view(|_, cx| TextInput::new(cx).api_key().text_value("sk-fake"));
-        view.update_in(cx, |field, window, cx| {
-            assert_eq!(field.display_text(), "*******");
-            assert_eq!(
-                field.text_for_range(1..5, &mut None, window, cx).as_deref(),
-                Some("****")
-            );
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string("previous".into()));
-            field.select_all(&SelectAll, window, cx);
-            field.copy(&Copy, window, cx);
-            field.cut(&Cut, window, cx);
-            assert_eq!(field.text(), "sk-fake");
-            field.replace_text_in_range(None, "你", window, cx);
-            field.replace_and_mark_text_in_range(None, "你", None, window, cx);
-            assert_eq!(field.text(), "sk-fake");
-            assert!(!field.composing());
-            field.replace_text_in_range(None, "masked", window, cx);
-            field.undo(&Undo, window, cx);
-            assert_eq!(field.text(), "masked");
-            assert_eq!(field.history.len(), 0);
-            assert_eq!(
-                cx.read_from_clipboard().unwrap().text().as_deref(),
-                Some("previous")
-            );
-        });
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let mut app = cx.new_app();
+            let (view, cx) = focused_input(&mut app, theme, |i| i.api_key().text_value("sk-fake"));
+            view.update_in(cx, |field, window, cx| {
+                assert_eq!(field.display_text(), "*******");
+                assert_eq!(
+                    field.text_for_range(1..5, &mut None, window, cx).as_deref(),
+                    Some("****")
+                );
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("previous".into()));
+                field.select_all(&SelectAll, window, cx);
+            });
+            cx.simulate_keystrokes(command!("c"));
+            cx.simulate_keystrokes(command!("x"));
+            view.update_in(cx, |field, window, cx| {
+                assert_eq!(field.text(), "sk-fake");
+                field.replace_text_in_range(None, "你", window, cx);
+                field.replace_and_mark_text_in_range(None, "你", None, window, cx);
+                assert_eq!(field.text(), "sk-fake");
+                assert!(!field.composing());
+                field.replace_text_in_range(None, "masked", window, cx);
+                field.undo(&Undo, window, cx);
+                assert_eq!(field.text(), "masked");
+                assert_eq!(field.history.len(), 0);
+                assert_eq!(
+                    cx.read_from_clipboard().unwrap().text().as_deref(),
+                    Some("previous")
+                );
+            });
+        }
     }
 
     #[gpui::test]
@@ -1350,6 +1192,14 @@ mod tests {
             let (input, cx) = focused_input(&mut app, choice, |i| i.clearable(true));
             cx.run_until_parked();
             cx.simulate_input("Åb");
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("keep".into()));
+            cx.simulate_keystrokes(command!("c"));
+            cx.simulate_keystrokes(command!("x"));
+            input.read_with(cx, |i, _| assert_eq!(i.text(), "Åb"));
+            assert_eq!(
+                cx.update(|_, cx| text_clipboard::read(cx)).as_deref(),
+                Some("keep")
+            );
             cx.simulate_keystrokes(command!("a"));
             cx.simulate_keystrokes(command!("c"));
             assert_eq!(
