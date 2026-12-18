@@ -15,7 +15,7 @@ use relatitor_core::{
     fleet::{
         Row,
         compare::RANGE,
-        context::{OntologyCheck, State},
+        context::{OntologyCheck, State, version_label},
         table::GroupBy,
     },
     query::history::when_text,
@@ -108,7 +108,7 @@ pub(super) fn details(row: &Row) -> String {
             parts.push(format!("Previously {hint}"));
         }
         if let Some(doc) = &facts.last {
-            parts.push(doc.version_label());
+            parts.push(version_label(doc));
             if let Some(id) = &doc.id {
                 parts.push(format!("ID {id}"));
             }

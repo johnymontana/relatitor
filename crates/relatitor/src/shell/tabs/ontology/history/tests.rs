@@ -161,27 +161,33 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
     );
     click(cx, "ontology-history");
     wait(&shell, cx, id, "ontology-versions");
-    let check_rows = |expected, cx: &mut VisualTestContext| {
+    let check_rows = |expected: usize, cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, _| {
             let Some(Slot::Panel(Panel {
-                page: Page::Versions { entries, selected },
+                page: Page::Versions(versions),
                 ..
             })) = s.ontology.0.get(&id)
             else {
                 panic!("missing history")
             };
-            assert_eq!(*selected, Some(expected));
+            let entries = &versions.entries;
+            assert_eq!(versions.selected().unwrap().id, entries[expected].id);
             assert_eq!(entries.len(), 2);
-            assert_eq!(entries[0].name, model.name);
-            assert_eq!(entries[0].version, "1.0.0");
-            assert!(
-                entries[0]
-                    .summary
-                    .as_ref()
-                    .unwrap()
-                    .contains("Added node Project")
+            let metadata = entries[0].metadata.as_ref().unwrap();
+            assert_eq!(metadata.name.as_deref(), Some(model.name.as_str()));
+            assert_eq!(metadata.version.as_deref(), Some("1.0.0"));
+            assert!(matches!(
+                &entries[0].comparison,
+                RevisionComparison::Available { summary, current_absent: false }
+                    if summary.contains("Added node Project")
+            ));
+            assert_eq!(
+                entries[1].comparison,
+                RevisionComparison::Available {
+                    summary: "Same model as current".into(),
+                    current_absent: false,
+                }
             );
-            assert_eq!(entries[1].summary.as_deref(), Some("Same model as current"));
             assert_eq!(entries[1].document, original);
         });
     };
@@ -235,8 +241,101 @@ fn exercise(choice: ThemeChoice, cx: &mut TestAppContext) {
     click(cx, "ontology-dismiss");
     assert_eq!(stored(cx), original, "Compare and Cancel never restore");
     assert_eq!(settings.ontology_versions(&identity).unwrap().len(), 2);
+    unavailable(&shell, cx, id, &settings, &identity);
     shell.update(cx, |s, cx| s.close_database(id, cx));
     cx.run_until_parked();
+}
+
+fn unavailable(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    id: DatabaseId,
+    settings: &SettingsStore,
+    identity: &StoreIdentity,
+) {
+    use relate::Value;
+    use std::collections::BTreeMap;
+
+    let change_row = |document| {
+        settings.flush().unwrap();
+        let db = relate::Database::open(settings.store_path().to_str().unwrap()).unwrap();
+        db.connect()
+            .unwrap()
+            .query_with_params(
+                "MATCH (:Database {key:$key})-[:HAS_ONTOLOGY_VERSION]->(v {seq:2})
+                 SET v.document = $document",
+                BTreeMap::from([
+                    ("key".into(), Value::String(identity.key().into())),
+                    ("document".into(), document),
+                ]),
+            )
+            .unwrap();
+    };
+    let invalid_yaml = "nodes: [";
+    change_row(Value::String(invalid_yaml.into()));
+    click(cx, "ontology-history");
+    wait(shell, cx, id, "ontology-versions");
+    assert!(cx.debug_bounds("ontology-comparison-unavailable").is_some());
+    assert!(cx.debug_bounds("ontology-readonly").is_some());
+    click(cx, "ontology-compare");
+    assert!(cx.debug_bounds("ontology-review").is_none());
+    click(cx, "ontology-dismiss");
+
+    shell.update(cx, |s, cx| {
+        s.ontology.0.insert(
+            id,
+            Slot::InvalidStored(InvalidStored {
+                source: invalid_yaml.into(),
+                problems: Document::parse(invalid_yaml).unwrap_err(),
+            }),
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "ontology-history");
+    wait(shell, cx, id, "ontology-versions");
+    cx.simulate_accessibility_activation();
+    click(cx, "ontology-version-1");
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains("Stored ontology is invalid"), "{tree}");
+    assert!(cx.debug_bounds("ontology-comparison-unavailable").is_some());
+    assert!(cx.debug_bounds("ontology-readonly").is_some());
+    click(cx, "ontology-compare");
+    assert!(cx.debug_bounds("ontology-review").is_none());
+    click(cx, "ontology-dismiss");
+    assert!(shell.read_with(cx, |s, _| matches!(
+        s.ontology.0.get(&id),
+        Some(Slot::InvalidStored(_))
+    )));
+
+    shell.update(cx, |s, cx| {
+        s.ontology.0.insert(id, Slot::Empty);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "ontology-history");
+    wait(shell, cx, id, "ontology-versions");
+    click(cx, "ontology-version-1");
+    assert!(cx.debug_bounds("ontology-comparison-no-current").is_some());
+    click(cx, "ontology-compare");
+    wait(shell, cx, id, "ontology-review");
+    click(cx, "ontology-dismiss");
+
+    change_row(Value::Int(42));
+    shell.update(cx, |s, cx| s.show_ontology_history(id, cx));
+    cx.run_until_parked();
+    let start = Instant::now();
+    while cx.debug_bounds("ontology-history-error").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+    let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+    assert!(
+        tree.contains("the settings store contains invalid ontology history revision fields"),
+        "{tree}"
+    );
+    assert!(cx.debug_bounds("ontology-versions").is_none());
 }
 
 #[gpui::test]
@@ -300,14 +399,16 @@ fn history_revisions_follow_selection_until_trimmed(cx: &mut TestAppContext) {
         wait(&shell, cx, id, "ontology-versions");
         shell.read_with(cx, |s, _| {
             let Some(Slot::Panel(Panel {
-                page: Page::Versions { entries, selected },
+                page: Page::Versions(versions),
                 ..
             })) = s.ontology.0.get(&id)
             else {
                 panic!("missing history")
             };
-            assert_eq!(entries.len(), MAX_ONTOLOGY_VERSIONS);
-            selected.map(|i| entries[i].name.clone())
+            assert_eq!(versions.entries.len(), MAX_ONTOLOGY_VERSIONS);
+            versions
+                .selected()
+                .and_then(|entry| entry.metadata.as_ref()?.name.clone())
         })
     };
     save(MAX_ONTOLOGY_VERSIONS);

@@ -2,13 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use super::{
-    ConfirmedEdit, Document, GraphModel, Neo4jType, Node, Problem, Property, Relationship,
-    commit_checked,
+    ConfirmedEdit, Document, DocumentMetadata, GraphModel, Neo4jType, Node, Problem, Property,
+    Relationship, commit_checked,
 };
-use crate::fleet::{context::OntologyName, references::Origin};
+use crate::fleet::references::Origin;
 use crate::session::{RunOptions, SessionError};
 use crate::settings::{OntologyVersion, SettingsError, SettingsStore, StoreIdentity};
 
@@ -16,10 +17,23 @@ use crate::settings::{OntologyVersion, SettingsError, SettingsStore, StoreIdenti
 pub struct Revision {
     pub id: String,
     pub archived: String,
-    pub name: String,
-    pub version: String,
-    pub summary: Option<String>,
+    pub metadata: Option<DocumentMetadata>,
+    pub comparison: RevisionComparison,
     pub document: String,
+}
+
+/// Availability of a comparison against the stored document.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RevisionComparison {
+    Available {
+        summary: String,
+        current_absent: bool,
+    },
+    InvalidArchive {
+        problems: Vec<Problem>,
+        current_problems: Option<Arc<[Problem]>>,
+    },
+    InvalidCurrent(Arc<[Problem]>),
 }
 
 /// Read off the UI thread. Compare against the stored model, never the
@@ -29,40 +43,43 @@ pub fn history(
     id: &StoreIdentity,
     current: Option<&str>,
 ) -> Result<Vec<Revision>, SettingsError> {
-    let current = current.map(Document::parse).transpose();
+    let current = current
+        .map(Document::parse)
+        .transpose()
+        .map_err(Arc::<[Problem]>::from);
     Ok(settings
         .ontology_revisions(id)?
         .into_iter()
         .map(|(key, entry)| {
-            let draft = Document::parse(&entry.document).ok();
-            let metadata = draft.as_ref().map(OntologyName::from);
-            let summary = draft
-                .as_ref()
-                .zip(current.as_ref().ok())
-                .map(|(draft, current)| {
-                    let current = current.as_ref().map(Document::model);
-                    summary(&changes(current, draft.model()))
-                });
+            let (metadata, comparison) = match Document::parse(&entry.document) {
+                Ok(draft) => {
+                    let comparison = match &current {
+                        Ok(current) => RevisionComparison::Available {
+                            summary: summary(&changes(
+                                current.as_ref().map(Document::model),
+                                draft.model(),
+                            )),
+                            current_absent: current.is_none(),
+                        },
+                        Err(problems) => RevisionComparison::InvalidCurrent(Arc::clone(problems)),
+                    };
+                    (Some(draft.metadata()), comparison)
+                }
+                Err(problems) => (
+                    None,
+                    RevisionComparison::InvalidArchive {
+                        problems,
+                        current_problems: current.as_ref().err().cloned(),
+                    },
+                ),
+            };
             Revision {
                 id: key,
                 archived: chrono::DateTime::<chrono::Local>::from(entry.at)
                     .format("%Y-%m-%d %H:%M:%S%.3f")
                     .to_string(),
-                name: metadata
-                    .as_ref()
-                    .and_then(|m| m.name.clone())
-                    .unwrap_or_else(|| {
-                        if draft.is_some() {
-                            "Unnamed ontology"
-                        } else {
-                            "Unreadable ontology"
-                        }
-                        .into()
-                    }),
-                version: metadata
-                    .and_then(|m| m.version)
-                    .unwrap_or_else(|| "No version".into()),
-                summary,
+                metadata,
+                comparison,
                 document: entry.document,
             }
         })
@@ -267,8 +284,12 @@ struct Change {
     target: Target,
     // Draft position and caption for a node definition, never its properties.
     node_label: Option<(usize, String)>,
-    from: Option<Neo4jType>,
-    to: Option<Neo4jType>,
+    annotation: Option<TypeAnnotation>,
+}
+
+enum TypeAnnotation {
+    Single(Neo4jType),
+    Transition { from: Neo4jType, to: Neo4jType },
 }
 
 impl fmt::Display for Change {
@@ -287,10 +308,10 @@ impl fmt::Display for Change {
         if let Some(name) = property {
             write!(f, ".{name}")?;
         }
-        match (self.from, self.to) {
-            (Some(ty), None) | (None, Some(ty)) => write!(f, " · {ty}"),
-            (Some(from), Some(to)) if from != to => write!(f, " · {from} → {to}"),
-            _ => Ok(()),
+        match self.annotation {
+            Some(TypeAnnotation::Single(ty)) => write!(f, " · {ty}"),
+            Some(TypeAnnotation::Transition { from, to }) => write!(f, " · {from} → {to}"),
+            None => Ok(()),
         }
     }
 }
@@ -368,8 +389,16 @@ fn changes(before: Option<&GraphModel>, draft: &GraphModel) -> Vec<Change> {
             operation,
             target: target.clone(),
             node_label,
-            from: old.and_then(Definition::property_type),
-            to: new.and_then(Definition::property_type),
+            annotation: match (
+                old.and_then(Definition::property_type),
+                new.and_then(Definition::property_type),
+            ) {
+                (Some(ty), None) | (None, Some(ty)) => Some(TypeAnnotation::Single(ty)),
+                (Some(from), Some(to)) if from != to => {
+                    Some(TypeAnnotation::Transition { from, to })
+                }
+                _ => None,
+            },
         });
     }
     changes
@@ -410,15 +439,24 @@ mod tests {
         assert_eq!(versions[0].archived, "2026-12-17 17:06:12.302");
         assert_eq!(versions[1].archived, "2026-12-17 17:06:12.301");
         assert_eq!(versions[2].archived, "2026-12-16 17:06:12.301");
-        assert_eq!(versions[0].name, "Relatitor basic fixture");
-        assert_eq!(versions[0].version, "1.0.1");
+        let metadata = versions[0].metadata.as_ref().unwrap();
+        assert_eq!(metadata.name.as_deref(), Some("Relatitor basic fixture"));
+        assert_eq!(metadata.id.as_deref(), Some("relatitor-basic"));
+        assert_eq!(metadata.version.as_deref(), Some("1.0.1"));
+        assert_eq!(metadata, &Document::parse(&project).unwrap().metadata());
         assert_eq!(
-            versions[0].summary.as_deref(),
-            Some("Added node Project · 1 more")
+            versions[0].comparison,
+            RevisionComparison::Available {
+                summary: "Added node Project · 1 more".into(),
+                current_absent: false,
+            }
         );
         assert_eq!(
-            versions[1].summary.as_deref(),
-            Some("Same model as current")
+            versions[1].comparison,
+            RevisionComparison::Available {
+                summary: "Same model as current".into(),
+                current_absent: false,
+            }
         );
         // Even identical documents with an identical timestamp are distinct.
         archive(17, 302, &project);
@@ -430,11 +468,35 @@ mod tests {
         archive(17, 303, invalid);
         let mixed = history(&settings, &id, Some(SOURCE)).unwrap();
         assert_eq!(mixed[0].document, invalid);
-        assert!(mixed[0].summary.is_none());
-        assert!(mixed[1].summary.is_some());
+        let problems = Document::parse(invalid).unwrap_err();
+        assert_eq!(
+            mixed[0].comparison,
+            RevisionComparison::InvalidArchive {
+                problems: problems.clone(),
+                current_problems: None,
+            }
+        );
+        assert_eq!(mixed[0].metadata, None);
         let unavailable = history(&settings, &id, Some(invalid)).unwrap();
-        assert!(unavailable.iter().all(|row| row.summary.is_none()));
-        assert_eq!(unavailable[1].version, "1.0.1");
+        assert_eq!(
+            unavailable[0].comparison,
+            RevisionComparison::InvalidArchive {
+                problems: problems.clone(),
+                current_problems: Some(Arc::from(problems.clone())),
+            }
+        );
+        assert_eq!(
+            unavailable[1].comparison,
+            RevisionComparison::InvalidCurrent(Arc::from(problems))
+        );
+        assert_eq!(unavailable[1].metadata, versions[0].metadata);
+        assert!(matches!(
+            history(&settings, &id, None).unwrap()[1].comparison,
+            RevisionComparison::Available {
+                current_absent: true,
+                ..
+            }
+        ));
     }
 
     #[test]

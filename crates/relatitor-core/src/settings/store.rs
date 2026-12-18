@@ -583,11 +583,11 @@ impl SettingsStore {
             return Ok(Vec::new());
         }
         let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-        let mut versions = model::read_versions(&session, id).map_err(SettingsError::Engine)?;
+        let mut versions = model::read_versions(&session, id)?;
         if versions.len() < MAX_ONTOLOGY_VERSIONS
             && let Some(old) = id.path_only()
         {
-            versions.extend(model::read_versions(&session, &old).map_err(SettingsError::Engine)?);
+            versions.extend(model::read_versions(&session, &old)?);
             versions.truncate(MAX_ONTOLOGY_VERSIONS);
         }
         Ok(versions)

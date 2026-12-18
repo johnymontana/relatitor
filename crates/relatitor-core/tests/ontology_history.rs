@@ -111,3 +111,54 @@ fn a_lock_or_disabled_history_preserves_the_original_without_phantom_versions() 
     assert_eq!(load(&id), Some(original));
     assert!(settings.ontology_versions(&id).unwrap().is_empty());
 }
+
+#[test]
+fn history_filters_other_store_rows_and_reports_malformed_matching_rows() {
+    use relate::Value;
+    use relatitor_core::settings::SettingsError;
+    use std::collections::BTreeMap;
+
+    let temp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::at(temp.path());
+    let id = new_store(&temp, "selected.rl");
+    let options = RunOptions::background();
+    review(None, SOURCE)
+        .confirm(&id, &settings, options)
+        .unwrap();
+    let original = load(&id).unwrap();
+    review(Some(&original), &original.replace("A person.", "Changed."))
+        .confirm(&id, &settings, options)
+        .unwrap();
+    let modify = |statement| {
+        let db = relate::Database::open(settings.store_path().to_str().unwrap()).unwrap();
+        db.connect()
+            .unwrap()
+            .query_with_params(
+                statement,
+                BTreeMap::from([
+                    ("key".into(), Value::String(id.key().into())),
+                    (
+                        "path".into(),
+                        Value::String(id.path.to_string_lossy().as_ref().into()),
+                    ),
+                ]),
+            )
+            .unwrap();
+    };
+    modify(
+        "CREATE (d:Database {key:$key, path:'/other.rl'})
+            CREATE (d)-[:HAS_ONTOLOGY_VERSION]->(:OntologyVersion {seq:2})",
+    );
+    let versions = settings.ontology_versions(&id).unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].document, original);
+
+    modify(
+        "MATCH (:Database {key:$key, path:$path})-[:HAS_ONTOLOGY_VERSION]->(v)
+            SET v.document = 42",
+    );
+    assert!(matches!(
+        ontology::history(&settings, &id, Some(&original)),
+        Err(SettingsError::Decode("ontology history revision fields"))
+    ));
+}

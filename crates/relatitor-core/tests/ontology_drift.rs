@@ -215,3 +215,36 @@ nodes:
     assert_eq!(report.findings.len(), 1, "{report:?}");
     assert!(report.findings[0].message.contains("founded"));
 }
+
+#[test]
+fn drift_uses_canonical_tokens_and_dimensions_and_rejects_unknown_types() {
+    let (_tmp, session) = fixture(&[
+        "CREATE (:Person {name:'Kit', unrestricted:42, location:'here', embedding:'text'})",
+    ]);
+    let definition = "      unrestricted: {}
+      location:
+        type: ZONED DATETIME
+      embedding:
+        type: VECTOR<FLOAT32>
+        dimension: 4
+";
+    let document = doc(definition);
+    let report = run(&session, Some(document.clone()));
+    assert_eq!(report.findings.len(), 2, "{report:?}");
+    for token in ["expected ZONED DATETIME", "expected VECTOR<FLOAT32>(4)"] {
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.message.contains(token))
+        );
+    }
+    assert_eq!(
+        document.model().nodes["p"].properties["embedding"].dimension,
+        Some(4),
+    );
+    let invalid = document
+        .source()
+        .replace("ZONED DATETIME", "UNSUPPORTED_TYPE");
+    assert!(Document::parse(invalid).is_err());
+}

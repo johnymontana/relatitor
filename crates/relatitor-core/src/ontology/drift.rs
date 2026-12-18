@@ -200,9 +200,8 @@ fn endpoint<'a>(model: &'a GraphModel, end: &'a RelationshipTarget) -> Vec<&'a s
     labels
 }
 
-pub(crate) fn expected(property: &Property) -> String {
-    let name = serde_json::to_value(property.r#type).unwrap_or_default();
-    let name = name.as_str().unwrap_or("ANY");
+fn expected(property: &Property) -> String {
+    let name = property.r#type.as_str();
     if let Some(n) = property.dimension {
         format!("{name}({n})")
     } else {

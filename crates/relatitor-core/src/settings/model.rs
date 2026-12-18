@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use super::SettingsError;
 use super::app::{AppSettings, Guardrails, ModelChoice, ModelProvider, ThemeChoice};
 use super::database::{
     AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
@@ -1136,31 +1137,49 @@ const TRIM_VERSIONS: &str = "MATCH (:Database {key: $key})-[:HAS_ONTOLOGY_VERSIO
 pub(super) fn read_versions(
     session: &dyn Rows,
     id: &StoreIdentity,
-) -> Result<Vec<(String, OntologyVersion)>, SessionError> {
+) -> Result<Vec<(String, OntologyVersion)>, SettingsError> {
     let mut params = key_params(id);
     params.insert("keep".into(), Value::Integer(MAX_ONTOLOGY_VERSIONS as i64));
-    let rows = session.rows(READ_VERSIONS, params)?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| {
-            let [path, store_id, seq, at, document] = row.as_slice() else {
-                return None;
-            };
-            if !same_store(id, path, store_id) {
-                return None;
-            }
-            // Sequence numbers are local to a settings key. A history can
-            // include rows from both a store id and its path-only predecessor.
-            let key = format!("{}-{}", id.key(), int(seq)?);
-            Some((
-                key,
-                OntologyVersion {
-                    at: time_from_millis(int(at)?),
-                    document: text(document)?,
-                },
-            ))
-        })
-        .collect())
+    let rows = session
+        .rows(READ_VERSIONS, params)
+        .map_err(SettingsError::Engine)?;
+    let mut versions = Vec::new();
+    for row in rows {
+        let [
+            path @ Value::String(_),
+            store_id @ (Value::String(_) | Value::Null),
+            ..,
+        ] = row.as_slice()
+        else {
+            return Err(SettingsError::Decode("ontology history store identity"));
+        };
+        if !same_store(id, path, store_id) {
+            continue;
+        }
+        let [
+            _,
+            _,
+            Value::Integer(seq),
+            Value::Integer(at),
+            Value::String(document),
+        ] = row.as_slice()
+        else {
+            return Err(SettingsError::Decode("ontology history revision fields"));
+        };
+        if chrono::DateTime::from_timestamp_millis(*at).is_none() {
+            return Err(SettingsError::Decode("ontology history archive timestamp"));
+        }
+        // Sequence numbers are local to a settings key. A history can
+        // include rows from both a store id and its path-only predecessor.
+        versions.push((
+            format!("{}-{seq}", id.key()),
+            OntologyVersion {
+                at: time_from_millis(*at),
+                document: document.clone(),
+            },
+        ));
+    }
+    Ok(versions)
 }
 
 /// Allocate sequence numbers under the writer lease. Wall clocks can move
