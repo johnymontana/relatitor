@@ -3,7 +3,7 @@
 use super::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell};
 use crate::{
     icons::Icon,
-    shell::{StatusMessage, tabs::query::ResultView},
+    shell::{StatusMessage, inspector::fields::PropertyCheck, tabs::query::ResultView},
     ui::pill::PillTone,
 };
 use gpui::{AppContext as _, Context, Window, actions};
@@ -602,7 +602,7 @@ impl Shell {
             }
         };
         if !preview {
-            self.check_canvas_candidate(id, candidate, form.position, false, window, cx);
+            self.check_canvas_candidate(id, candidate, form.position, None, window, cx);
             return;
         }
         let Some(session) = db.session() else {
@@ -664,7 +664,7 @@ impl Shell {
         id: DatabaseId,
         candidate: Stage,
         position: Option<Point>,
-        property: bool,
+        property: Option<PropertyCheck>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -686,7 +686,6 @@ impl Shell {
         cx.spawn_in(window, async move |this, cx| {
             let checked = job.await;
             this.update_in(cx, |s, window, cx| {
-                let current = !property || s.property_target_current(id);
                 let Some(lease) = s.edits.0.get_mut(&id) else {
                     return;
                 };
@@ -699,7 +698,7 @@ impl Shell {
                     return;
                 }
                 lease.canvas.checking = None;
-                if !current || lease.review.busy || lease.stage.revision() != revision {
+                if lease.review.busy || lease.stage.revision() != revision {
                     return;
                 }
                 let refusal = match checked {
@@ -710,10 +709,18 @@ impl Shell {
                         .map(|p| p.description()),
                     Err(e) => Some(e.to_string()),
                 };
+                if let Some(check) = property {
+                    s.finish_property_check(
+                        id,
+                        check,
+                        refusal.map_or(Ok(candidate), Err),
+                        op,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 if let Some(why) = refusal {
-                    if property {
-                        s.property_check_failed(id, &why, window, cx);
-                    }
                     s.set_notice(op, Some(StatusMessage::warning(why)), cx);
                     return;
                 }
@@ -730,10 +737,7 @@ impl Shell {
                     lease.canvas.positions.insert(temporary, p);
                 }
                 lease.stage = candidate;
-                if property {
-                    s.close_property_target(id);
-                    window.focus(&s.focus_handle, cx);
-                } else if let Some(
+                if let Some(
                     change @ (Change::CreateNode { .. } | Change::CreateRelationship { .. }),
                 ) = lease.stage.changes().last()
                 {

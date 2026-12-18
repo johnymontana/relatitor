@@ -1,7 +1,7 @@
 //! One open editor belongs to one selection. Preview and Stage both validate
 //! against the current element and the stage, including changes made by undo.
 
-use super::{Element, Field, Shell};
+use super::{Editing, Element, Field, Shell};
 use crate::{
     shell::tabs::system_first_weekday,
     theme::ActiveTheme,
@@ -13,10 +13,10 @@ use crate::{
         text_input::{InputEvent, TextInput},
     },
 };
-use gpui::{App, Context, Div, Entity, Focusable, Subscription, Window, div, prelude::*};
+use gpui::{App, Context, Div, Entity, EntityId, Focusable, Subscription, Window, div, prelude::*};
 use relatitor_core::{
     edit::{
-        Change, Target,
+        Change, Stage, Target,
         fields::{Changes, Kind, editable, warning},
     },
     explore::calendar::today,
@@ -52,32 +52,106 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(element) = self.inspector.get(id).and_then(Element::read) else {
+        let Some(state) = self.inspector.get_mut(id) else {
             return;
         };
-        let Some(stage) = self.edits.stage(id) else {
+        if matches!(state.editing, Editing::Graph(_)) {
+            self.edit_graph_field(id, field, window, cx);
+            return;
+        }
+        let (Some(element), Some(stage)) = (Element::stored(&state.details), self.edits.stage(id))
+        else {
             return;
         };
-        let changes = Changes::for_target(stage, element.target);
-        if changes.deleted {
-            return;
+        if let Some(form) = Form::open(id, field, element, stage, window, cx) {
+            state.editing = Editing::Inline(form);
+            cx.notify();
         }
-        let label = matches!(field, Field::NewLabel);
-        if label && !matches!(element.target, Target::Node(_)) {
-            return;
+    }
+
+    fn field_form(&mut self, id: DatabaseId) -> Option<&mut Form> {
+        match &mut self.inspector.get_mut(id)?.editing {
+            Editing::Idle => None,
+            Editing::Inline(form) => Some(form),
+            Editing::Graph(panel) => panel.form.as_mut(),
         }
-        let (kind, text, lon) = match &field {
-            Field::Property(name) => {
-                let Some(value) = changes
-                    .property(element.properties, name)
-                    .filter(|v| editable(v))
+    }
+
+    fn stage_field(
+        &mut self,
+        id: DatabaseId,
+        owner: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(state) = self.inspector.get_mut(id) else {
+            return;
+        };
+        match &state.editing {
+            Editing::Idle => {}
+            Editing::Graph(_) => self.submit_graph_field(id, owner, window, cx),
+            Editing::Inline(form) => {
+                let (Some(element), Some(stage)) =
+                    (Element::stored(&state.details), self.edits.stage_mut(id))
                 else {
                     return;
                 };
+                if let Some(change) = form.change(owner, &element, stage, cx) {
+                    stage.push(change);
+                    state.editing = Editing::Idle;
+                    window.focus(&self.focus_handle, cx);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn choose_field_kind(
+        &mut self,
+        id: DatabaseId,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.field_form(id) else {
+            return;
+        };
+        form.kind = kind;
+        form.calendar = false;
+        if kind == Kind::Boolean && kind.parse(form.value.read(cx).text(), "").is_err() {
+            form.value.update(cx, |v, cx| v.set_text("false", cx));
+        }
+        form.focus_value(window, cx);
+        cx.notify();
+    }
+}
+
+impl Form {
+    pub(super) fn open(
+        id: DatabaseId,
+        field: Field,
+        element: Element,
+        stage: &Stage,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) -> Option<Self> {
+        let changes = Changes::for_target(stage, element.target);
+        if changes.deleted {
+            return None;
+        }
+        let label = matches!(field, Field::NewLabel);
+        if label && !matches!(element.target, Target::Node(_)) {
+            return None;
+        }
+        let (kind, text, lon) = match &field {
+            Field::Property(name) => {
+                let value = changes
+                    .property(element.properties, name)
+                    .filter(|v| editable(v))?;
                 Kind::initial(value)
             }
             Field::NewLabel | Field::NewProperty => (Kind::Text, String::new(), String::new()),
-            Field::Label(_) => return,
+            Field::Label(_) => return None,
         };
         let key = cx.new(|cx| {
             TextInput::new(cx).placeholder(if label { "Label name" } else { "Property name" })
@@ -88,6 +162,7 @@ impl Shell {
         let picker = cx.new(|cx| {
             DatePicker::new("inspector-field-date", cursor, system_first_weekday(), cx).day_only()
         });
+        let owner = value.entity_id();
         let mut subscriptions = Vec::new();
         for input in [&key, &value, &longitude] {
             subscriptions.push(cx.subscribe_in(
@@ -95,16 +170,14 @@ impl Shell {
                 window,
                 move |shell, _, event, window, cx| match event {
                     InputEvent::Changed => {
-                        if let Some(panel) = shell
-                            .inspector
-                            .get_mut(id)
-                            .and_then(|state| state.property_target.as_mut())
+                        if let Some(state) = shell.inspector.get_mut(id)
+                            && let Editing::Graph(panel) = &mut state.editing
                         {
-                            panel.error = None;
+                            panel.field_changed(owner);
                         }
                         cx.notify();
                     }
-                    InputEvent::Submitted => shell.stage_field(id, window, cx),
+                    InputEvent::Submitted => shell.stage_field(id, owner, window, cx),
                 },
             ));
         }
@@ -112,6 +185,7 @@ impl Shell {
             cx.subscribe_in(&picker, window, move |shell, _, event, window, cx| {
                 if let DatePickerEvent::Chosen((date, _)) = event
                     && let Some(form) = shell.field_form(id)
+                    && form.owner() == owner
                 {
                     let text = form.kind.with_date(form.value.read(cx).text(), *date);
                     form.value.update(cx, |v, cx| v.set_text(&text, cx));
@@ -138,71 +212,29 @@ impl Shell {
         } else {
             window.focus(&form.key.focus_handle(cx), cx);
         }
-        if let Some(state) = self.inspector.get_mut(id) {
-            state.form = Some(form);
+        Some(form)
+    }
+
+    pub(super) fn owner(&self) -> EntityId {
+        self.value.entity_id()
+    }
+
+    pub(super) fn change(
+        &self,
+        owner: EntityId,
+        element: &Element,
+        stage: &Stage,
+        cx: &App,
+    ) -> Option<Change> {
+        if self.owner() != owner {
+            return None;
         }
-        cx.notify();
-    }
-
-    fn field_form(&mut self, id: DatabaseId) -> Option<&mut Form> {
-        self.inspector.get_mut(id)?.form.as_mut()
-    }
-
-    fn stage_field(&mut self, id: DatabaseId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.inspector.get(id) else {
-            return;
-        };
-        let (Some(element), Some(form), Some(stage)) =
-            (Element::read(state), &state.form, self.edits.stage_mut(id))
-        else {
-            return;
-        };
         let changes = Changes::for_target(stage, element.target);
-        if let Ok((change, _)) = form.proposal(&element, &changes, cx) {
-            if let Some(panel) = &state.property_target {
-                if !self.property_target_current(id)
-                    || self.canvas_checking(id)
-                    || element.target != panel.target
-                {
-                    return;
-                }
-                let mut candidate = self.edits.stage(id).unwrap().clone();
-                candidate.push(change);
-                window.focus(&panel.focus, cx);
-                self.check_canvas_candidate(id, candidate, None, true, window, cx);
-                cx.notify();
-                return;
-            }
-            stage.push(change);
-            window.focus(&self.focus_handle, cx);
-            if let Some(state) = self.inspector.get_mut(id) {
-                state.form = None;
-            }
-            cx.notify();
-        }
+        self.proposal(element, &changes, cx)
+            .ok()
+            .map(|(change, _)| change)
     }
 
-    fn choose_field_kind(
-        &mut self,
-        id: DatabaseId,
-        kind: Kind,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(form) = self.field_form(id) else {
-            return;
-        };
-        form.kind = kind;
-        form.calendar = false;
-        if kind == Kind::Boolean && kind.parse(form.value.read(cx).text(), "").is_err() {
-            form.value.update(cx, |v, cx| v.set_text("false", cx));
-        }
-        form.focus_value(window, cx);
-        cx.notify();
-    }
-}
-
-impl Form {
     pub(super) fn focus_value(&self, window: &mut Window, cx: &mut Context<Shell>) {
         if self.kind == Kind::Boolean {
             window.focus(&self.boolean, cx);
@@ -298,6 +330,7 @@ impl Form {
         if !matches!(self.field, Field::NewLabel) {
             body = body.child(self.value_editor(id, cx));
         }
+        let owner = self.owner();
         let result = self.proposal(element, changes, cx);
         let disabled = result.is_err();
         let message = match result {
@@ -331,7 +364,7 @@ impl Form {
                             .kind(ButtonKind::Primary)
                             .disabled(disabled)
                             .on_click(cx.listener(move |shell, _, window, cx| {
-                                shell.stage_field(id, window, cx)
+                                shell.stage_field(id, owner, window, cx)
                             })),
                     ),
                 ),

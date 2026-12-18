@@ -1821,8 +1821,7 @@ fn wait_for_canvas(
     redraw(shell, cx);
 }
 
-fn wait_for_properties(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
-    wait_for_canvas(shell, cx, |s| s.property_target_current(id));
+fn wait_for_inspector(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
     let started = Instant::now();
     while shell.read_with(cx, |s, cx| s.inspector.get(id).unwrap().is_busy(cx)) {
         cx.executor().advance_clock(POLL_INTERVAL);
@@ -1831,6 +1830,11 @@ fn wait_for_properties(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTes
         std::thread::sleep(Duration::from_millis(5));
     }
     redraw(shell, cx);
+}
+
+fn wait_for_properties(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    wait_for_canvas(shell, cx, |s| s.property_target_current(id));
+    wait_for_inspector(shell, id, cx);
     let bounds = cx
         .debug_bounds("graph-property-panel")
         .expect("property editor");
@@ -1864,6 +1868,20 @@ fn open_properties(
     cx.run_until_parked();
     assert!(shell.read_with(cx, |s, _| s.property_target_current(id)));
     wait_for_properties(shell, id, cx);
+}
+
+fn replace_and_submit(text: &str, cx: &mut VisualTestContext) {
+    use crate::shell::tests::press;
+    press(
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+        cx,
+    );
+    cx.simulate_input(text);
+    press("enter", cx);
 }
 
 #[gpui::test]
@@ -1980,16 +1998,7 @@ fn property_target_keyboard_edits_and_cancel(cx: &mut TestAppContext) {
         press("tab tab tab tab tab", cx);
         assert_eq!(focused_label(cx), "Edit id · INTEGER · 0");
         press("enter", cx);
-        press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
-        cx.simulate_input("1");
-        press("enter", cx);
+        replace_and_submit("1", cx);
         wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
         assert!(cx.debug_bounds("property-rejected").is_some());
         assert_eq!(query_graph(&shell, id, cx).selection(), &chosen);
@@ -2014,6 +2023,118 @@ fn property_target_keyboard_edits_and_cancel(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn property_target_replaces_inline_and_ignores_superseded_checks(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::edit::{Change, Stage, Target as EditTarget, canvas};
+    use relatitor_core::result::{Map, Value};
+
+    const PEOPLE: &str = "MATCH (p:Person) RETURN p LIMIT 3";
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(theme, cx));
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        run(&shell, id, PEOPLE, RunKind::Run, cx);
+
+        select_on_page(&shell, id, Selection::of_nodes(["21"]), cx);
+        wait_for_inspector(&shell, id, cx);
+        let inline = |cx: &mut VisualTestContext| {
+            let bounds = cx.debug_bounds("inspector-edit-age").unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("inspector-stage").is_some());
+        };
+        inline(cx);
+        press("enter", cx);
+        shell.read_with(cx, |s, _| {
+            let stage = s.edits.stage(id).unwrap();
+            assert_eq!(stage.at(0).unwrap().description(), "Set age on node #21");
+        });
+        inline(cx);
+
+        // Inspect a different node before the read can finish. Neither the
+        // previous inline form nor the query's partial row supplies a form.
+        let person = Target::Node { id: "20".into() };
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_property_target(id, person.clone(), window, cx);
+                let state = s.inspector.get(id).unwrap();
+                assert!(state.is_busy(cx));
+                assert!(state.property_check().is_none());
+            })
+        });
+        wait_for_properties(&shell, id, cx);
+        assert!(cx.debug_bounds("inspector-stage").is_none());
+        press("tab enter", cx);
+        let (old, notice) = shell.update(cx, |s, cx| {
+            (
+                s.inspector.get(id).unwrap().property_check().unwrap(),
+                s.begin_notice(id, cx).unwrap(),
+            )
+        });
+
+        // The same target and stage revision in a new result still belong to
+        // a new form. Deliver both kinds of late reply deterministically.
+        run(&shell, id, PEOPLE, RunKind::Run, cx);
+        open_properties(&shell, id, person, cx);
+        press("tab enter", cx);
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.finish_property_check(id, old, Err("late".into()), notice, window, cx);
+            })
+        });
+        redraw(&shell, cx);
+        assert!(cx.debug_bounds("property-rejected").is_none());
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.finish_property_check(id, old, Ok(Stage::new()), notice, window, cx);
+            })
+        });
+        cx.simulate_input("active");
+        press("enter", cx);
+        assert!(cx.debug_bounds("inspector-field-message").is_some());
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+        press("escape", cx);
+
+        let pending = shell.update(cx, |s, cx| {
+            let node = s.edits.stage_mut(id).unwrap().create_node(
+                vec!["Place".into()],
+                Map::from([("name".into(), Value::String("Denver".into()))]),
+            );
+            cx.notify();
+            node
+        });
+        cx.run_until_parked();
+        open_properties(
+            &shell,
+            id,
+            Target::Node {
+                id: canvas::graph_id(pending),
+            },
+            cx,
+        );
+        assert!(cx.debug_bounds("property-edit-name").is_some());
+        assert!(cx.debug_bounds("property-edit-age").is_none());
+        press("tab tab tab enter", cx);
+        replace_and_submit("Boulder", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        assert!(shell.read_with(cx, |s, _| matches!(
+            s.edits.stage(id).unwrap().changes().last(),
+            Some(Change::SetProperty { target: EditTarget::Node(n), key, value: Value::String(value) })
+                if *n == pending && key == "name" && value == "Boulder"
+        )));
+    }
+}
+
+#[gpui::test]
 fn property_target_relationship_and_vectors(cx: &mut TestAppContext) {
     use crate::shell::tests::press;
     use relatitor_core::result::Value;
@@ -2031,16 +2152,7 @@ fn property_target_relationship_and_vectors(cx: &mut TestAppContext) {
     assert!(tree.contains(&format!("WORKS_AT · relationship #{rel}")));
     assert!(tree.contains("Edit since · INTEGER"));
     press("tab tab tab enter", cx);
-    press(
-        if cfg!(target_os = "macos") {
-            "cmd-a"
-        } else {
-            "ctrl-a"
-        },
-        cx,
-    );
-    cx.simulate_input("2020");
-    press("enter", cx);
+    replace_and_submit("2020", cx);
     wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
     shell.read_with(cx, |s, _| {
         let stage = s.edits.stage(id).unwrap();

@@ -4,6 +4,7 @@
 mod form;
 mod graph;
 
+pub(in crate::shell) use graph::PropertyCheck;
 pub(super) use graph::{GraphProperty, property_panel};
 
 use gpui::{Context, Div, Window, actions, div, prelude::*};
@@ -21,7 +22,7 @@ use std::rc::Rc;
 use super::{
     Shell,
     node::{PropertyCell, property_row},
-    state::{Details, InspectorState},
+    state::{Details, Editing, InspectorState},
 };
 use crate::{
     icons::Icon,
@@ -66,17 +67,8 @@ struct Element<'a> {
 }
 
 impl<'a> Element<'a> {
-    fn read(state: &'a InspectorState) -> Option<Self> {
-        if let Some(panel) = &state.property_target
-            && let Some(properties) = &panel.pending
-        {
-            return Some(Self {
-                target: panel.target,
-                properties,
-                labels: &[],
-            });
-        }
-        match state.details() {
+    fn stored(details: &'a Details) -> Option<Self> {
+        match details {
             Details::Node(d) => Some(Self {
                 target: Target::Node(ElementId::Stored(d.node.id)),
                 properties: &d.node.properties,
@@ -131,7 +123,8 @@ impl Shell {
         let Some(element) = self
             .inspector
             .get(id)
-            .and_then(Element::read)
+            .filter(|state| !matches!(state.editing, Editing::Graph(_)))
+            .and_then(|state| Element::stored(state.details()))
             .filter(|e| e.target == target)
         else {
             return;
@@ -170,7 +163,7 @@ impl Shell {
             _ => return,
         }
         if let Some(state) = self.inspector.get_mut(id) {
-            state.form = None;
+            state.editing = Editing::Idle;
         }
         cx.notify();
     }
@@ -188,7 +181,7 @@ pub(super) fn render(
     if db.mode() != Mode::Editing {
         return None;
     }
-    let element = Element::read(state)?;
+    let element = Element::stored(state.details())?;
     let changes = Changes::for_target(shell.edits.stage(id)?, element.target);
     let theme = cx.theme().clone();
     let mut panel = div()
@@ -199,7 +192,7 @@ pub(super) fn render(
     if changes.deleted {
         return Some(panel.child(super::note("Staged for deletion.", &theme)));
     }
-    if let Some(form) = &state.form {
+    if let Editing::Inline(form) = &state.editing {
         return Some(panel.child(form.render(id, &element, &changes, cx)));
     }
     let is_node = matches!(element.target, Target::Node(_));
@@ -416,7 +409,7 @@ fn controls(
 
 /// Copy what is shown, including a value staged after the last database read.
 pub(super) fn proposed<'a>(shell: &'a Shell, id: DatabaseId, key: &str) -> Option<&'a Value> {
-    let element = Element::read(shell.inspector.get(id)?)?;
+    let element = Element::stored(shell.inspector.get(id)?.details())?;
     let changes = Changes::for_target(shell.edits.stage(id)?, element.target);
     changes.properties.get(key).copied().flatten()
 }
