@@ -5,7 +5,8 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use super::{
-    ConfirmedEdit, Document, GraphModel, Node, Problem, Property, Relationship, commit_checked,
+    ConfirmedEdit, Document, GraphModel, Neo4jType, Node, Problem, Property, Relationship,
+    commit_checked,
 };
 use crate::fleet::{context::OntologyName, references::Origin};
 use crate::session::{RunOptions, SessionError};
@@ -39,7 +40,8 @@ pub fn history(
                 .as_ref()
                 .zip(current.as_ref().ok())
                 .map(|(draft, current)| {
-                    summary(current.as_ref().map(Document::model), draft.model())
+                    let current = current.as_ref().map(Document::model);
+                    summary(&changes(current, draft.model()))
                 });
             Revision {
                 id: key,
@@ -67,25 +69,21 @@ pub fn history(
         .collect())
 }
 
-fn summary(current: Option<&GraphModel>, draft: &GraphModel) -> String {
-    let (details, _) = changes(current, draft);
-    let Some(first) = details.first() else {
+fn summary(changes: &[Change]) -> String {
+    let Some(first) = changes.first() else {
         return "Same model as current".into();
     };
-    // A new node type is more useful than metadata or a generated type id.
-    let mut label = draft
-        .nodes
+    // Prefer the first new node in document order, even when metadata
+    // or a different type comes first in the review's ID order.
+    let mut label = changes
         .iter()
-        .find(|(id, _)| current.is_none_or(|model| !model.nodes.contains_key(*id)))
-        .map(|(id, node)| {
-            format!(
-                "Added node {}",
-                node.labels.identifier.as_ref().unwrap_or(id)
-            )
-        })
-        .unwrap_or_else(|| first.clone());
-    if details.len() > 1 {
-        label.push_str(&format!(" · {} more", details.len() - 1));
+        .filter(|change| change.operation == Operation::Added)
+        .filter_map(|change| change.node_label.as_ref())
+        .min_by_key(|(position, _)| *position)
+        .map(|(_, label)| format!("Added node {label}"))
+        .unwrap_or_else(|| first.to_string());
+    if changes.len() > 1 {
+        label.push_str(&format!(" · {} more", changes.len() - 1));
     }
     label
 }
@@ -114,7 +112,16 @@ impl Review {
     /// parse the chosen history entry as the draft. No writer is acquired.
     pub fn new(original: Option<&str>, draft: Document) -> Result<Self, Vec<Problem>> {
         let stored = original.map(Document::parse).transpose()?;
-        let (changes, groups) = changes(stored.as_ref().map(Document::model), draft.model());
+        let records = changes(stored.as_ref().map(Document::model), draft.model());
+        let mut groups = ChangeGroups::default();
+        for (index, record) in records.iter().enumerate() {
+            match record.operation {
+                Operation::Added => groups.added.push(index),
+                Operation::Changed => groups.changed.push(index),
+                Operation::Removed => groups.removed.push(index),
+            }
+        }
+        let changes = records.iter().map(ToString::to_string).collect();
         // A large, wholly rewritten document may be shown as a coarser
         // replacement once the algorithm's time budget runs out.
         let diff = similar::TextDiff::configure()
@@ -241,7 +248,52 @@ impl std::error::Error for SaveError {}
 
 // Keep keys structured so that e.g. a node and a relationship with the same
 // id, or property names containing punctuation, cannot hide each other.
-type Key = (&'static str, String, Option<String>);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    Metadata,
+    Node(String, Option<String>),
+    Relationship(String, Option<String>),
+}
+
+#[derive(PartialEq)]
+enum Operation {
+    Added,
+    Changed,
+    Removed,
+}
+
+struct Change {
+    operation: Operation,
+    target: Target,
+    // Draft position and caption for a node definition, never its properties.
+    node_label: Option<(usize, String)>,
+    from: Option<Neo4jType>,
+    to: Option<Neo4jType>,
+}
+
+impl fmt::Display for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.operation {
+            Operation::Added => "Added ",
+            Operation::Changed => "Changed ",
+            Operation::Removed => "Removed ",
+        })?;
+        let (kind, id, property) = match &self.target {
+            Target::Metadata => return f.write_str("document metadata"),
+            Target::Node(id, property) => ("node", id, property),
+            Target::Relationship(id, property) => ("relationship", id, property),
+        };
+        write!(f, "{kind} {id}")?;
+        if let Some(name) = property {
+            write!(f, ".{name}")?;
+        }
+        match (self.from, self.to) {
+            (Some(ty), None) | (None, Some(ty)) => write!(f, " · {ty}"),
+            (Some(from), Some(to)) if from != to => write!(f, " · {from} → {to}"),
+            _ => Ok(()),
+        }
+    }
+}
 
 #[derive(PartialEq)]
 enum Definition {
@@ -251,71 +303,76 @@ enum Definition {
     Property(Box<Property>),
 }
 
-fn parts(model: &GraphModel) -> BTreeMap<Key, Definition> {
+impl Definition {
+    fn property_type(&self) -> Option<Neo4jType> {
+        match self {
+            Self::Property(prop) => Some(prop.r#type),
+            _ => None,
+        }
+    }
+}
+
+fn parts(model: &GraphModel) -> BTreeMap<Target, Definition> {
     let mut model = model.clone();
     let mut parts = BTreeMap::new();
     for (id, mut node) in std::mem::take(&mut model.nodes) {
         for (key, prop) in std::mem::take(&mut node.properties) {
             parts.insert(
-                ("node", id.clone(), Some(key)),
+                Target::Node(id.clone(), Some(key)),
                 Definition::Property(Box::new(prop)),
             );
         }
-        parts.insert(("node", id, None), Definition::Node(Box::new(node)));
+        parts.insert(Target::Node(id, None), Definition::Node(Box::new(node)));
     }
     for (id, mut rel) in std::mem::take(&mut model.relationships) {
         for (key, prop) in std::mem::take(&mut rel.properties) {
             parts.insert(
-                ("relationship", id.clone(), Some(key)),
+                Target::Relationship(id.clone(), Some(key)),
                 Definition::Property(Box::new(prop)),
             );
         }
         parts.insert(
-            ("relationship", id, None),
+            Target::Relationship(id, None),
             Definition::Relationship(Box::new(rel)),
         );
     }
-    parts.insert(
-        ("document", "metadata".into(), None),
-        Definition::Metadata(Box::new(model)),
-    );
+    parts.insert(Target::Metadata, Definition::Metadata(Box::new(model)));
     parts
 }
 
-fn changes(before: Option<&GraphModel>, after: &GraphModel) -> (Vec<String>, ChangeGroups) {
+fn changes(before: Option<&GraphModel>, draft: &GraphModel) -> Vec<Change> {
     let before = before.map(parts).unwrap_or_default();
-    let after = parts(after);
+    let after = parts(draft);
     let mut changes = Vec::new();
-    let mut groups = ChangeGroups::default();
-    for key @ (kind, id, name) in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
-        let old = before.get(key);
-        let new = after.get(key);
+    for target in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
+        let old = before.get(target);
+        let new = after.get(target);
         if old == new {
             continue;
         }
-        let mut label = format!("{kind} {id}");
-        if let Some(name) = name {
-            label.push('.');
-            label.push_str(name);
-        }
-        use Definition::Property;
-        let (group, verb) = match (old, new) {
-            (None, _) => (&mut groups.added, "Added"),
-            (_, None) => (&mut groups.removed, "Removed"),
-            _ => (&mut groups.changed, "Changed"),
+        let operation = match (old, new) {
+            (None, _) => Operation::Added,
+            (_, None) => Operation::Removed,
+            _ => Operation::Changed,
         };
-        group.push(changes.len());
-        changes.push(match (old, new) {
-            (None, Some(Property(prop))) | (Some(Property(prop)), None) => {
-                format!("{verb} {label} · {}", prop.r#type)
-            }
-            (Some(Property(from)), Some(Property(to))) if from.r#type != to.r#type => {
-                format!("{verb} {label} · {} → {}", from.r#type, to.r#type)
-            }
-            _ => format!("{verb} {label}"),
+        let node_label = match target {
+            Target::Node(id, None) => draft.nodes.get_full(id).map(|(position, id, node)| {
+                (
+                    position,
+                    node.labels.identifier.as_ref().unwrap_or(id).clone(),
+                )
+            }),
+            _ => None,
+        };
+        changes.push(Change {
+            operation,
+            target: target.clone(),
+            node_label,
+            from: old.and_then(Definition::property_type),
+            to: new.and_then(Definition::property_type),
         });
     }
-    (changes, groups)
+    changes
 }
 
 #[cfg(test)]
@@ -448,7 +505,7 @@ mod tests {
     fn a_review_reports_both_structural_and_line_changes() {
         let original = Document::parse(SOURCE).unwrap();
         let mut edited = original.model().clone();
-        edited.nodes["person"].properties["age"].r#type = super::super::Neo4jType::Float;
+        edited.nodes["person"].properties["age"].r#type = Neo4jType::Float;
         edited.nodes["person"].properties.shift_remove("active");
         edited.relationships["knows"]
             .properties
@@ -477,11 +534,44 @@ mod tests {
         assert_eq!(review.groups().added, [3]);
         assert_eq!(review.groups().changed, [0, 2]);
         assert_eq!(review.groups().removed, [1, 4]);
+        assert_eq!(
+            summary(&changes(Some(original.model()), &edited)),
+            "Changed node city · 4 more"
+        );
+    }
+
+    #[test]
+    fn history_prefers_the_first_new_node_in_document_order_over_metadata() {
+        let original = Document::parse(SOURCE).unwrap();
+        let source = SOURCE.replace("version: 1.0.0", "version: 1.0.1").replace(
+            "nodes:",
+            "nodes:\n  z:\n    label: Project\n  a:\n    label: Account",
+        );
+        let draft = Document::parse(source).unwrap();
+        let mut model = draft.model().clone();
+        let review = Review::new(Some(SOURCE), draft).unwrap();
+        assert_eq!(
+            review.changes(),
+            ["Changed document metadata", "Added node a", "Added node z"]
+        );
+        assert_eq!(review.groups().changed, [0]);
+        assert_eq!(review.groups().added, [1, 2]);
+        assert!(review.groups().removed.is_empty());
+        let describe = |model: &GraphModel| summary(&changes(Some(original.model()), model));
+        assert_eq!(describe(&model), "Added node Project · 2 more");
+        model.nodes["z"].labels.identifier = None;
+        assert_eq!(describe(&model), "Added node z · 2 more");
     }
 
     #[test]
     fn ontology_targets_count_a_first_document_as_additions_only() {
-        let review = Review::new(None, Document::parse(SOURCE).unwrap()).unwrap();
+        let draft = Document::parse(SOURCE).unwrap();
+        assert_eq!(
+            summary(&changes(None, draft.model())),
+            "Added node Person · 17 more"
+        );
+        let review = Review::new(None, draft).unwrap();
+        assert_eq!(review.changes()[0], "Added document metadata");
         assert_eq!(
             review.groups().added,
             (0..review.changes().len()).collect::<Vec<_>>()
