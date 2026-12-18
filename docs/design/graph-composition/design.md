@@ -70,6 +70,8 @@ The tab opens as `Composed · 3 stores`, coloured by status. The base is Ada, re
 - **ADR-0009 / ADR-0047:** Rust owns the graph and the page is a view. One graph surface per open database, so a composed graph is treated as one open database.
 - The agent-context design (`../agent-context-fleet/design.md`) listed "a merged graph" as out of scope for that workflow. This design is where that work goes.
 
+The decision is recorded in [ADR-0057](../../adr/ADR/0057-composing-stores-explicit-provenance-tagged-identity.md), which amends ADR-0039.
+
 ## Open questions
 
 Every product question is settled. These need code to answer and become `research` nodes in `/gbuild:plan`:
