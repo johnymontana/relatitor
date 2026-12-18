@@ -233,6 +233,55 @@ fn close_releases_the_store_for_a_writer_process() {
     drop(WriterProcess::hold(&path));
 }
 
+#[test]
+fn only_the_original_store_matches_the_editing_session() {
+    use relatitor_core::fleet::{Registry, Sources, Status};
+
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("exporter.rl");
+    let other = dir.path().join("other").join("exporter.rl");
+    std::fs::create_dir(other.parent().unwrap()).unwrap();
+    build_people(&local);
+    build_people(&other);
+    let mut workspace = Workspace::new();
+    let id = open(&mut workspace, &local);
+    let editor = workspace
+        .begin_session_change(id)
+        .unwrap()
+        .enter_edit()
+        .unwrap();
+    assert!(workspace.finish_open(id, Ok(editor)).is_none());
+    let scan = |path: &Path| {
+        let row = Registry::default()
+            .scan(&Sources {
+                recents: vec![path.to_owned()],
+                ..Default::default()
+            })
+            .rows
+            .pop()
+            .unwrap();
+        assert_eq!(row.status, Status::WriterActive);
+        row
+    };
+    let before = scan(&local);
+    let session = workspace.get(id).unwrap().session().unwrap();
+    assert!(before.matches_writer(session));
+    let _external = WriterProcess::hold(&other);
+    let external = scan(&other);
+    assert_eq!(before.name(), external.name());
+    assert!(!external.matches_writer(session));
+
+    #[cfg(unix)]
+    {
+        std::fs::rename(&local, dir.path().join("moved.rl")).unwrap();
+        std::fs::rename(&other, &local).unwrap();
+        let replacement = scan(&local);
+        assert!(!replacement.same_store(&before));
+        assert!(!replacement.matches_writer(session));
+        assert!(before.refreshed(None).is_err());
+    }
+}
+
 /// The other half of the release test. When the environment variable names a
 /// store, this opens it as its writer, says so on stdout, and holds it until its
 /// stdin closes. Run on its own it does nothing.

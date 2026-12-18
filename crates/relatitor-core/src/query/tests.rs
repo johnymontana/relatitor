@@ -356,6 +356,24 @@ fn result(rows: Vec<Vec<Value>>, total: u64) -> ResultSet {
 }
 
 #[test]
+fn last_result_compares_typed_inputs_including_invalid_edits() {
+    let request = QueryRequest {
+        statement: "RETURN $x".into(),
+        params: Params::from([("x".into(), Value::Integer(3))]),
+        kind: RunKind::Run,
+        options: QueryGuardrails::default().run_options(),
+    };
+    let matches = |kind, text| {
+        request.matches_editor("RETURN $x", &[row("$x", kind, text)], &request.options)
+    };
+    assert!(matches(ParamKind::Integer, " 3 "));
+    assert!(!matches(ParamKind::String, "3"));
+    assert!(!matches(ParamKind::Integer, "4"));
+    assert!(!matches(ParamKind::Integer, "invalid"));
+    assert!(!matches(ParamKind::Integer, ""));
+}
+
+#[test]
 fn the_summary_counts_distinct_nodes_and_relationships() {
     let set = result(
         vec![

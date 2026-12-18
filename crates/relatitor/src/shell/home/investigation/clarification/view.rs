@@ -1,6 +1,12 @@
 //! Show the original locally, then the exact three values to copy.
 use super::super::view::control;
 use super::*;
+use crate::icons::Icon;
+use crate::ui::{
+    pill::Pill,
+    popover::{Popover, popover_panel},
+};
+use gpui::Focusable;
 
 fn field(selector: &'static str, title: &'static str, input: &Entity<TextInput>) -> Div {
     column()
@@ -26,7 +32,7 @@ impl Form {
     pub(in crate::shell::home::investigation) fn render(
         &self,
         shell: &Entity<Shell>,
-        cx: &App,
+        cx: &mut Context<Shell>,
     ) -> Div {
         let path = self.task.origin().path().display();
         let title = row()
@@ -39,9 +45,7 @@ impl Form {
                 false,
                 |s, _| {
                     if let Some(tab) = s.fleet.investigation_mut() {
-                        if let Some(job) = tab.job.take() {
-                            job.cancel();
-                        }
+                        tab.cancel_check();
                         tab.page = Page::Compare;
                         tab.notice = None;
                     }
@@ -52,17 +56,23 @@ impl Form {
                 .debug_selector(|| "clarification-task".into())
                 .child(format!("Original task · {}", cell_text(self.task.value()))),
         );
+        let route = format!("Citation route · {} · Local only", self.route);
+        content = content.child(
+            div()
+                .id("clarification-route")
+                .role(gpui::Role::Heading)
+                .aria_label(route.clone())
+                .debug_selector(|| "clarification-route".into())
+                .child(route),
+        );
         let mut actions = row();
         let (selector, action) = match &self.step {
             Step::Pending(_) => ("clarification-wait", "Review in progress…"),
             Step::Destination => {
-                content = content.child(self.compose_view(shell));
+                content = content.child(self.compose_view(shell, cx));
                 ("clarification-reselect", "Select destination task again")
             }
-            Step::Preview {
-                preview,
-                acknowledged,
-            } => {
+            Step::Preview(preview) => {
                 content = content.child(shared_fields(preview));
                 let notes = preview.target().notes();
                 content = content
@@ -85,7 +95,7 @@ impl Form {
                     false,
                     |s, _| {
                         if let Some(form) = s.form()
-                            && matches!(form.step, Step::Preview { .. })
+                            && matches!(form.step, Step::Preview(_))
                         {
                             form.step = Step::Draft;
                         }
@@ -98,21 +108,17 @@ impl Form {
                     actions = actions.child(control(
                         shell,
                         "clarification-duplicate",
-                        if *acknowledged {
+                        if preview.duplicates_reviewed() {
                             "Duplicate reviewed"
                         } else {
                             "I reviewed the duplicate"
                         },
-                        *acknowledged,
+                        preview.duplicates_reviewed(),
                         |s, _| {
                             if let Some(form) = s.form()
-                                && let Step::Preview {
-                                    preview,
-                                    acknowledged,
-                                } = &mut form.step
+                                && let Step::Preview(preview) = &mut form.step
                             {
                                 preview.acknowledge_duplicates();
-                                *acknowledged = true;
                             }
                         },
                     ));
@@ -121,7 +127,7 @@ impl Form {
             }
             Step::Mapping {
                 vocabulary: vocab,
-                link,
+                destination,
             } => {
                 actions = actions.child(control(
                     shell,
@@ -136,25 +142,37 @@ impl Form {
                         }
                     },
                 ));
-                content = content.child(self.mapping_view(vocab, link.as_ref(), shell));
-                if link.is_some() {
-                    ("clarification-preview", "Preview note and link")
-                } else {
+                content = content.child(self.mapping_view(vocab, destination, shell, cx));
+                if matches!(destination, Destination::Proposal) {
                     ("clarification-types-review", "Review ontology proposal…")
+                } else {
+                    ("clarification-preview", "Preview note and link")
                 }
             }
             Step::Draft => {
-                content = content.child(self.compose_view(shell));
+                content = content.child(self.compose_view(shell, cx));
                 ("clarification-map", "Choose destination mapping")
             }
         };
-        actions = actions.child(div().flex_1()).child(control(
-            shell,
-            selector,
-            action,
-            self.step.blocked(),
-            Shell::advance_clarification,
-        ));
+        actions = actions.child(div().flex_1()).child(
+            div().debug_selector(move || selector.into()).child(
+                Button::new(selector, action)
+                    .disabled(self.step.next_action().is_none())
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if let Some(tab) = s.fleet.investigation_mut()
+                            && let Page::Clarification(form) = &tab.page
+                            && matches!(form.step, Step::Draft)
+                            && form.excerpt_bytes(cx).is_err()
+                        {
+                            tab.notice = None;
+                            window.focus(&form.excerpt.focus_handle(cx), cx);
+                        } else {
+                            s.advance_clarification(cx);
+                        }
+                        cx.notify();
+                    })),
+            ),
+        );
         column()
             .flex_1()
             .min_h_0()
@@ -179,7 +197,7 @@ impl Form {
             .child(actions)
     }
 
-    fn compose_view(&self, shell: &Entity<Shell>) -> Div {
+    fn compose_view(&self, shell: &Entity<Shell>, cx: &App) -> Div {
         let Value::Node(record) = self.source.value() else {
             unreachable!()
         };
@@ -188,126 +206,224 @@ impl Form {
             if let Value::String(text) = value
                 && !text.trim().is_empty()
             {
+                if self.field == *key {
+                    fields = fields.child(
+                        Pill::new(("source-property", i), format!("Selected · {key}"))
+                            .tone(crate::ui::pill::PillTone::Accent),
+                    );
+                    continue;
+                }
                 let name = key.clone();
                 fields = fields.child(control(
                     shell,
                     format!("clarification-field-{i}"),
                     key.clone(),
-                    self.field == *key,
+                    false,
                     move |s, cx| {
                         if let Some(form) = s.form()
                             && matches!(form.step, Step::Draft | Step::Destination)
                         {
                             form.field = name.clone();
-                            let excerpt = first_excerpt(form.original());
-                            form.excerpt
-                                .update(cx, |input, cx| input.set_text(&excerpt, cx));
+                            form.restore_source(cx);
                         }
                     },
                 ));
             }
         }
-        let guidance = format!(
-            "Keep one exact passage of up to {MAX_EXCERPT} characters. Commit copies only these three fields."
-        );
+        fields =
+            fields.child(SMALL.text("Drag or use Shift and the arrow keys to select a passage."));
+        let (range, selection_valid, selection_warn) = self.selection_status(cx);
+        let (counter, excerpt_valid) = self.excerpt_status(cx);
         column()
             .child(HEADING.text("Evidence · local draft"))
             .child(SMALL.text(self.source.origin().path().display().to_string()))
             .child(fields)
-            .child(self.original().to_owned())
-            .child(field(
-                "clarification-wording",
-                "Clarification",
-                &self.wording,
-            ))
-            .child(field(
-                "clarification-reference",
-                "Reference to copy",
-                &self.reference,
-            ))
+            .child(
+                div()
+                    .debug_selector(|| "clarification-source".into())
+                    .child(self.source_text.clone()),
+            )
+            .child(
+                row()
+                    .child(control(
+                        shell,
+                        "clarification-use-selection",
+                        "Use selection",
+                        !selection_valid,
+                        Shell::use_selection,
+                    ))
+                    .child(control(
+                        shell,
+                        "clarification-restore",
+                        "Restore source",
+                        false,
+                        Shell::restore_source,
+                    ))
+                    .child(
+                        SMALL
+                            .apply(div())
+                            .id("clarification-selection")
+                            .role(gpui::Role::Status)
+                            .aria_label(range.clone())
+                            .debug_selector(|| "clarification-selection".into())
+                            .when(selection_warn, |d| d.text_color(cx.theme().warn))
+                            .child(range),
+                    ),
+            )
+            .child(
+                row()
+                    .child(field(
+                        "clarification-wording",
+                        "Clarification",
+                        &self.wording,
+                    ))
+                    .child(field(
+                        "clarification-reference",
+                        "Reference to copy",
+                        &self.reference,
+                    )),
+            )
             .child(field(
                 "clarification-excerpt",
                 "Excerpt to copy",
                 &self.excerpt,
             ))
-            .child(SMALL.text(guidance))
+            .child(
+                SMALL
+                    .apply(div())
+                    .id("clarification-counter")
+                    .role(gpui::Role::Status)
+                    .aria_label(counter.clone())
+                    .debug_selector(|| "clarification-counter".into())
+                    .when(!excerpt_valid, |d| {
+                        d.debug_selector(|| "clarification-excerpt-error".into())
+                            .text_color(cx.theme().warn)
+                    })
+                    .child(counter),
+            )
     }
 
     fn mapping_view(
         &self,
         vocab: &Vocabulary,
-        selected: Option<&PathStep>,
+        destination: &Destination,
         shell: &Entity<Shell>,
+        cx: &mut Context<Shell>,
     ) -> Div {
         let mut panel = column().child(HEADING.text("Destination vocabulary"));
-        if vocab.links.is_empty() {
-            panel = panel.child("No existing relationships found for this label.");
-        }
         for (i, (step, fields)) in vocab.links.iter().enumerate() {
             let link = step.clone();
-            let list = fields.iter().cloned().collect::<Vec<_>>().join(", ");
+            let selected =
+                matches!(destination, Destination::Existing {mapping, ..} if &mapping.link == step);
             panel = panel.child(
                 row()
                     .child(control(
                         shell,
                         format!("clarification-link-{i}"),
                         direction(&vocab.task_label, step),
-                        selected == Some(step),
+                        selected,
                         move |s, _| {
                             if let Some(f) = s.form()
-                                && let Step::Mapping { link: current, .. } = &mut f.step
+                                && let Step::Mapping {
+                                    vocabulary,
+                                    destination,
+                                } = &mut f.step
                             {
-                                *current = Some(link.clone());
+                                *destination = Destination::existing(vocabulary, &link);
                             }
                         },
                     ))
-                    .child(format!("String properties · {list}")),
+                    .child(SMALL.text(format!("String properties · {}", fields.len()))),
             );
         }
         panel = panel.child(row().child(control(
             shell,
             "clarification-propose",
             "Propose new types",
-            selected.is_none(),
+            matches!(destination, Destination::Proposal),
             |s, _| {
                 if let Some(f) = s.form()
-                    && let Step::Mapping { link, .. } = &mut f.step
+                    && let Step::Mapping { destination, .. } = &mut f.step
                 {
-                    *link = None;
+                    *destination = Destination::Proposal;
                 }
             },
         )));
-        if let Some(step) = selected {
-            panel = panel.child(format!(
-                "Selected link · {}",
-                direction(&vocab.task_label, step)
-            ));
-        } else {
-            panel = panel
-                .child("Review and save the ontology separately. Saving it creates no note.")
-                .child(
-                    row()
-                        .child(field("clarification-label", "New label", &self.label))
-                        .child(field("clarification-kind", "New relationship", &self.kind))
-                        .child(control(
-                            shell,
-                            "clarification-direction",
-                            if self.forward {
-                                "Task → note"
-                            } else {
-                                "Note → task"
-                            },
-                            false,
-                            |s, _| {
-                                if let Some(f) = s.form()
-                                    && matches!(f.step, Step::Mapping { link: None, .. })
-                                {
-                                    f.forward = !f.forward;
-                                }
-                            },
-                        )),
-                );
+        match destination {
+            Destination::Unavailable => return panel.child(format!(
+                "No existing links for {}. Propose new types to review a separate ontology change.",
+                vocab.task_label
+            )),
+            Destination::Existing { mapping, picker } => {
+                let names = &vocab.links[&mapping.link];
+                panel = panel.child(format!(
+                    "Selected link · {}",
+                    direction(&vocab.task_label, &mapping.link)
+                ));
+                if !Vocabulary::field_count_suffices(names.len()) {
+                    panel = panel.child(div().debug_selector(|| "clarification-missing-fields".into())
+                        .text_color(cx.theme().warn)
+                        .child(format!("{} has {} of the {} string properties needed. Choose another link or propose new types.", mapping.link.to, names.len(), Role::ALL.len())));
+                } else {
+                    panel = panel.child(SMALL.text("Choose three different string properties. Clear a selection to use it for another role."));
+                }
+                let mut fields = row();
+                for (role, value) in [
+                    (Role::Wording, &self.wording),
+                    (Role::Reference, &self.reference),
+                    (Role::Excerpt, &self.excerpt),
+                ] {
+                    let active = picker.as_ref().filter(|p| p.role == role);
+                    fields = fields.child(
+                        column()
+                            .flex_1()
+                            .min_w(px(270.))
+                            .child(property_picker(role, mapping, names, active, cx))
+                            .child(
+                                SMALL
+                                    .apply(div())
+                                    .truncate()
+                                    .debug_selector(move || {
+                                        format!("clarification-sample-{}", role.title())
+                                    })
+                                    .child(value.read(cx).text().to_owned()),
+                            ),
+                    );
+                }
+                return panel.child(fields);
+            }
+            Destination::Proposal => {}
         }
+        panel = panel
+            .child("Review and save the ontology separately. Saving it creates no note.")
+            .child(
+                row()
+                    .child(field("clarification-label", "New label", &self.label))
+                    .child(field("clarification-kind", "New relationship", &self.kind))
+                    .child(control(
+                        shell,
+                        "clarification-direction",
+                        if self.forward {
+                            "Task → note"
+                        } else {
+                            "Note → task"
+                        },
+                        false,
+                        |s, _| {
+                            if let Some(f) = s.form()
+                                && matches!(
+                                    f.step,
+                                    Step::Mapping {
+                                        destination: Destination::Proposal,
+                                        ..
+                                    }
+                                )
+                            {
+                                f.forward = !f.forward;
+                            }
+                        },
+                    )),
+            );
         panel.child(
             row()
                 .child(field(
@@ -329,6 +445,93 @@ impl Form {
     }
 }
 
+fn property_picker(
+    role: Role,
+    mapping: &NoteMapping,
+    names: &std::collections::BTreeSet<String>,
+    picker: Option<&Picker>,
+    cx: &mut Context<Shell>,
+) -> Popover {
+    let title = role.title();
+    let value = mapping.field(role);
+    let label = format!(
+        "{title} · {}",
+        if value.is_empty() {
+            "Choose property"
+        } else {
+            value
+        }
+    );
+    let trigger = Pill::new(format!("clarification-property-{title}"), label.clone())
+        .bounded_label(px(264.), label)
+        .icon(Icon::ChevronDown)
+        .disabled(names.is_empty())
+        .on_click(cx.listener(move |s, _, _, cx| {
+            s.set_clarification_picker(Some(role), cx);
+        }));
+    let weak = cx.entity().downgrade();
+    let popover = Popover::new(format!("clarification-choices-{title}"), picker.is_some())
+        .trigger(
+            div()
+                .debug_selector(move || format!("clarification-pick-{title}"))
+                .child(trigger),
+        )
+        .on_dismiss(move |_, cx| {
+            weak.update(cx, |s, cx| s.set_clarification_picker(None, cx))
+                .ok();
+        });
+    let Some(picker) = picker else { return popover };
+    let needle = picker.filter.read(cx).text().trim().to_lowercase();
+    let mut choices = column()
+        .id("clarification-options")
+        .max_h(px(190.))
+        .overflow_y_scroll();
+    let mut empty = true;
+    for (i, name) in names.iter().enumerate() {
+        if !name.to_lowercase().contains(&needle) {
+            continue;
+        }
+        empty = false;
+        let option = div().debug_selector(move || format!("clarification-option-{i}"));
+        if let Some(owner) = mapping.assigned_to(name) {
+            let label = if owner == role {
+                format!("Selected · {name}")
+            } else {
+                format!("Used by {} · {name}", owner.title())
+            };
+            choices = choices.child(SMALL.apply(option).truncate().child(label));
+        } else {
+            let name = name.clone();
+            let button = Pill::new(("clarification-option", i), name.clone())
+                .bounded_label(px(310.), name.clone())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.choose_clarification_property(role, &name);
+                    cx.notify();
+                }));
+            choices = choices.child(option.child(button));
+        }
+    }
+    popover.content(
+        popover_panel(cx.theme())
+            .w(px(340.))
+            .debug_selector(|| "clarification-field-picker".into())
+            .child(HEADING.text(format!("{title} property")))
+            .child(picker.filter.clone())
+            .child(choices.when(empty, |d| {
+                d.child("No string properties match this search.")
+            }))
+            .child(control(
+                &cx.entity(),
+                "clarification-clear",
+                "Clear selection",
+                value.is_empty(),
+                move |s, _| {
+                    s.choose_clarification_property(role, "");
+                },
+            )),
+    )
+}
+
 fn shared_fields(preview: &Preview) -> Div {
     let draft = preview.draft();
     let map = preview.mapping();
@@ -339,26 +542,25 @@ fn shared_fields(preview: &Preview) -> Div {
                 .debug_selector(|| "clarification-link".into())
                 .child(direction(draft.task.owner().name(), &map.link)),
         );
-    for (selector, role, name, value) in [
+    for (selector, role, value) in [
         (
             "clarification-share-wording",
-            "Wording",
-            &map.text,
+            Role::Wording,
             draft.wording.as_str(),
         ),
         (
             "clarification-share-reference",
-            "Reference",
-            &map.citation,
+            Role::Reference,
             draft.citation.reference(),
         ),
         (
             "clarification-share-excerpt",
-            "Excerpt",
-            &map.excerpt,
+            Role::Excerpt,
             draft.citation.excerpt(),
         ),
     ] {
+        let name = map.field(role);
+        let role = role.title();
         panel = panel.child(
             div()
                 .debug_selector(move || selector.into())

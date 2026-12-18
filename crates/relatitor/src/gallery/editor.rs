@@ -21,7 +21,7 @@ use crate::icons::Icon;
 use crate::theme::ActiveTheme;
 use crate::typography::{CAPTION, SMALL};
 use crate::ui::button::Button;
-use crate::ui::code_editor::{self, CodeEditor, EditorEvent, SyntaxError};
+use crate::ui::code_editor::{self, CodeEditor, DiagnosticPresentation, EditorEvent, SyntaxError};
 
 use super::Gallery;
 
@@ -210,9 +210,9 @@ fn show(
     };
     sample.status = status.into();
     if current {
-        sample
-            .editor
-            .update(cx, |editor, cx| editor.set_syntax_error(error, cx));
+        sample.editor.update(cx, |editor, cx| {
+            editor.set_syntax_error(error, DiagnosticPresentation::InlineSummary, cx)
+        });
     }
     cx.notify();
 }

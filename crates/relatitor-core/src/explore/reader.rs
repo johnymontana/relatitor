@@ -1,8 +1,10 @@
 //! Read a corpus by its declared roles (#94, ADR-0030). Follow NEXT edges
 //! to order chunks, independently of the engine ids or storage order.
+mod comparison;
 mod corrections;
 mod text;
-pub use corrections::{Merge, merge, rename, unlink};
+pub use comparison::Extraction;
+pub use corrections::{Corrections, Merge, PendingCorrection, merge, rename, unlink};
 pub use text::{Highlight, highlights};
 
 use super::{
@@ -159,7 +161,7 @@ impl Anchor {
                 } else if titled {
                     d.title == self.title
                 } else {
-                    docs.len() == 1 || by == MatchBy::Text
+                    by == MatchBy::Text
                 }
             })
             .flat_map(|doc| doc.chunks.iter().map(move |chunk| (doc, chunk)))
@@ -290,6 +292,7 @@ pub fn statement(mapping: &DocumentMapping) -> CompiledFilter {
             quote_name(&mapping.document_label)
         ),
         params,
+        exclusive_date_end: None,
         second_step: None,
     }
 }

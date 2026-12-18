@@ -536,7 +536,7 @@ fn option_click_inserts_at_the_cursor_and_runs_nothing(cx: &mut TestAppContext) 
 
     // Nothing ran, and the editor has the focus to go on typing.
     assert!(is_idle(&shell, id, cx));
-    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.last_query_request(id).is_none()));
     assert_eq!(
         shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
         ResultSlot::Empty
@@ -579,7 +579,7 @@ fn a_label_opens_to_its_properties_which_insert(cx: &mut TestAppContext) {
     );
     assert_eq!(editor_text(&shell, id, cx), "name");
     assert!(is_idle(&shell, id, cx));
-    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.last_query_request(id).is_none()));
 
     // A type's properties too.
     let ticks = type_index(&shell, id, "Tick`s", cx);
@@ -814,9 +814,7 @@ fn a_saved_statement_reloads_with_its_parameters_after_a_restart(cx: &mut TestAp
         ]
     );
     assert!(is_idle(&restarted, again, cx));
-    assert!(restarted.read_with(cx, |s, _| {
-        s.query.get(again).unwrap().last_request.is_none()
-    }));
+    assert!(restarted.read_with(cx, |s, _| { s.last_query_request(again).is_none() }));
 }
 
 fn keep_values(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) -> bool {
@@ -1102,7 +1100,7 @@ fn a_click_on_a_saved_row_loads_it_and_runs_nothing(cx: &mut TestAppContext) {
         (ParamKind::Integer, "7")
     );
     assert!(is_idle(&shell, id, cx));
-    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.last_query_request(id).is_none()));
 }
 
 /// Issue #193: a saved statement that kept a date loads with a Date row,
@@ -1184,7 +1182,7 @@ fn a_saved_date_loads_as_a_date_row_and_runs_as_a_date(
         "Parameter $d is not a date, such as 2024-05-01."
     );
     assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
-    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.last_query_request(id).is_none()));
     redraw(&shell, cx);
     assert!(bounds("query-notice", cx).is_some());
     assert!(bounds("query-params-panel", cx).is_some());
@@ -1601,7 +1599,7 @@ fn a_saved_time_loads_as_a_time_row_and_runs_as_a_time(
         "Parameter $t is not a time, such as 09:30:00+02:00."
     );
     assert_eq!(slot(&shell, id, cx), ResultSlot::Empty);
-    assert!(shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.is_none()));
+    assert!(shell.read_with(cx, |s, _| s.last_query_request(id).is_none()));
     redraw(&shell, cx);
     assert!(bounds("query-notice", cx).is_some());
     assert!(bounds("query-params-panel", cx).is_some());

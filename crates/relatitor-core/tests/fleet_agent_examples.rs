@@ -105,3 +105,38 @@ fn follow_a_semantic_hit_to_the_decision_and_check_the_task_and_test_result() {
         )]]
     );
 }
+
+#[test]
+fn fixture_seed_failure_names_the_repository_relative_script() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(temp.path().join("basic.cypher"), "INVALID STATEMENT").unwrap();
+    let error = support::builder::build_all(temp.path(), &temp.path().join("out"))
+        .expect_err("invalid basic fixture");
+    assert!(
+        error
+            .0
+            .starts_with("fixtures/src/basic.cypher: statement 1 failed:"),
+        "{error}"
+    );
+}
+
+#[test]
+fn fixture_seed_failure_names_the_ontology_separately_from_the_script() {
+    let temp = tempfile::tempdir().unwrap();
+    for name in ["basic", "typed", "vectors", "document"] {
+        std::fs::write(
+            temp.path().join(format!("{name}.cypher")),
+            "CREATE (:Synthetic {name: 'fixture'});",
+        )
+        .unwrap();
+    }
+    std::fs::write(temp.path().join("ontology.yaml"), "[").unwrap();
+    let error = support::builder::build_all(temp.path(), &temp.path().join("out"))
+        .expect_err("invalid fixture ontology");
+    assert!(
+        error
+            .0
+            .starts_with("fixtures/src/ontology.yaml: db.ontology.set failed:"),
+        "{error}"
+    );
+}

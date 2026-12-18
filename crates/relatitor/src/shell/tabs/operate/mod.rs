@@ -14,23 +14,71 @@ mod backup;
 mod engine_settings;
 mod extensions;
 mod import;
+mod navigation;
 mod serve;
 mod sync;
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::collections::HashMap;
 
 use gpui::{
-    AnyElement, Bounds, Context, Focusable as _, Pixels, ScrollHandle, Window, actions, div, point,
-    prelude::*, px,
+    AnyElement, Context, FocusHandle, Focusable as _, Window, actions, div, prelude::*, px,
 };
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
+use relatitor_core::operate::navigation::Section;
+use relatitor_core::shell::{DatabaseId, DatabaseTab, Mode, OpenDatabase, OpenState, Scope};
 
-pub use backup::OperateTabs;
+pub use navigation::{JumpToSection, register_navigation};
 pub use serve::ServePanels;
 
 use crate::shell::Shell;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
+
+/// Operate's per-database panels and scroll state, and its current picker.
+#[derive(Default)]
+pub struct OperateTabs {
+    backups: backup::BackupPanels,
+    extensions: HashMap<DatabaseId, extensions::Panel>,
+    sync: sync::Tabs,
+    imports: HashMap<DatabaseId, import::Panel>,
+    pub engine_settings: engine_settings::EngineSettingsPanels,
+    navigation: HashMap<DatabaseId, navigation::Navigation>,
+    picker: Option<navigation::Picker>,
+    // Keep the rendered root available even after drop_for removes its forms.
+    visible: Option<(DatabaseId, FocusHandle)>,
+}
+
+impl OperateTabs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn get(&self, id: DatabaseId) -> Option<&backup::BackupPanel> {
+        self.backups.get(id)
+    }
+
+    pub fn drop_for(&mut self, id: DatabaseId) {
+        self.backups.drop_for(id);
+        self.imports.remove(&id);
+        self.sync.panels.remove(&id);
+        self.extensions.remove(&id);
+        self.engine_settings.drop_for(id);
+        self.navigation.remove(&id);
+    }
+}
+
+fn local_operate_available(db: &OpenDatabase) -> bool {
+    db.state() == &OpenState::Open && db.mode() != Mode::Remote
+}
+
+fn ensure_section(shell: &mut Shell, id: DatabaseId, section: Section, cx: &mut Context<Shell>) {
+    match section {
+        Section::Serve => serve::ensure(shell, id, cx),
+        Section::BackUp => backup::ensure(shell, id, cx),
+        Section::Sync => sync::ensure(shell, id, cx),
+        Section::Import => import::ensure(shell, id, cx),
+        Section::Extensions => extensions::ensure(shell, id, cx),
+        Section::Limits => {}
+    }
+}
 
 actions!(
     operate,
@@ -85,23 +133,31 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
 }
 
 impl Shell {
+    /// Show Operate, including its availability message for a remote store.
+    fn show_operate_section(
+        &mut self,
+        section: Section,
+        cx: &mut Context<Self>,
+    ) -> Option<DatabaseId> {
+        self.workspace().active_id()?;
+        self.select_tab(DatabaseTab::Operate, cx);
+        let id = self
+            .workspace()
+            .active()
+            .filter(|db| local_operate_available(db))?
+            .id();
+        ensure_section(self, id, section, cx);
+        self.operate.jump(id, section, cx);
+        Some(id)
+    }
+
     /// Shows the Operate tab of the database showing with the Back up and
     /// convert panel's path field focused. The action `operate.back_up` runs
     /// it, from the palette or anywhere in the window.
     pub(crate) fn show_back_up(&mut self, window: &mut Window, cx: &mut Context<Shell>) {
-        let Some(id) = self.route().workspace().active_id() else {
+        let Some(id) = self.show_operate_section(Section::BackUp, cx) else {
             return;
         };
-        self.select_tab(DatabaseTab::Operate, cx);
-        if !self
-            .route()
-            .workspace()
-            .get(id)
-            .is_some_and(|db| db.state() == &OpenState::Open)
-        {
-            return;
-        }
-        backup::ensure(self, id, cx);
         if let Some(panel) = self.operate.get(id) {
             let focus = panel.path.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
@@ -149,66 +205,31 @@ impl Shell {
     }
 }
 
-/// The root debug selectors of the Operate tab's panels, top to bottom: the
-/// names the start word `scroll:` takes on this tab (issue #392).
-pub(crate) const OPERATE_PANELS: [&str; 6] = [
-    "serve-panel",
-    "backup-panel",
-    "sync-panel",
-    "import-panel",
-    "extensions-panel",
-    "limits-panel",
-];
-
-/// Where panel `name` is in [`OPERATE_PANELS`], in any case.
-pub(crate) fn operate_panel_index(name: &str) -> Option<usize> {
-    OPERATE_PANELS
-        .iter()
-        .position(|panel| panel.eq_ignore_ascii_case(name))
-}
-
-/// The Operate tab's scroll position, and where its panels were last drawn,
-/// so a debug run can scroll to one (issue #392). One for the tab, as the
-/// scroll position was before: it is not kept per database.
-#[derive(Default)]
-pub struct OperateScroll {
-    handle: ScrollHandle,
-    /// The panels' bounds on the last frame, top to bottom, as drawn there
-    /// (moved by the scroll position).
-    panels: Rc<RefCell<Vec<Bounds<Pixels>>>>,
-    requested_panel: Rc<Cell<Option<&'static str>>>,
-    /// How many frames have drawn the panels.
-    frames: Rc<Cell<u64>>,
-}
-
-impl OperateScroll {
-    /// Sets the scroll position so panel `index` is at the top, where the
-    /// first panel is when the tab is not scrolled; the end of the content
-    /// limits it, so a short last panel ends at the bottom. False if the
-    /// panels have not been drawn.
-    fn scroll_to(&self, index: usize) -> bool {
-        let panels = self.panels.borrow();
-        let (Some(first), Some(panel)) = (panels.first(), panels.get(index)) else {
-            return false;
-        };
-        // Both are moved by the same scroll position, so their distance
-        // does not depend on it.
-        let x = self.handle.offset().x;
-        self.handle.set_offset(point(x, first.top() - panel.top()));
-        true
+/// The panel names accepted by the start word `scroll:` (issue #392).
+fn operate_panel_name(section: Section) -> &'static str {
+    match section {
+        Section::Serve => "serve-panel",
+        Section::BackUp => "backup-panel",
+        Section::Sync => "sync-panel",
+        Section::Import => "import-panel",
+        Section::Extensions => "extensions-panel",
+        Section::Limits => "limits-panel",
     }
+}
+
+pub(crate) fn operate_panel_index(name: &str) -> Option<usize> {
+    Section::ALL
+        .into_iter()
+        .position(|section| operate_panel_name(section).eq_ignore_ascii_case(name))
 }
 
 impl Shell {
-    pub(crate) fn request_limits_panel(&self) {
-        self.operate
-            .scroll
-            .requested_panel
-            .set(Some("limits-panel"));
+    pub(crate) fn request_limits_panel(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
+        self.operate.jump(id, Section::Limits, cx);
     }
 
     /// Debug aid for the start word `scroll:` (issue #392): scrolls the
-    /// Operate tab so panel `name`, one of [`OPERATE_PANELS`], is in view on
+    /// Operate tab so panel `name` is in view on
     /// the next frame. An unknown name, or panels not drawn yet, is an error
     /// in words that lists the panels.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
@@ -220,13 +241,17 @@ impl Shell {
         let index = operate_panel_index(name).ok_or_else(|| {
             format!(
                 "the Operate tab has no panel named {name}; it has: {}",
-                OPERATE_PANELS.join(", ")
+                Section::ALL.map(operate_panel_name).join(", ")
             )
         })?;
-        if !self.operate.scroll.scroll_to(index) {
+        let Some(id) = self
+            .workspace()
+            .active_id()
+            .filter(|_| self.operate_frames() > 0)
+        else {
             return Err("the Operate tab has not drawn its panels".to_owned());
-        }
-        cx.notify();
+        };
+        self.operate.jump(id, Section::ALL[index], cx);
         Ok(())
     }
 
@@ -234,7 +259,10 @@ impl Shell {
     /// can wait for the next one.
     #[cfg_attr(not(debug_assertions), allow(dead_code))]
     pub(crate) fn operate_frames(&self) -> u64 {
-        self.operate.scroll.frames.get()
+        self.workspace()
+            .active_id()
+            .and_then(|id| self.operate.navigation.get(&id))
+            .map_or(0, |navigation| navigation.frames.get())
     }
 
     /// Whether the Operate panels of database `id` that can change height
@@ -252,6 +280,52 @@ impl Shell {
     }
 }
 
+/// Keep the forms and scroll handle until the database closes. The picker
+/// itself belongs only to the current view.
+pub fn prepare(shell: &mut Shell, window: &Window, cx: &mut Context<Shell>) {
+    let active = shell
+        .workspace()
+        .active()
+        .filter(|db| {
+            shell.route().scope() == Scope::Database
+                && db.tab() == DatabaseTab::Operate
+                && local_operate_available(db)
+        })
+        .map(|db| db.id());
+
+    // A review can replace a button, and switching stores can unmount a
+    // whole form. Check the old Operate tree now and the new one after
+    // rendering. Any explicit focus change in the meantime wins.
+    if let Some((previous, root)) = &shell.operate.visible
+        && (active.is_some()
+            || shell.workspace().active_id() != Some(*previous)
+            || !shell.operate.navigation.contains_key(previous))
+        && let Some(focused) = window.focused(cx)
+        && root.contains(&focused, window)
+    {
+        let fallback = shell.focus_handle(cx);
+        window.defer(cx, move |window, cx| {
+            if focused.is_focused(window) && !focused.is_rendered(window) {
+                window.focus(&fallback, cx);
+            }
+        });
+    }
+    if shell
+        .operate
+        .picker
+        .as_ref()
+        .is_some_and(|picker| Some(picker.id) != active)
+    {
+        shell.operate.picker = None;
+    }
+    shell.operate.visible = active.map(|id| {
+        for section in Section::ALL {
+            ensure_section(shell, id, section, cx);
+        }
+        (id, shell.operate.navigation(id, cx).root.clone())
+    });
+}
+
 pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> AnyElement {
     let Some(db) = shell.route().workspace().active() else {
         return super::not_built(DatabaseTab::Operate);
@@ -262,63 +336,30 @@ pub fn render(shell: &Shell, window: &mut Window, cx: &mut Context<Shell>) -> An
             .child("Operate needs a local database. Close the remote connection and reopen locally after the writer exits.")
             .into_any_element();
     }
-    // The panel is made on the first frame that shows it, outside the draw.
-    if shell.operate.get(id).is_none()
-        || shell.serve.get(id).is_none()
-        || !shell.operate.imports.contains_key(&id)
-        || !shell.operate.sync.panels.contains_key(&id)
-        || !shell.operate.extensions.contains_key(&id)
-    {
-        let entity = cx.entity();
-        window.defer(cx, move |_, cx| {
-            entity.update(cx, |shell, cx| {
-                backup::ensure(shell, id, cx);
-                serve::ensure(shell, id, cx);
-                import::ensure(shell, id, cx);
-                sync::ensure(shell, id, cx);
-                extensions::ensure(shell, id, cx);
-                cx.notify();
-            });
-        });
-    }
-    let scroll = &shell.operate.scroll;
-    let requested_panel = scroll.requested_panel.clone();
-    let entity = cx.weak_entity();
-    let (panels, frames) = (scroll.panels.clone(), scroll.frames.clone());
+    let navigation = &shell.operate.navigation[&id];
+    let sections = navigation.bar(shell, id, window, cx);
+    // Direct children let GPUI align the selected heading using this
+    // frame's bounds, even as a panel above it changes height.
+    let panels = Section::ALL.map(|section| match section {
+        Section::Serve => serve::panel(shell, id, cx),
+        Section::BackUp => backup::panel(shell, id, cx),
+        Section::Sync => sync::panel(shell, id, cx),
+        Section::Import => import::panel(shell, id, cx),
+        Section::Extensions => extensions::panel(shell, id, cx),
+        Section::Limits => engine_settings::panel(shell, id, window, cx),
+    });
     div()
-        .id("operate")
-        .debug_selector(|| "operate".into())
+        .track_focus(&navigation.root)
         .size_full()
-        .overflow_y_scroll()
-        .track_scroll(&scroll.handle)
+        .flex()
+        .flex_col()
+        .child(sections)
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .p(px(16.))
-                .max_w(px(960.))
-                // Where each panel is, for the start word `scroll:`.
-                .on_children_prepainted(move |bounds, window, cx| {
-                    *panels.borrow_mut() = bounds;
-                    if let Some(name) = requested_panel.take() {
-                        let entity = entity.clone();
-                        window.defer(cx, move |_, cx| {
-                            entity
-                                .update(cx, |shell, cx| {
-                                    let _ = shell.scroll_operate_to(name, cx);
-                                })
-                                .ok();
-                        });
-                    }
-                    frames.set(frames.get().wrapping_add(1));
-                })
-                .child(serve::panel(shell, id, cx))
-                .child(backup::panel(shell, id, cx))
-                .child(sync::panel(shell, id, cx))
-                .child(import::panel(shell, id, cx))
-                .child(extensions::panel(shell, id, cx))
-                .child(engine_settings::panel(shell, id, window, cx)),
+            navigation.viewport().children(
+                panels
+                    .into_iter()
+                    .map(|panel| div().flex_none().max_w(px(928.)).child(panel)),
+            ),
         )
         .into_any_element()
 }

@@ -12,10 +12,29 @@ use saphyr::{LoadableYamlNode, MarkedYaml, Marker, SafelyIndex, YamlData};
 
 // These are the published Ontology Graph Spec types that Relate re-exports.
 // Property maps retain the order the person wrote them in.
+pub(crate) use relate_ontology::IndexMap;
 pub use relate_ontology::{
     Constraint, ConstraintType, CustomValue, GraphModel, Labels, MAX_SUPPORTED_SPEC_VERSION,
     Neo4jType, Node, PINNED_SCHEMA_URI, Property, Relationship, RelationshipTarget,
 };
+
+/// The decoder expands `must_exist` into EXISTS. Its property references are
+/// document identifiers, which may differ from the keys stored in the graph.
+pub(crate) fn required_keys<'a>(
+    properties: &'a IndexMap<String, Property>,
+    constraints: &'a IndexMap<String, Constraint>,
+) -> impl Iterator<Item = &'a String> {
+    constraints
+        .values()
+        .filter(|c| c.r#type == ConstraintType::Exists)
+        .flat_map(|c| &c.properties)
+        .map(|id| {
+            properties
+                .get(id)
+                .and_then(|p| p.name.as_ref())
+                .unwrap_or(id)
+        })
+}
 
 /// One-based line and character column in the person's text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -26,6 +26,11 @@ fn rows(path: &Path) -> Vec<Row> {
 
 fn compare(rows: &[Row], settings: Option<&Path>) -> Comparison {
     let mut result = Comparison::start(rows, settings).unwrap();
+    finish(&mut result);
+    result
+}
+
+fn finish(result: &mut Comparison) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while result.busy() {
         assert!(Instant::now() < deadline, "comparison did not finish");
@@ -33,7 +38,6 @@ fn compare(rows: &[Row], settings: Option<&Path>) -> Comparison {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    result
 }
 
 #[test]
@@ -58,7 +62,7 @@ fn one_label_and_one_index_are_two_differences() {
             .collect::<Vec<_>>()
     };
     let forward = compare(&targets, None);
-    assert!(forward.columns().iter().all(|c| c.state == State::Ready));
+    assert!(forward.columns().iter().all(|c| c.state.ready()));
     let author = Metric::Label("Author".into(), None);
     let index = Metric::Index("author_name".into());
     assert_eq!(
@@ -88,7 +92,7 @@ fn one_label_and_one_index_are_two_differences() {
         ]
     );
     let same = compare(&[targets[0].clone(), targets[0].clone()], None);
-    assert!(same.columns().iter().all(|c| c.state == State::Ready));
+    assert!(same.columns().iter().all(|c| c.state.ready()));
     assert!(find(&same).is_empty());
     assert!(Comparison::start(&targets[..1], None).is_err());
     assert!(Comparison::start(&vec![targets[0].clone(); 9], None).is_err());
@@ -156,11 +160,11 @@ fn locked_gone_and_excluded_columns_do_not_create_false_differences() {
     let settings = targets[2].path.clone();
     let result = compare(&targets, Some(&settings));
     let columns = result.columns();
-    assert_eq!(columns[0].state, State::Locked);
+    assert!(columns[0].state.locked());
     assert!(matches!(columns[1].state, State::Failed(_)));
     assert!(matches!(columns[2].state, State::Failed(_)));
     assert_eq!(result.reference(), Some(3));
-    assert_eq!(columns[4].state, State::Ready);
+    assert!(columns[4].state.ready());
     assert_eq!(result.rows()[0].cells[0].value, "1");
     assert!(result.rows().iter().all(|row| !row.differs()));
 }
@@ -188,7 +192,7 @@ fn writer_that_started_after_discovery_and_settings_alias_are_excluded() {
     assert_eq!(Registry::default().scan(&sources).rows.len(), 1);
     let result = compare(&targets, Some(&settings));
     assert!(matches!(result.columns()[0].state, State::Failed(_)));
-    assert_eq!(result.columns()[1].state, State::Locked);
+    assert!(result.columns()[1].state.locked());
     assert!(result.reference().is_none());
 }
 
@@ -213,4 +217,71 @@ fn declared_property_constraint_types_on_empty_labels() {
     assert_eq!(field.cells[1].difference, Some(Difference::Type));
     assert!(field.cells[0].value.to_uppercase().contains("INTEGER"));
     assert!(field.cells[1].value.to_uppercase().contains("STRING"));
+}
+
+#[test]
+fn retry_rechecks_the_lease_and_keeps_completed_peers() {
+    use relatitor_core::fleet::content::{self, Mapping, Mode};
+    use relatitor_core::session::{CancelToken, SessionError};
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a", "b", "c"] {
+        make(&dir.path().join(name), &["CREATE (:Person {name:'Ada'})"]);
+    }
+    let mut targets = rows(dir.path());
+    let writer = Database::open(targets[0].path.to_str().unwrap()).unwrap();
+    targets[0].status = Status::WriterActive;
+    let mut comparison = compare(&targets, None);
+    assert!(comparison.columns()[0].state.locked());
+    comparison.retry(0, &targets[0], None).unwrap();
+    finish(&mut comparison);
+    assert!(comparison.columns()[0].state.locked());
+    drop(writer);
+    comparison.retry(0, &targets[0], None).unwrap();
+    finish(&mut comparison);
+    assert_eq!(comparison.reference(), Some(0));
+    let mappings = vec![
+        Ok(Mapping {
+            label: "Person".into(),
+            name: "name".into(),
+            ..Default::default()
+        });
+        3
+    ];
+    let reviewed = comparison.reviewed(&targets, mappings.clone()).unwrap();
+    let report =
+        content::compare_reviewed(reviewed, Mode::Names, None, &CancelToken::new()).unwrap();
+    assert_eq!(report.matrix[0][1].unwrap().shared, 1);
+    assert_eq!(targets[0].status, Status::WriterActive);
+
+    let reviewed = comparison.reviewed(&targets, mappings).unwrap();
+    let writer = Database::open(targets[0].path.to_str().unwrap()).unwrap();
+    let report =
+        content::compare_reviewed(reviewed, Mode::Names, None, &CancelToken::new()).unwrap();
+    assert!(matches!(
+        report.columns[0].facts,
+        Err(SessionError::Locked { .. })
+    ));
+    assert_eq!(report.matrix[1][2].unwrap().shared, 1);
+    drop(writer);
+
+    comparison.retry(0, &targets[0], None).unwrap();
+    assert!(comparison.columns()[0].readable_catalog().is_none());
+    comparison.stop();
+    assert_eq!(
+        comparison.columns()[0].readable_catalog(),
+        Some(Err(SessionError::Cancelled))
+    );
+    assert_eq!(comparison.reference(), Some(1));
+    assert!(comparison.columns()[2].state.ready());
+
+    comparison
+        .retry(0, &targets[0], Some(&targets[0].path))
+        .unwrap();
+    finish(&mut comparison);
+    assert!(matches!(
+        comparison.columns()[0].state,
+        State::Failed(SessionError::Unsupported { .. })
+    ));
+    assert!(comparison.columns()[0].catalog().is_some());
+    assert_eq!(comparison.reference(), Some(1));
 }

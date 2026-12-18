@@ -226,13 +226,19 @@ fn every_typed_starts_at_day_selects_the_events_counted() {
 }
 
 #[test]
-fn new_year_selection_keeps_each_events_own_day_across_opposite_offsets() {
+fn inclusive_dates_keep_each_events_own_day_at_new_year_and_dst() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new-year");
     {
         let db = relate::Database::open(path.to_str().unwrap()).unwrap();
         db.connect().unwrap().query(
-            "CREATE (:Event {on: date('2024-12-31'), startsAt: datetime('2024-12-31T23:55:00-10:00')}), \
+            "CREATE (:Event {on: date('2024-03-10'), startsAt: datetime('2024-03-10T00:00[America/New_York]')}), \
+                    (:Event {on: date('2024-03-10'), startsAt: datetime('2024-03-10T23:59[America/New_York]')}), \
+                    (:Event {on: date('2024-03-11'), startsAt: datetime('2024-03-11T00:00[America/New_York]')}), \
+                    (:Event {on: date('2024-11-03'), startsAt: datetime('2024-11-03T01:30:00-04:00')}), \
+                    (:Event {on: date('2024-11-03'), startsAt: datetime('2024-11-03T01:30:00-05:00')}), \
+                    (:Event {on: date('2024-11-03'), startsAt: datetime('2024-11-03T23:59[America/New_York]')}), \
+                    (:Event {on: date('2024-12-31'), startsAt: datetime('2024-12-31T23:55:00-10:00')}), \
                     (:Event {on: date('2025-01-01'), startsAt: datetime('2025-01-01T00:05:00+14:00')})",
         ).unwrap();
         db.checkpoint().unwrap();
@@ -357,6 +363,7 @@ fn lens_sparkline_reads_a_citys_roads() {
     let compiled = CompiledFilter {
         statement,
         params,
+        exclusive_date_end: None,
         second_step: None,
     };
     let points = spark_points(&run(&session, &compiled).rows);
@@ -388,6 +395,7 @@ fn lens_sparkline_reads_a_citys_roads() {
             &CompiledFilter {
                 statement,
                 params,
+                exclusive_date_end: None,
                 second_step: None,
             },
         )

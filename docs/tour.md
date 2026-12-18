@@ -1,501 +1,367 @@
 # A tour of Relatitor
 
-[Download v0.3.0 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0)
+[Download v0.3.1 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip) · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) · [Back to the README](../README.md)
 
-Which topics do articles about California, Florida and Texas have in common? Start in **Fleet** with three small graphs, then open the full New York Times popular-articles archive to see what the extracts leave out. The [agent context walkthrough](#search-agent-contexts) covers the new Fleet features in 0.3.0. The other desktop and Chrome screenshots show 0.2.1. See the [capture notes](#how-the-captures-were-made) for the datasets and recorded model responses.
+*Red Mars* has five settings in this catalogue. Follow the blue dots and three of them look like the same planet. Should they count as one place? Start by looking at what the catalogue actually says.
 
-| Follow a workflow | Jump to a screen |
+![Five SET_IN arrows fan out from Red Mars. The other two books link to India, Zurich and Antarctica. The inspector shows Red Mars and its publication year.](screenshots/query-books.png)
+
+| Follow a question | Try these views |
 |---|---|
-| Work across databases | [Fleet](#fleet) · [Compare schemas](#compare-schemas) · [Compare contents](#compare-contents) · [Query across](#query-across) · [Fleet actions](#fleet-actions) |
-| Investigate agent records | [Search contexts](#search-agent-contexts) · [Trace a claim](#follow-a-claim-to-its-source) · [Compare evidence](#compare-the-evidence) · [Add a linked clarification](#add-a-linked-clarification) |
-| Get to know a database | [Open and switch](#open-and-switch-databases) · [Markdown vaults](#markdown-vaults) · [Overview](#overview) · [Schema](#schema) |
-| Investigate a question | [Query](#query) · [Inspector](#inspector) · [Search](#search) · [Ask](#ask) · [Ontology](#ontology) |
-| Explore and change data | [Graph and Table](#explore) · [Time](#time) · [Map](#map) · [Vectors](#vectors) · [Reader](#reader) · [Editing](#editing) |
-| Manage a store | [Operate](#operate) · [Import](#import) · [Browser viewer](#browser-viewer) · [Settings](#settings) |
+| Why does Mars appear three times? | [Overview](#overview) · [Query](#query) · [Ask](#ask) · [Editing](#editing) |
+| What connects five Climate stories? | [Inspector](#inspector) · [Query plan](#query-plan) · [Ontology](#ontology) |
+| Which places appear together in the news? | [Explore](#explore) · [Map](#map) · [Time](#time) |
+| Can a story about beer lead to barbecue? | [Vectors](#vectors) · [Search](#search) |
+| How do founders recognise product-market fit? | [Search by meaning](#search-by-meaning) |
+| What changes between three readings of one interview? | [Reader](#reader) · [Fleet](#fleet) · [Query across](#query-across) |
+| Should an agent remove an API? | [Search agent contexts](#search-agent-contexts) · [Add a linked clarification](#add-a-linked-clarification) |
+| How do I share a graph? | [Operate](#operate) · [Browser viewer](#browser-viewer) · [Capture notes](#how-the-captures-were-made) |
+
+**Try it with a fresh install.** The books, news and podcast databases are local examples, separate from the download. On an empty Fleet, choose [**Try the 2.4 example**](#search-agent-contexts) for a built-in walkthrough. If you have this repository, you can also [query the Markdown files](#markdown-vaults). Neither needs a provider key.
+
+## Open and switch databases
+
+Drop a folder or `.rl` file on the window or press ⌘O. Each database opens as a read-only snapshot. Use the database name in the header to switch between stores. Each keeps its own tab, selection and graph position. For a directory store, the mode pill also lets you follow a writer live.
+
+## Overview
+
+Open `books.rl`. Drag the grip below the schema graph down and choose **Fit**. The circles here represent labels. Select **Book** to see the 1,811 books and the 29 properties their records use. Follow the arrows to **Author** and **Place** to find the relationship names for your first query.
+
+![Book is highlighted at the centre of the catalogue schema. Summary cards count 17,431 nodes, 30,365 relationships and 14 labels. The inspector lists the Book properties.](screenshots/overview-counts-schema.png)
+
+### Schema
+
+Choose **Open in Schema** to focus on one label. Use **Profile** beside a property to check coverage and distinct values. Look at the sample size before drawing conclusions. For example, profiling `Article.section` in the news archive found 50 distinct values across a sample of 10,000 articles.
+
+## Query
+
+Paste this into **Query** and press ⌘Return. The first arrow points from a book to its author. The second points from that same book to a place.
+
+```cypher
+MATCH (a:Author {name: 'Kim Stanley Robinson'})<-[w:WRITTEN_BY]-(b:Book)-[s:SET_IN]->(p:Place)
+RETURN a, w, b, s, p LIMIT 25
+```
+
+**Table** has eight rows, one for each book and place pair. **Graph** draws each node once, so the eight rows share one author and three books. Choose **Hierarchy**, drag the books between the author and their settings, then zoom in to get the [opening view](#a-tour-of-relatitor).
+
+Select *Red Mars*. The five places are `Mars`, `Mars (Planet)`, `Marte (Planeta)`, `Solar system` and `Terra`. The first three are separate records. Inspect their other connections before deciding whether to merge them. The query only includes books with a `SET_IN` link, so it cannot tell you how many books the author wrote.
+
+### Last successful result
+
+Try removing `LIMIT 25` and running the query again with safe mode on. The editor now holds an unbounded read. Relatitor refuses it and leaves the eight earlier rows in view. Choose **Show Cypher** on **Last successful result** and compare the two statements. The one above the table still has the limit.
+
+![The editor contains the refused query. The previous statement with LIMIT 25 appears above the eight retained rows and the inspector shows Kim Stanley Robinson.](screenshots/query-retained.png)
+
+Restore the limit before continuing. **Show first** controls how many rows the interface displays. A Cypher `LIMIT` belongs to the query itself.
+
+### Save a statement or pin a result
+
+Use **Pin** to keep the rows in a separate table while you work on the next query. Save a statement with this database or copy it to the shared **Library**. A Library run first checks the statement with `EXPLAIN`. **Raw** lets you search the JSON. Use **Table** to copy rows or export CSV or JSON.
+
+## Ask
+
+Here’s another route to the same graph. These two turns used **live OpenAI responses** from `gpt-4.1-mini`. Relate checked the Cypher and ran it locally. You can run the [query above](#query) without using a model.
+
+Configure a provider in **Settings → AI provider**, open **Ask** on `books.rl` and type the question below. Choose **Review context** before sending. This run shared the question, inferred schema and index metadata. Both optional sharing switches stayed off. Follow-ups include conversation context. [Check what leaves the device](model-client.md#what-leaves-the-device) before sending. Calls can incur charges and drafts vary.
+
+> Where are Kim Stanley Robinson’s books set? Show me a graph of the author, books and places.
+
+![The first checked draft returns an author, book and place in three columns. Five of the eight rows refer to Red Mars.](screenshots/ask-books.png)
+
+The first draft matched relationships but returned only `a, b, p`. **Graph** could draw the nodes, but the result contained no edges to draw. Leave the conversation open and ask a follow-up.
+
+> Please include both relationships in each result so I can see how the books connect to their author and settings.
+
+![The follow-up adds WRITTEN_BY and SET_IN columns between the nodes. The checked draft uses a String parameter for Kim Stanley Robinson.](screenshots/ask-relationships.png)
+
+Choose **Open in Query**. Check the `author` string under **Params**, then run it. The draft now returns `a, r1, b, r2, p`. The same eight rows give you twelve nodes and eleven relationships. The [opening query](#query) uses the author’s name inline so you can paste it without setting a parameter.
+
+## Editing
+
+Add *Red Mars* to a reading list on a disposable copy of the catalogue.
+
+1. Select the book, choose **Edit** and click **+ Property** in the inspector.
+2. Enter `reading_list`, keep **Text** and set the value to `Book club`. Choose **Stage**.
+3. Open **Review** and choose **Show Cypher**. The property was absent. The proposed value is a string. Check the node ID and parameters before deciding what to keep.
+
+![Review shows one staged update to Red Mars, the change from absent to Book club, and the parameterised SET statement above the original rows.](screenshots/edit-review.png)
+
+This walkthrough used **Undo** and left Edit mode. **Commit** would apply the reviewed changes in one transaction. Constraint failures block a commit. If you quit with edits pending, Relatitor lists the affected databases, including ones in the background.
+
+
+## Inspector
+
+Open `nyt-popular.rl`, a graph built from *The New York Times* most-popular lists. Its 128,980 nodes include 45,336 articles. Start with five recent Climate articles mentioning California, then bring back the topics, organisations, places and people connected to each one.
+
+```cypher
+MATCH (g:Geo {name: 'California'})<-[r:ABOUT_GEO]-(a:Article {section: 'Climate'})
+WITH g, r, a ORDER BY a.published DESC LIMIT 5
+MATCH (a)-[link:HAS_TOPIC|ABOUT_ORGANIZATION|ABOUT_GEO|ABOUT_PERSON]->(n)
+RETURN g, r, a, link, n LIMIT 120
+```
+
+In **Graph**, choose **Force** and **Fit**. Select California. The five turquoise articles share the same yellow node. The graph contains 49 nodes and 63 relationships, but the inspector lists **818** incoming `ABOUT_GEO` relationships for California across the database.
+
+![California is selected among five article clusters. The inspector locates it on a small map and lists articles from the full archive.](screenshots/inspector-node.png)
+
+Pick a title in the inspector to follow a connection. **Open in Query** loads a read for the selected node with its ID as a parameter. **Expand neighbours** adds connections to the current graph. Use **Reset view** to get back to the original result.
+
+### Query plan
+
+Run **Profile** on the five-article query and open **Plan**. In this archive, the engine finds California through a range index on `Geo.name`. The notification identifies a different lookup, the filter on `Article.section`, and suggests a range index for it. No index was created during this walkthrough.
+
+![The six-operator plan shows a node index seek and an expansion. A notification describes the missing range index on Article.section.](screenshots/query-plan.png)
+
+Use **Explain** to see the plan without running the statement. **Profile** executes it and adds measured row counts and timings.
+
+## Ontology
+
+Open **Ontology** and follow the arrow from **Article** to **Geo**. That’s the `ABOUT_GEO` step in the query. Select a type to locate its definition in the YAML. The archive’s stored model declares `published` as a date, which you’ll use in [Time](#time).
+
+![A seven-type ontology fans out from Article to Photo, Organization, Topic, Geo, Snapshot and Person. The YAML beside it defines Article properties.](screenshots/ontology-studio.png)
+
+Use **Validate** to check a draft and **Drift** to compare it with the data. **Save** shows a diff first. In a database without a stored ontology, **Start from the schema** creates a local draft. **Draft from data** can ask a provider to suggest descriptions. Both leave you with an unsaved draft.
+
+## Explore
+
+**Graph** and **Table** share a selection with the inspector. **Map**, **Time**, **Vectors** and **Reader** become available when the data supports them. Choose a label and use **Add** to narrow the data. The chips stay visible as you change lenses. Use **Clear** before trying an unrelated example.
+
+## Map
+
+Choose **Geo** and **Map** in the news archive. The map plots 3,965 places using `Geo.location`. Open **Lines** and pick the path from one place back through an article and out to another place.
+
+```cypher
+(:Geo)<-[:ABOUT_GEO]-(:Article)-[:ABOUT_GEO]->(:Geo)
+```
+
+![Curves connect places on either side of the Atlantic. Gold dots mark places and the side panel lists the top places in view.](screenshots/map-lines.png)
+
+Each arc represents a pair of places. Its width reflects the number of paths through articles they share. Click a line to inspect the paths. The map shows up to 500 pairs. Zoom and pan work offline with the bundled Natural Earth basemap.
+
+Switch to **No lines**, choose **Shade** and **Show states and provinces**, then zoom in on the United States. Drag a **Box** across the West. This rectangle found **253 places**. Shading counts places in each region, so a city with many articles still contributes one place.
+
+![A yellow box covers part of the western United States. The map shades regions by place count and shows the point.withinBBox search on the right.](screenshots/map-box-search.png)
+
+Move a handle to change the boundary. Switch to **Table** to read the matching records. For a keyboard-only search, choose a shape and open **Coordinates**.
+
+## Time
+
+Clear the area filter. Select **Article**, open **Time** and choose `Article.published`. Set the year to **2024**. In **Range** mode, select 1 July and 31 July. Change **Top by** to **section**.
+
+![The 2024 heatmap and date picker highlight July. The weekday chart sits below the heatmap. U.S. leads the selected month with 266 articles.](screenshots/time-date-picker.png)
+
+The year contains 10,471 articles. **922** fall in July, including 266 in U.S. and 197 in Opinion. The grid counts publication dates of articles in this archive. It doesn’t measure the newspaper’s entire output.
+
+Switch to **Table** and choose **Show Cypher**. The July chip is still active. The statement includes the first day of July and stops just before 1 August. **Open in Query** takes the statement and its typed parameters to the editor.
+
+![The table shows 922 articles and the open Cypher panel shows a lower bound of 1 July and an exclusive upper bound of 1 August 2024.](screenshots/explore-table-conditions.png)
+
+## Vectors
+
+Clear the date filter, open **Vectors** and choose `Article.embedding`. Colour by **section**. Zoom in and select a point. This one represents *A Battle Over Beer Split a Texas Town’s Biggest Party*.
+
+![Article embeddings coloured by section fill the plot. The inspector shows the Texas article, its vector and ten nearest neighbours.](screenshots/vectors-articles.png)
+
+The plot projects a sample of 20,000 of the archive’s 45,336 vectors into two dimensions. This projection retains 6.8% of the variance. Use it to explore, then check the ranked neighbours. The local index compares all **384 dimensions** and can find articles outside the plot.
+
+Choose **Select neighbours → Show as table**. Widen the node column and select the first result, *Texas Barbecue Is the Best It Has Ever Been. Here’s Why.* Choose **Find similar** in the inspector. Pick two hits to compare their vectors.
+
+![The left table preserves the original ten ranks and scores. The right inspector starts a new search from the barbecue story and compares two hits marked A and B.](screenshots/inspector-find-similar.png)
+
+The left table still ranks neighbours of the beer story. The right side now ranks neighbours of the barbecue story. Both searches use stored vectors and work without a provider key.
+
+### Search
+
+Press ⌘K and type `Texas barbecue` to look for matching words. Choose a node to open it in **Explore**. The same palette finds saved queries, labels and actions.
+
+### Search by meaning
+
+What if you have a question but no starting node? Open `lennys-memory-full-corpus-openai.rl`, a separate podcast database. In **Vectors**, choose the indexed `Statement.embedding` property and **Search by meaning**. The database’s manifest identifies `text-embedding-3-small` with 1,536 dimensions. Choose the model used to build the index.
+
+> How do founders know when they have product-market fit?
+
+![Search by meaning shows the question, the embedding model and ten ranked statement IDs next to the projection of podcast statements.](screenshots/vectors-search.png)
+
+This was a live embedding request. OpenAI received the search text and model ID. Relate searched the index locally. **Select neighbours → Show as table** carries the hits into Query with their ranks and scores. Keep the generated `selection` and `limit` parameters and replace the statement with this one to read what each match says.
+
+```cypher
+UNWIND $selection.hits AS hit
+MATCH (s:Statement) WHERE id(s) = hit.id
+RETURN hit.rank AS rank, round(hit.score * 1000) / 1000.0 AS score, s,
+       s.subject AS subject, s.predicate AS predicate, s.object AS object
+ORDER BY rank LIMIT $limit
+```
+
+![Ten ranked statements are broken into subjects, predicates and objects. The first questions whether a founder who has to ask has found a market. The third describes building the right product for the right market.](screenshots/vectors-statements.png)
+
+Switch to **Table**. One result treats the need to ask as a warning sign. Another defines fit as building the right product for the right market. These are extracted claims. A high score measures similarity to the question. To check the wording and who said it, go back to the source passage.
+
+
+## Reader
+
+Open the three Simon Willison interview databases together. They contain different extractions from the same conversation with Lenny Rachitsky. The copies here have shorter names, `simon-extracted.rl`, `simon-fixed.rl` and `simon-free.rl`.
+
+In `simon-free.rl`, choose **Explore → Reader**. Select chunk **3** and scroll to 00:10:56. Rachitsky asks about Anthropic and OpenAI. In his answer, Willison compares the complexity of *Grand Theft Auto V* with Microsoft Excel.
+
+![Coloured highlights mark speakers, products and companies in the transcript. The selected chunk has nine entities and eight relationships, including mentions of the game and the spreadsheet.](screenshots/reader-interview.png)
+
+Read the highlighted words against the relationships on the right. Both products have a `MENTIONS` link from the speaker. You need the sentence to understand the comparison.
+
+Use **By position** to check the same chunk number in another run or **By text** to require an exact text match. Expand unmatched stores to see why they didn’t align. For a comparison across the whole interview, return to Fleet.
 
 ## Fleet
 
-Choose **Watch folder…** on the home screen. Fleet finds stores within four levels of that folder and also lists databases you opened recently. It reads checkpoint metadata without opening each database. **Watched folders** lists the locations and lets you stop watching one.
-
-Here, seven databases include the full archive, three state extracts, two versions of a document graph and a Markdown vault. Each state extract contains the twelve most recent articles tagged with both that state and Global Warming, plus their related topics, places, organisations and people.
-
-![Fleet shows one watched folder, a group named headlines and three checked extracts tagged Climate. The preview shows the unselected full archive.](screenshots/fleet-home.png)
-
-**Click a row to preview it. Check a box to include it in an action.** The preview above shows the archive, but only the three extracts are checked. Shift-click extends a selection. Check a group to include its members. Collapsing the group keeps them selected. Filtering a row out removes it from the selection.
-
-- **Find a store.** Sort by a column or filter by name, path, status or tag. Use **Add tag** on the selection, or on the preview if no boxes are checked. Fleet groups related filenames such as `headlines-fixed.rl` and `headlines-inferred.rl`.
-- **Read the totals.** The cards cover the whole fleet. A trailing **+** means some measurements are missing. JSON and Markdown checkpoints lack counts, so **Unknown** does not mean zero. An open session can supply separate label counts in the preview.
-- **Check availability.** A writer can hold a store while Fleet displays its last checkpoint. If opening it fails because it is locked, retry or connect read-only to a local Relate HTTP endpoint if one is running.
+Fleet combines recent databases with stores found in watched folders. Click a row to preview it. Checkboxes choose the targets for an operation. Check the three interview databases, then choose **Compare**. Review the paths and click **Start comparison**.
 
 ### Compare schemas
 
-Check two to eight stores and choose **Compare**. In 0.3.0, review the paths and choose **Start comparison**. Each column starts with checkpoint facts and fills in as its read-only snapshot loads. The first readable schema is the reference. Letters identify the same stores throughout the comparison. Hover over a name for the full path.
+The three graphs have **22 chunks each**. The rest of their structure varies. Each column keeps its letter as you move from schema to contents.
 
-![Compare schemas uses California as A, Florida as B and Texas as C. All have twelve Article nodes, but their counts for Geo, Topic and ABOUT_GEO differ.](screenshots/fleet-compare.png)
+| Extraction | Nodes | Relationships | Nodes labelled Person |
+|---|---:|---:|---:|
+| A · extracted | 126 | 192 | 50 |
+| B · fixed | 114 | 171 | 53 |
+| C · free | 148 | 271 | 56 |
 
-All three extracts have the same Article properties. Texas has 35 places and California has 18. Use **Only differences** to skip the matching rows, **Only labels** to concentrate on nodes or **Only catalog** to compare indexes and constraints. A locked column stays visible and is excluded from the differences.
+The schema comparison also lists properties, indexes and constraints. **Only differences** hides rows where the stores agree.
 
 ### Compare contents
 
-Do those graphs describe the same topics? Open **Contents**, choose **Names** and set the label to `Topic` and the name property to `name` for each store. Click **Compare**, then select a pair in the matrix. The mappings can differ between databases.
+Choose **Contents → Names** and use `Person` and `name` in each row. Click **Compare**, then select the cell for **A and B**.
 
-![The selected California and Florida pair shares 31 names. The detail lists topics found on both sides and those found only on the left or right.](screenshots/fleet-contents.png)
+![A three-by-three overlap matrix highlights 7 shared names and 63.6% overlap. The table below identifies shared names, duplicates and names unique to either run.](screenshots/fleet-contents.png)
 
-California and Florida have **31 topics in common out of 98 distinct names**, or 31.6%. California and Texas share 40 of 107, or 37.4%. Click **Shared**, **Left only** or **Right only** to see the names behind a score. **Show queries** reveals the statements and parameters used for each database.
-
-The matrix compares pairs. Cross-check the two **Shared** lists for California and you’ll find **22 topics in all three extracts**, including Floods, Homeowners Insurance and Wildfires. Drought appears only in the California extract.
-
-| Mode | What the comparison measures |
-|---|---|
-| Names | Distinct names shared by both stores divided by the names in either. Case and repeated whitespace are normalised. |
-| Relationships | Overlap of directed triples using the two endpoint names and the relationship type. Both endpoints must have the mapped label. |
-| Values | Overlap of distinct typed property values, with frequencies. Missing values count as null. |
-| Vectors | Mean similarity for matching names, using `(cosine + 1) / 2`. Duplicate names, unequal dimensions and zero vectors cannot form a comparable pair. |
+The two runs share **7 of 11** distinct normalised names. Both contain 22 records named Lenny Rachitsky and 22 named Simon Willison. A count of nodes would overstate the number of different names. The table also exposes a classification worth checking in the source. One run labels “Claude Fable 5.2” as a person.
 
 ### Query across
 
-Go back to Fleet with the three extracts selected. Choose **Query across**. In 0.3.0, review the paths and choose **Open query editor**. Enter this statement, set **Params · JSON** to `{"top":3}` and click **Run on 3**. Switch on **Group by database**.
+Go back to Fleet with the same stores checked. Choose **Query across → Open query editor**, turn on **Group by database** and run this read.
 
 ```cypher
-MATCH (a:Article)
-RETURN a.section AS section, count(*) AS articles
-ORDER BY articles DESC, section LIMIT $top
+MATCH (p:Person) RETURN p.name AS name, count(*) AS occurrences
+ORDER BY occurrences DESC, name LIMIT 4
 ```
 
-![Eight result rows grouped by source. Climate leads with six articles in California, seven in Florida and five in Texas.](screenshots/fleet-across.png)
+![Three groups of four rows retain the source letters A, B and C. Lenny Rachitsky and Simon Willison lead all three groups with 22 records apiece.](screenshots/fleet-across.png)
 
-The limit applies separately to each database. Florida has just two sections, so the result has eight rows. Each store gets a fresh read-only snapshot with the default guardrails. Up to three reads run at once. Relatitor stacks rows by column name and keeps their source. It performs no cross-store joins. A failure gets its own row and leaves the other results available.
+The limit applies to each database. Four rows from each make twelve in the result. Fold a group to focus on another run. **Copy and export** lets you copy checked rows or export the displayed data with source coverage. Including paths is optional.
 
 ### Fleet actions
 
-Choose **Actions…** with the same three boxes checked. For **Back up**, choose a folder outside the selected stores. Review the timestamped destinations before confirming. Each finished copy is checked against its source.
+Keep the stores checked and choose **Actions…**. For backups, choose a separate destination folder and check the timestamped paths before confirming. Checkpointing and ontology replacement need a writer lease, so close the target stores first. For **Copy ontology**, review the proposed changes for each destination. A preview leaves the stores untouched.
 
-| Review the destination paths | Check the outcome for each store |
-|---|---|
-| ![Three timestamped backup paths await confirmation.](screenshots/fleet-actions.png) | ![Three backups completed with matching counts. None were skipped or failed.](screenshots/fleet-completed.png) |
-
-**Checkpoint** and **Copy ontology** need a writer lease. Close the target databases first. The checkpoint preview below explains why California will be skipped while it is open. For an ontology, choose a YAML file and inspect the diff for each target. Saving the document leaves graph constraints unchanged.
-
-| A checkpoint with one open database | A proposed ontology for three closed databases |
-|---|---|
-| ![California is still open. Confirm checkpoint applies to Florida and Texas only.](screenshots/fleet-checkpoint.png) | ![The review lists the Article type and its three properties with a YAML diff per target.](screenshots/fleet-ontology.png) |
-
-Confirmation rechecks the reviewed targets and processes them one at a time. A store that changed since review needs another preview. The tour ran the three backups and stopped at review for the checkpoint and ontology examples.
-
-**Try Fleet without the archive.** Build the [test fixtures](../fixtures/README.md#build), watch `fixtures/out/` and compare `basic.rl` with `ontology.rl`. Try **Names** with `Person.name`, then run `MATCH (p:Person) RETURN count(p) AS people` in Query across. Each store should return 30. Use disposable copies for maintenance.
+**Try this with test data.** Build the [fixtures](../fixtures/README.md#build), watch `fixtures/out/` and compare `basic.rl` and `ontology.rl` using `Person.name`. Run `MATCH (p:Person) RETURN count(p) AS people` in **Query across**. Expect 30 in each.
 
 ### Search agent contexts
 
-**Should the Exporter team remove its API in release 2.4?** A coding agent has a task to remove it. A test run says the API works. The documentation agent calls it the “legacy download endpoint”. Use Fleet to find the release decision behind that wording, then attach it to the task.
-
-[Download the 0.3.0 macOS alpha](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) or use a current desktop build. If you’re upgrading, [back up your settings](release.md#testing-an-alpha-on-another-mac) first. This example uses three [synthetic agent databases](../fixtures/README.md#agent-context-in-fleet).
-
-#### Choose the databases
-
-Click a row, enter a **Context name** and choose **Use name**. The original filename stays visible. To group by ontology, check the stores, choose **Check ontology names…**, review the paths and click **Start check**. Fleet reads the stored documents in read-only snapshots and caches their names.
-
-Choose **Group by → Ontology name**. The two versions of **Agent Memory** belong to one group. Check that group and add **Compatibility run 81** from **Test Results**. Choose **Search contexts…** and review the three paths before searching.
-
-| Group by ontology name | Review the search targets |
-|---|---|
-| ![Fleet groups Docs agent and Coding agent under Agent Memory. The preview shows version 1.3.0 for exporter.rl. Compatibility run 81 has its own group.](screenshots/fleet-context-groups.png) | ![Search contexts lists the three idle stores and their paths, with export API ready to search.](screenshots/fleet-context-targets.png) |
-
-#### Follow a claim to its source
-
-Enter `export API` and choose **Search locally**. Fleet reads text and connections in each store. The coding task and compatibility result match. The docs search finds no matching text. Check the fields listed under **Partial** before drawing a conclusion from zero matches.
-
-![The Docs agent has zero text matches. The Coding agent matches Task.title on T-42 and shows an existing note about checking the migration guide.](screenshots/fleet-context-local.png)
-
-Open **Evidence mapping** for the Docs agent. The suggested path starts at `Statement.text`, follows `EXTRACTED_FROM` to a message and then `CITES` to a decision. Choose **Confirm and save** to keep those roles in local settings. For the compatibility run, choose `TestResult.result` as the observation. Run a new search to apply the mappings.
-
-To find related wording such as “legacy download endpoint”, try a search by meaning. **Review search by meaning…** shows one ready index on `Statement.embedding`. The other two stores still support text search. In a live session, **Send to OpenAI and search** sends the typed text once per distinct approved model and can incur charges. Records and matches stay local. [Review what leaves the device](model-client.md#setting-up-fleet-context-search).
-
-| Confirm the evidence path | Review the embedding request |
-|---|---|
-| ![The stored ontology and observed links support a path from Statement through Message to Decision.](screenshots/fleet-evidence-mapping.png) | ![The review shows the exact text export API, one model and one ready index. The other two databases lack vector indexes.](screenshots/fleet-context-meaning.png) |
-
-**This example uses a recorded embedding.** No provider request was made. The local index returns statement `S-1`. Under **Mapped source**, message `M-8` cites decision `D-17`. The nearby message about site navigation is connected by `MENTIONS` and falls outside the confirmed source path.
-
-![Search contexts traces the semantic match S-1 to M-8 and D-17. The release decision says to keep the endpoint available through 2.4. Three records are selected for comparison.](screenshots/fleet-context-search.png)
+**Can the team remove the export API in 2.4?** On an empty Fleet, choose **Try the 2.4 example**. Relatitor creates three temporary databases and runs a local search for `export API`. You can complete this example without changing a real task.
 
 #### Compare the evidence
 
-Click **Select** beside the decision at the end of the path, the coding task and the test result. Choose **Compare · 3**. All three records name the same project and release. They answer different questions.
+| Record | What it tells you |
+|---|---|
+| Docs · D-17 | The legacy download endpoint must remain available through 2.4. |
+| Coding · T-42 | A task proposes removing the API in 2.4. |
+| Compatibility · R-81 | The compatibility test passed. It says nothing about when support ends. |
 
-- **30 November · D-17** promises support through release 2.4.
-- **2 December · T-42** proposes removal in 2.4. The task is open.
-- **3 December · R-81** reports a passing compatibility test. It says nothing about the support deadline.
-
-Choose **Select for citation** on `D-17` and **Select as task** on `T-42`. The two records must be in different databases. **Show in graph** opens a verified record in Explore. **Back to search** restores the comparison and selections.
-
-![Compare records shows the decision, open task and passing test with their original paths, dates and references. D-17 and T-42 are selected and Add clarification is available.](screenshots/fleet-evidence-compare.png)
+The decision and the task conflict. Cite the decision on the task so the next person to pick it up can see the reason to wait.
 
 #### Add a linked clarification
 
-Choose **Add clarification…**. Check that the destination is `exporter.rl` and the original task is `T-42`. Quote from the decision’s `text` property. Keep one exact excerpt of up to 512 characters. Write the clarification in your own words.
+Choose **Cite D-17 on T-42**, then **Stage note and link**. Read the two statements together. One creates a note with the citation, excerpt and guidance. The other connects that note to the task with `ABOUT`.
 
-> Keep the export API through 2.4. Revisit removal after 2.4.
+![The built-in demo shows the three source records above the two staged statements. The note advises keeping the API through 2.4 and revisiting removal afterwards.](screenshots/fleet-demo-review.png)
 
-Click **Choose destination mapping**. The coding graph already uses `(:Note)-[:ABOUT]->(:Task)`. Use `text`, `citation` and `excerpt` for the three values. If you need new types, [review and save the ontology separately](design/screens.md#add-a-linked-clarification). Discarding the note leaves the saved ontology in place.
+Choose **Discard both changes**, then **Reset demo**. The built-in walkthrough stops at review and never commits to your databases.
 
-| Write the clarification | Choose the link and properties |
-|---|---|
-| ![The draft shows the unchanged task and copies a reference to Docs agent decision D-17 and the exact support commitment.](screenshots/fleet-clarification-draft.png) | ![The destination maps the note to Task through ABOUT and provides distinct fields for wording, reference and excerpt.](screenshots/fleet-clarification-mapping.png) |
+#### Follow a claim to its source
 
-**Preview note and link** shows what will be copied and lists the existing migration note. Choose **Enter Edit mode and review**. Relatitor takes the destination writer lease and rechecks the task, notes and vocabulary. Review the two staged statements together. **Discard** drops both. **Commit** creates the note and its link in one transaction.
+With your own stores, check the databases in Fleet, choose **Search contexts…** and verify the paths. Enter your search and choose **Search locally**. Check field coverage before treating an empty result as evidence that a record is missing. **Text not covered** lets you search omitted fields in one database. Optional [search by meaning](model-client.md#setting-up-fleet-context-search) shows the text and models for review before sending.
 
-| Check the existing notes | Review the two changes |
-|---|---|
-| ![The preview shows the new Note, its three values and the existing migration note on T-42.](screenshots/fleet-clarification-preview.png) | ![The review shows two creates in one group. Validation passed for the Note and its ABOUT relationship.](screenshots/fleet-clarification-review.png) |
+For a longer exercise, use the [agent fixtures](../fixtures/README.md#agent-context-in-fleet). In **Evidence mapping**, follow a statement through `EXTRACTED_FROM` to a message and `CITES` to the decision. **Compare records** lets you select a source for citation and a task in another database. **Show in graph** opens the record in Explore.
 
-After committing, choose **Note** in the confirmation to inspect the saved citation. **Check again** verifies the original source. The reference and excerpt stay readable if the source goes away. To see both notes, run this read in the coding database.
+Choose **Add clarification…** and review the exact excerpt, destination fields and existing notes. Use **Preview note and link** before entering Edit mode. If you commit the pair on a disposable copy, choose **Check again** to verify the source and run this query in the coding database to see the notes linked to the task.
 
 ```cypher
 MATCH (n:Note)-[r:ABOUT]->(t:Task {id: 'T-42'})
 RETURN n, r, t LIMIT 10
 ```
 
-![The committed clarification and the original migration note both point to T-42. The inspector shows the new note’s citation, excerpt and guidance.](screenshots/fleet-clarification-linked.png)
+See the [0.3.0 walkthrough](https://github.com/johnymontana/relatitor/blob/v0.3.0/docs/tour.md#search-agent-contexts) for the full fixture example with a recorded embedding.
 
-## Open and switch databases
+## Markdown vaults
 
-Drop a folder or `.rl` file onto the window, choose **Open…** or use ⌘O on macOS. A database opens as a read-only snapshot. A slow open shows elapsed time. **Cancel** closes the pending tab and discards a late result.
-
-Use the database name in the header to switch or close a store. Each open database keeps its own active tab, selection and graph views. For a directory store, the mode pill can switch to **Read-only · live** to follow a writer. The inspector refreshes the selected element every two seconds.
-
-| Switch between open databases | Inspect a relationship in a live directory |
-|---|---|
-| ![The database menu shows three open stores and marks the current headline graph.](screenshots/database-menu.png) | ![A ROAD from Porto to Coimbra is selected. Its distance and opening date appear in the inspector.](screenshots/live-directory.png) |
-
-### Markdown vaults
-
-Try a copy of this repository’s [decision records](adr/README.md). Open the folder and run this read to find the three decisions behind Fleet. A vault without a checkpoint opens read-only in memory. Select a note to read its body in the inspector.
+Open a copy of this repository’s [decision records](adr/README.md) as a folder. A vault without a checkpoint opens read-only in memory. Run this query to find the decisions about Fleet.
 
 ```cypher
-MATCH (a:ADR)-[r:IN_AREA]->(x:Area {name: 'fleet'})
-RETURN a, r, x LIMIT 25
+MATCH (a:ADR)-[r:IN_AREA]->(x:Area {name: 'fleet'}) RETURN a, r, x LIMIT 25
 ```
 
-![The Fleet area connects to three decision records. The inspector shows ADR-0039 and its Markdown body.](screenshots/markdown-vault.png)
+![Three Markdown notes connect to the Fleet area. Selecting ADR-0039 shows the title, status and body of the decision about queries across databases.](screenshots/markdown-vault.png)
 
-## Overview
-
-Open the full archive. This 654.2 MB Parquet store has 128,980 nodes and 509,601 relationships. Its 45,336 articles link to topics, places, people, organisations, photos and snapshots of popular lists.
-
-Drag the grip below the schema graph and click **Fit**. Resizing preserves zoom and pan. With the grip focused, the arrow keys change its height in 16 px steps. Press Enter or double-click to reset. Select **Article** to see its properties, indexes and constraints.
-
-![The enlarged schema graph centres on Article. Overview reports seven labels, six relationship types, 13 indexes, 41 constraints and two skipped checks.](screenshots/overview-counts-schema.png)
-
-**Read the findings with their coverage.** The archive has no detected ontology drift. Relatitor skipped two checks when the two-second budget ran out. Use **Show skipped** for details. The smaller [findings fixture](../fixtures/README.md#findings) demonstrates problems such as an index on a label with no nodes. Page through findings four at a time. **Open in Query** loads the evidence and parameters for inspection.
-
-![The findings fixture shows four findings, including an index on Ghost and a constraint on Phantom. Both labels are empty.](screenshots/overview-findings.png)
-
-### Schema
-
-Back in the archive, filter **Schema** to **Article** and profile **section**. Every article in the sample of 10,000 has a section, with 50 distinct values. The full result opens above the table. The row chevron shows or hides it. **Open in Query** loads the first profiling statement without running it.
-
-![The section profile reports full coverage, 50 distinct strings and lengths from 4 to 20 characters above the property table.](screenshots/schema-profile.png)
-
-## Query
-
-Choose a label or relationship type in the sidebar for a bounded sample. The editor highlights Cypher, matches brackets and offers completions from the schema. Use **Params** for typed values. On the archive, set `section` to the String `Climate` and `since` to the Date `2022-01-01`.
-
-```cypher
-MATCH (a:Article {section: $section})
-WHERE a.published >= $since
-RETURN a.published AS published, a.title AS title
-ORDER BY published DESC LIMIT 25
-```
-
-![The two typed parameters appear above a table of the newest matching dates and article titles.](screenshots/query-params.png)
-
-Sort or resize table columns, copy values, or export CSV or JSON. The toolbar shows timeout, safe mode, row display limit and namespace. **Show first** limits what you see after execution. Use a Cypher `LIMIT` to bound the rows returned by the statement. A timeout is always on.
-
-**Explain** plans a statement. **Profile** runs it and adds measurements. In **Raw**, search and fold the typed JSON result, or copy the whole document.
-
-| Plan for a query about Ukraine | Raw output from the Markdown vault |
-|---|---|
-| ![The Profile plan includes a Geo.name index seek and expansions from articles to topics.](screenshots/query-plan.png) | ![Raw shows typed string columns for the IDs and titles of Fleet decisions.](screenshots/query-raw.png) |
-
-### Save a statement or pin a result
-
-History belongs to one database and omits parameter values by default. Save a statement with that database or copy it into the shared **Library**. A Library run checks the statement with `EXPLAIN` first. A warning waits for your decision. **Pin** moves the current rows to a separate table, leaving the active graph clear for the next statement.
-
-| Saved queries and Library | A pinned result |
-|---|---|
-| ![Two local queries and a Library copy of People most written about appear next to the leading topics.](screenshots/query-saved-library.png) | ![A separate time-stamped tab keeps the twenty topic counts while the active result is empty.](screenshots/query-pin.png) |
-
-## Inspector
-
-How do articles about climate connect to California? Set the String parameters `place` to `California` and `topic` to `Global Warming`. The first limit selects six articles. The second bounds their connections.
-
-```cypher
-MATCH (g:Geo {name: $place})<-[r:ABOUT_GEO]-(a:Article)-[:HAS_TOPIC]->(:Topic {name: $topic})
-WITH g, r, a ORDER BY a.published DESC LIMIT 6
-MATCH (a)-[link:HAS_TOPIC|ABOUT_ORGANIZATION|ABOUT_GEO|ABOUT_PERSON]->(n)
-RETURN g, r, a, link, n LIMIT 150
-```
-
-Select California. The graph shows 75 nodes and 94 relationships. The inspector reads the place from the database and finds all 818 incoming `ABOUT_GEO` relationships. Expand a neighbour group to bring more articles into view.
-
-![California is selected in the graph. The inspector lists coordinates, a locator map and incoming articles outside the result.](screenshots/inspector-node.png)
-
-Switch between Force and Hierarchy, search captions, hide a label or remove a selection from the view. **Style** saves captions, colours, sizes and relationship widths per database. Removing something from the view leaves the stored graph unchanged.
-
-Select a node with an indexed embedding and choose **Find similar**. Choose the relevant index if several cover its labels. Compare two hits, select the neighbours or show them as a graph. **Open in Query** loads a lookup for the selected element with its ID as a parameter.
-
-| Style the California extract | Find similar articles in the full archive |
-|---|---|
-| ![Style offers colour, caption and size controls for Geo beside the Article and ABOUT_GEO tabs.](screenshots/query-style.png) | ![The selected heat-pump article has ten local neighbours, with vector strips and similarity scores.](screenshots/inspector-find-similar.png) |
-
-### Search
-
-Press ⌘K on macOS or Ctrl+K on Windows and Linux to search actions, databases, labels and saved queries. Two or more characters also search nodes. This archive has a full-text index, so the hits include scores and snippets. Without an index, Relatitor reports a bounded text search. Choose a hit to centre it in Explore or pin the search as a filter.
-
-![The command palette shows ranked Article hits for climate over the archive’s Overview.](screenshots/palette-node-search.png)
-
-## Ask
-
-The screenshots use **recorded replies** for the proposed Cypher. Relate checked the statements and ran the reads locally against the archive. No model request was made for this tour. For live questions, configure OpenAI or Anthropic in **Settings → AI provider**. Calls can incur charges. Review [what leaves the device](model-client.md#what-leaves-the-device), including context sent for repairs. Sample values and previous result rows have separate opt-ins for each database.
-
-### What does “Climate articles” mean?
-
-> Which five topics appear most often in Climate articles? Show the topic name and article count, highest first.
-
-Ask favours an exact category match when there is a suitable field. Here the first draft searched titles. Ask skipped it before planning, then checked a second draft that uses the section. Expand a step to see why it was skipped and inspect the repair instructions separately from the final Cypher.
-
-![Ask marks Draft 1 as skipped and Draft 2 as checked. The final query filters on the Climate section and returns five topics.](screenshots/ask-repair.png)
-
-Start a **New question** for each interpretation. The most frequent topic is Global Warming in both. The section question counts **543** articles. A case-insensitive title search counts **252**. Check the predicate as well as the plan.
-
-| “Where the section is exactly Climate” | “Whose titles contain climate, ignoring case” |
-|---|---|
-| ![The section parameter is Climate. Global Warming leads with 543 articles and Greenhouse Gas Emissions follows with 394.](screenshots/ask-section.png) | ![The word parameter is climate. The title search counts 252 articles for Global Warming and 157 for Greenhouse Gas Emissions.](screenshots/ask-title.png) |
-
-Choose **Open in Query** to inspect the statement and parameters. To check the section result yourself, set `section` to `Climate` and run this read.
-
-```cypher
-MATCH (a:Article {section: $section})-[:HAS_TOPIC]->(t:Topic)
-RETURN t.name AS topic, count(DISTINCT a) AS articles
-ORDER BY articles DESC LIMIT 5
-```
-
-### Ask for a graph
-
-> Show a graph of 12 articles about California. Return the articles, their ABOUT_GEO relationships and the California place node.
-
-Returning nodes and relationships makes **Graph** available in the Ask tab. The rail panel shares the selected database’s conversation and shows rows beside your current task. Switch databases in the panel to change which graph receives the question.
-
-| Ask tab | Ask panel beside Query |
-|---|---|
-| ![Twelve articles surround the California node under the checked Cypher and its parameters.](screenshots/ask-graph.png) | ![The rail panel shows the same twelve rows beside a pinned Query result.](screenshots/ask-panel.png) |
-
-A proposed write stops for review. **Review in edit mode** can translate supported proposals into [staged changes](#editing). Only **Commit** applies them.
-
-## Ontology
-
-Select **Article** in the archive’s ontology graph. The editor reveals its YAML definition and the inspector lists its properties. Edit either view, then **Validate**. A syntax problem leaves the last valid graph in place. **Drift** checks the current valid draft against the data. Overview checks the stored document separately.
-
-![The stored ontology has seven node types and six relationship types. Article is selected in the graph, YAML and inspector.](screenshots/ontology-studio.png)
-
-On a disposable copy with no stored ontology, choose **Start from the schema**. The local draft keeps `published` as `DATE` and `embedding` as `LIST<FLOAT>`. Compare them with [Schema](#schema). **Draft from data** uses the same local types, constraints and relationship endpoints and asks a provider for descriptions. Inferences on a fresh draft are flagged for review.
-
-![An unsaved schema draft shows Article with eight properties, including a date and a list of floats. Validation succeeded.](screenshots/ontology-draft.png)
-
-**Save** shows the changes to types, properties and YAML before confirmation. **History** keeps up to 20 prior documents per database on this device. Restoring one also requires review and confirmation.
-
-## Explore
-
-Choose a label and use **Add** for a text, equality, date or area condition. Compatible filters follow you between lenses. **Graph** and **Table** are always available. Hover over another disabled lens to see what the data needs. **Show Cypher** opens the statement and parameters for the current view.
-
-| Graph · Article where section equals Climate | Table · Geo where name contains New |
-|---|---|
-| ![The Graph lens shows a bounded sample of articles, with the section property, Climate value and 1,000-node limit in Show Cypher.](screenshots/explore-graph-show-cypher.png) | ![The Table lens lists 69 matching places. New York City is selected and the inspector shows its coordinates and 1,198 incoming links.](screenshots/explore-table-conditions.png) |
-
-The Graph lens samples up to 1,000 nodes of the chosen label. These articles connect through other labels, so the Article-only result has no edges. In Table, select a row to inspect it or export the data as CSV or JSON.
-
-## Time
-
-Choose `Article.published` and 2024. The archive has 10,471 articles from that year. The busiest day was 5 November with 45. The gap warning considers the whole archive, including old articles that appeared on much later lists.
-
-| Day by day | Month by month |
-|---|---|
-| ![The year heatmap shows daily publication counts and bars for the days of the week.](screenshots/time-heatmap.png) | ![September drops to 587 articles between 936 in August and 922 in October.](screenshots/time-months.png) |
-
-Choose **Range** and select 1–31 July. The picker counts **922 articles**. The shared date condition includes 1 July and excludes 1 August. Switch to Table to read the matching articles. Week and Year views are also available.
-
-![July is highlighted in both the year grid and the calendar. The date filter chip shows the range boundaries.](screenshots/time-date-picker.png)
-
-Time marks dates inferred from text or integer years. In edit mode, **Convert to dates…** previews the conversion and stages valid changes together. Invalid values stay untouched. For a selected node with dated, numeric relationships, use **Choose series** to plot a property over time.
-
-## Map
-
-Choose `Geo.location` and size points by relationship count. The map draws 3,965 places here, with a maximum of 5,000. Selecting the United States reveals 3,225 relationships. The built-in Natural Earth basemap works offline up to zoom 8.
-
-![The Map lens plots places by degree. The United States is selected in the top places list and its coordinates appear in the inspector.](screenshots/map-points.png)
-
-Use **Box**, **Circle** or **Polygon** to narrow the shared filter. This box from 12° W to 32° E and 34° N to 60° N contains 568 places. The panel shows the predicate, count and elapsed time. **Copy** preserves the original Cypher even where long lines wrap.
-
-![A box highlights 568 places in Europe. The map panel shows the point.withinBBox predicate.](screenshots/map-box-search.png)
-
-Clear the area and choose **Shade**. Switch between countries and states or provinces. Review how places matched to outlines, then click a region to filter all lenses. The legend reports unassigned points. Where a date is available on a place or a connected node, choose a date path below the map and drag across months to set the shared date filter.
-
-| Countries | States and provinces |
-|---|---|
-| ![A five-step legend explains country shading and reports 94 unassigned points.](screenshots/map-regions.png) | ![The light map shows regional boundaries, point counts and a control to review place matches.](screenshots/map-states.png) |
-
-Choose **Lines** and the path `Geo ← ABOUT_GEO ← Article → ABOUT_GEO → Geo`. Each line connects places mentioned by the same article. Thicker lines represent more paths. Click a line to inspect the paths behind it. This view keeps the 500 most connected pairs.
-
-![Curved paths cross the world map between places linked by shared articles. The path picker identifies both ABOUT_GEO steps.](screenshots/map-lines.png)
-
-## Vectors
-
-Choose `Article.embedding` and colour by `section`. The two-dimensional principal component analysis (PCA) projection samples **20,000 of 45,336** vectors and retains 6.8% of their variance. After zooming, 19,842 points are visible. **Fit** restores the full plot.
-
-![The zoomed plot separates visible, sampled and eligible counts. A Business article is selected, with its 384-dimensional vector and ten nearest neighbours.](screenshots/vectors-articles.png)
-
-Use **Lasso** or a colour group to open a selection in Query. Selecting one point finds neighbours through the full vector index using all 384 dimensions. A close match can lie outside the sample or the visible plot.
-
-If the property has no index, **Choose property…** appears when an indexed alternative is available.
-
-The archive uses MiniLM embeddings. Projection and **Find similar** ran locally. **Search by meaning** sends typed text to OpenAI and requires a compatible embedding model. It was not used for this archive.
-
-## Reader
-
-Open two versions of the same document graph. For this example, six headlines from the California extract form a document with one chunk per headline. Reader follows the chunk chain and highlights linked names in the text. **Reader mapping…** lets you specify the labels and relationships if automatic detection misses them.
-
-Choose **By position** to compare the same chunk across open stores. The first version linked California. The second also linked Senate. Choose **By text** when the same passage occurs at different positions.
-
-![The first headline highlights Senate and California. The comparison on the right shows only California in the other database.](screenshots/reader-headlines.png)
-
-Move forward twice. The comparison stays active and both versions now show Bees. In edit mode, select an entity to stage a corrected name, remove its links to this chunk or merge it with another entity.
-
-![The third headline is selected and both extraction runs identify Bees.](screenshots/reader-compare.png)
-
-## Editing
-
-Work on a copy. **Edit** takes the writer lease. You can create nodes and relationships on the Query canvas, change typed properties or labels in the inspector, or use **Bulk edit** on a selection or the nodes matching an Explore filter.
-
-In the California extract, select three articles. Set the String property `collection` to `Weekend reading`. Stage the group and open **Review** to read each statement, its typed parameters and the validation result.
-
-![Three pending Article updates passed checks. Review shows the Weekend reading parameter, Undo, Remove group, Discard and Commit.](screenshots/edit-review.png)
-
-Constraint failures block a commit. An override of ontology warnings applies only to the reviewed revision. Remove an item or group, undo or redo, copy the script, discard changes or commit them in one transaction. A delete selects checkpointing by default. The tour left these updates uncommitted.
+Choose **ADR-0039** and read the note in the inspector. It explains why the [interview query](#query-across) returned a stack of separate results. **Why read-only?** offers a route to **Back up and convert** if you want an editable copy.
 
 ## Operate
 
-**Serve** runs the installed `relate` CLI on `127.0.0.1` over Bolt, HTTP or MCP. This example served the Florida extract read-only over HTTP and MCP, then stopped the server. Read-write service needs a directory store, a matching CLI and confirmation. The child takes the writer lease and the app follows live.
+Use **Back up and convert** to copy a store to a new directory or `.rl` file. Keep the existing format or choose Parquet, JSON or Markdown. Check the counts in the receipt before opening the copy.
 
-![Serve is running on loopback with HTTP on 17690 and MCP on 17691. The credential is masked.](screenshots/operate-serve.png)
-
-**Back up and convert** uses the embedded engine to create a new directory or `.rl` file. Keep the format or choose Parquet, JSON or Markdown. An existing destination is refused. **Limits and durability** displays engine settings. **Adjust session limits** reopens this reader with new limits.
-
-| Verify a backup | Inspect limits and durability |
-|---|---|
-| ![The California backup matches the original 120 nodes and 183 relationships.](screenshots/operate-backup.png) | ![The session shows snapshot access, safe mode, traversal and memory limits and checkpoint settings.](screenshots/operate-limits.png) |
+**Serve** runs the installed `relate` CLI on `127.0.0.1` over Bolt, HTTP or MCP. Start with read-only access. Read-write service needs a directory store, a matching CLI and confirmation. The server takes the writer lease and the app follows it live.
 
 ### Import
 
-Choose CSV or Parquet files and a new database path. Map the node IDs, labels, relationship endpoints and types. In this example two CSVs contain the 12 articles and 18 places from the California extract. A third holds their 38 links.
-
-| Map the source files | Check the proposed import |
-|---|---|
-| ![Article and Geo are mapped as node files and ABOUT_GEO as relationships with start and end IDs.](screenshots/operate-import.png) | ![The dry run passed with 30 nodes and 38 relationships. The panel shows the inferred types and command awaiting confirmation.](screenshots/operate-import-review.png) |
-
-**Check files** prepares local copies and runs the CLI check. Review the counts and schema before choosing **Import into new database**. The tour stopped after the dry run.
+Choose CSV or Parquet files and a new database path. Map node IDs, labels, relationship endpoints and types. Choose **Check files**, then review the inferred types and counts before choosing **Import into new database**.
 
 ### Sync and extensions
 
-**Sync with Neo4j or Aura** lets you review a pull or a push plan. Push uses a private copy and requires confirmation. **Extensions** lists installed commands, builds argument forms from their manifests and verifies the new store after a run. This screenshot shows setup only. No connection, transfer or extension run was made.
-
-![The Operate tab shows a blank connection form, input and destination controls for Import, and List installed extensions.](screenshots/operate-transfer.png)
+**Sync with Neo4j or Aura** previews a pull or push plan. A push uses a private copy and requires confirmation. **Extensions** lists installed commands and builds argument forms from their manifests.
 
 ## Browser viewer
 
-The [browser build](../web/README.md) opens local JSON-snapshot `.rl` files up to 32 MiB. The full Parquet archive exceeds the limit. The California extract fits. Drop it into the viewer in Chrome. **Keep a copy in this browser** is optional and stores a copy for this origin.
+You can take the opening graph into a browser. Use **Back up and convert** to save the books catalogue as a JSON-snapshot `.rl` file in a new folder. The copy here is 7.7 MiB, well within the [browser viewer’s](../web/README.md) 32 MiB limit.
 
-![Browser Overview counts 120 nodes and 183 relationships in the California extract. The inspector lists five labels.](screenshots/browser-overview.png)
+Drop the copy into the viewer in Chrome. Open **Query** and run the [same books query](#query). The colours and layout have changed, but the eight rows still connect one author, three books and eight places.
 
-Run this read in **Query**. The graph connects the twelve articles to eighteen places. Switch to Table to inspect individual rows.
+![The light browser viewer shows Red Mars with five place nodes, The Ministry for the Future with two and Antarctica with one. The status bar shows eight rows and twelve nodes.](screenshots/browser-query.png)
 
-```cypher
-MATCH (a:Article)-[r:ABOUT_GEO]->(g:Geo)
-RETURN a, r, g LIMIT 50
-```
-
-![Browser Query displays 38 rows as a graph of 30 nodes. Safe mode is on.](screenshots/browser-query.png)
-
-Browser Explore works on the overview sample or nodes from the last successful query. Use the desktop app for Fleet, editing and model features.
+The viewer reads the file locally. **Keep a copy in this browser** is optional. To try the viewer without the catalogue, open `fixtures/out/browser.rl` from the [fixture build](../fixtures/README.md#build) and follow the [browser exercises](../web/README.md#build-and-run).
 
 ## Settings
 
-Choose a theme or follow the system. Review history preferences, default limits and the AI provider. Remote image previews are off by default and can be enabled for the active database. **About** gives the version, build and log path. Check the log for private details before sharing it. **Keyboard shortcuts** groups alternative bindings on one row for each action and scope.
-
-| About | Keyboard shortcuts |
-|---|---|
-| ![About shows Relatitor 0.2.1, Relate 1.6.0 and NVL 2.1.2. Build is unknown in this temporary source copy without Git metadata.](screenshots/settings-about.png) | ![The shortcuts list groups global commands and editor commands, with multiple bindings for one action on the same line.](screenshots/settings-shortcuts.png) |
+Choose a theme or follow the system. Review history preferences, default limits and provider settings. Remote image previews start off and can be enabled per database. **Keyboard shortcuts** lists the bindings for each area.
 
 ## How the captures were made
 
-The screenshots were taken on 15 December 2026. The [agent context walkthrough](#search-agent-contexts) uses the macOS source build at [`cc432a0b`](https://github.com/johnymontana/relatitor/commit/cc432a0b322a151d11dbefd73eb0a6901317fa87). The other views use [v0.2.1](https://github.com/johnymontana/relatitor/tree/v0.2.1) on macOS and the corresponding Wasm build in Chrome. Temporary drivers in source copies exercised desktop controls that have no start words. The copies lacked Git metadata, so **About** shows `unknown` for the commit.
-
-### Agent databases
-
-The [Fleet journey test](../crates/relatitor/src/shell/home/tests/fleet_agent_journey.rs) shows how to build the three [agent fixtures](../fixtures/README.md#agent-context-in-fleet) in a temporary folder. The screenshots use the same fixture builder, a fresh settings directory and the in-memory secret store. The recorded client returned the fixture’s four-dimensional `AGENT_VECTOR` for `export API`. Relate ran the text search, vector lookup and graph reads locally. The model name in the review comes from the fixture ontology. No text went to OpenAI.
-
-The walkthrough committed one clarification to a temporary `exporter.rl`. The check returned two notes linked to the same open task. The documentation and compatibility databases were unchanged.
+All screenshots show [Relatitor 0.3.1](https://github.com/johnymontana/relatitor/tree/v0.3.1). Most came from the signed Apple silicon download. The Ask, Time, July table, Markdown and podcast vector examples used a temporary debug build of the same tag. It supported [start words](start-words.md) and an in-memory provider key.
 
 ### Data for the examples
 
-To try the features on a fresh checkout, use the [fixtures](../fixtures/README.md) and a temporary copy of [the ADR vault](adr/README.md). The archive and derived extracts are local examples. These are the steps used to prepare them.
-
-1. **Full archive.** Start with a read-only copy of `nyt-popular.rl`. Keep its stored ontology. Use a separate disposable copy without the ontology for **Start from the schema**.
-2. **State extracts.** Repeat the [Inspector query](#inspector) for California, Florida and Texas. Set the first limit to 12 and the final limit to 300. In a fresh store for each state, create each article once with `title`, `section` and a typed `published` date. Merge neighbours by label and name. Copy the `link` relationship once per row, preserving its type. The separate `r` value repeats and is already present in `link`. Use JSON for California and Parquet for the other two.
-3. **Reader.** Take headlines four through nine from the California articles, newest first. Create one `Document` with a title and six `Chunk` nodes with `text` and a zero-based `position`. Link each chunk to the document with `PART_OF` and to the next chunk with `NEXT`. For each tagged name in a headline, create or reuse an `Entity` with that `name` and the original label as `kind`. Add `(e:Entity)-[:IN_HEADLINE]->(c:Chunk)`. Leave out Senate in one version. Save the two versions as `headlines-inferred.rl` and `headlines-fixed.rl`.
-4. **Fleet.** Put those six files and a copy of the decision vault in one folder. Open the California extract, return to Fleet, watch the folder and tag the three extracts `Climate`. Use a different folder for backups. For the ontology preview, close all three extracts and choose a YAML document describing Article with `title` and `section` as strings and `published` as a date.
-5. **Import.** Export the California articles and places to `Article.csv` and `Geo.csv` with distinct IDs. Write `ABOUT_GEO.csv` with `:START_ID` and `:END_ID` columns. Map and check the three files together.
-
-Check the extracts before comparing them in Fleet.
-
-| Extract | Expected contents |
-|---|---|
-| California | 120 nodes, 183 relationships, 67 topics |
-| Florida | 113 nodes, 195 relationships, 62 topics |
-| Texas | 151 nodes, 206 relationships, 80 topics |
+We used disposable copies of `books.rl`, `nyt-popular.rl`, `lennys-memory-full-corpus-openai.rl` and the three `simon-willison-2.0-custom-*.rl` interview graphs from a local `relates/` folder. We shortened the interview filenames for display. These databases are excluded from version control. The [Markdown example](#markdown-vaults) uses a copy of `docs/adr/`. The [2.4 demo](#search-agent-contexts) creates its own stores.
 
 ### Desktop
 
-Build the [graph page and debug app](../AGENTS.md#commands). Use a new settings folder and the debug in-memory secret store. This example uses the [lens fixture](../fixtures/README.md#lens) and works without the archive.
+Use a fresh settings directory for each session. In the release app, open the copies and follow the steps above. For automated navigation, [build the graph bundle and debug app](../AGENTS.md#commands). This example uses a copy of the Markdown vault and works without the local demo files.
 
 ```sh
+work=$(mktemp -d)
+cp -R docs/adr "$work/adr"
 RELATITOR_SECRETS=memory \
-RELATITOR_SHELL_START='open:fixtures/out/lens,live,query,run:MATCH (a:City)-[r:ROAD]->(b:City) RETURN a, r, b LIMIT 25;,view:graph,wait:3,select:rel:1,wait:2' \
-target/debug/relatitor --theme dark --settings-dir "$(mktemp -d)"
+RELATITOR_SHELL_START="open:$work/adr,query,run:MATCH (a:ADR)-[r:IN_AREA]->(x:Area {name: 'fleet'}) RETURN a, r, x LIMIT 25;,view:graph,wait:2,select:node:0,wait:1" \
+target/debug/relatitor --theme light --settings-dir "$work/settings"
 ```
 
-On macOS, read the window number from standard error. Wait for `relatitor: start: all done` and for any background reads or layouts to settle. Check the view for timeouts, private paths, account information and credentials. Capture just that window. Most desktop examples use 1,440 × 900 points. Fleet captures range from 1,100 to 1,620 points wide.
+For July, use `lens:time,time-property:Article.published,time-year:2024,date-pick:range:2024-07-01:2024-07-31` after opening the archive. Choose **section** in **Top by**. Start words log their arguments, so keep secrets and private values out of them.
+
+The live captures used a temporary test setup to supply the OpenAI key in memory. The distributed app uses **Settings → AI provider** and the system keychain. Sample values and result-row sharing stayed off. **Ask** and **Search by meaning** were submitted through the interface. The graph layouts, column widths and map zoom were adjusted in the app.
+
+Wait for the reads, layouts and any model calls to finish. In a debug run, check standard error for the window number and `relatitor: start: all done`. Inspect the window for credentials, private paths and account details. These captures used a 1,440 × 900 point window in light or dark mode. Capture just the app window and resize it proportionally.
 
 ```sh
 screencapture -x -o -l "$WINDOW_ID" shot.png
-sips --resampleWidth 1600 shot.png --out live-directory.png
+sips --resampleWidth 1600 shot.png --out docs/screenshots/markdown-vault.png
 ```
 
-The following [start words](start-words.md) follow `open:<copy>,` on the appropriate store. They log their arguments to standard error, including paths, statements and values. Keep secrets out of them.
-
-- **Fleet** — `fleet`, then watch a folder, check targets and follow the [Fleet steps](#fleet). Only confirm maintenance on disposable copies.
-- **Overview and Schema** — `overview`, then drag the grip and click Fit. Use `schema-profile:Article:section,wait:2` for the profile.
-- **Query** — `query,run:<statement>;,view:graph,wait:3,select:node:0`. See [Params and Library](start-words.md#query-tab) for typed inputs, saving, pinning and copying.
-- **Search and inspection** — `overview,search:climate,wait:2`. For a selected article with a vector index, use `similar` in Query.
-- **Explore** — `filter-label:Article,explore-add:equals:section:Climate,lens:graph,show-cypher,wait:3` or `filter-label:Geo,explore-add:text:name:New,lens:table,lens-select:0,wait:2`.
-- **Time** — `lens:time,time-property:Article.published,time-year:2024,date-pick:range:2024-07-01:2024-07-31`.
-- **Map** — `lens:map,map-property:Geo.location` followed by `map-select:0`, `map-tool:box,map-box:-12:34:32:60` or `map-lines:0`. Use Shade for region counts.
-- **Vectors and Reader** — `lens:vectors`, then colour by section, zoom and select a point. Open both headline stores before `lens:reader` and choose By position.
-- **Editing** — In Query, return Article nodes from a disposable copy, enter Edit, select three and stage a group with Bulk edit.
-- **Operate** — `operate,scroll:sync-panel` or `operate,scroll:limits-panel`. Use an unused destination for a real backup. For a local service use `serve:http:17690,serve:mcp:17691,serve-start` with available ports, capture the window and stop the server.
-- **Settings** — `about` and `shortcuts` open the corresponding sections.
-
-The `ask` and `ask-panel` start words only navigate. The temporary driver supplied fixed Cypher and parameter proposals through the project’s [recorded client](../crates/relatitor-core/src/model/recorded.rs). It deliberately offered the title predicate first for the repair example. The local engine supplied the plans and results. For a live provider check, see [model verification](model-client.md#verification). Responses can differ and calls can incur charges.
+Use the same PNGs in the README and the tour. For other routes, see [debug start words](start-words.md) and [model verification](model-client.md#verification).
 
 ### Browser
 
-[Build the viewer](../web/README.md#build-and-run) and serve the static site on loopback. In a fresh Chrome profile, open the California JSON extract and run the [browser query](#browser-viewer). The captures used a 1,440 × 900 viewport. Both colour schemes showed the 120-node overview and the 38-row result.
+Build the [viewer](../web/README.md#build-and-run) from the same tag. For the browser capture we used `relate clone --to-snapshot-format json` to create the copy, opened it in a fresh Chrome profile and ran the books query. We captured the light theme at 1,600 × 1,000 CSS pixels with a device scale factor of 1.

@@ -8,22 +8,32 @@ pub(super) fn control(
     disabled: bool,
     action: impl Fn(&mut Shell, &mut Context<Shell>) + 'static,
 ) -> Div {
+    button(
+        shell,
+        selector,
+        |id| Button::new(id, label).disabled(disabled),
+        move |s, _, cx| action(s, cx),
+    )
+}
+
+pub(super) fn button(
+    shell: &Entity<Shell>,
+    selector: impl Into<String>,
+    build: impl FnOnce(gpui::ElementId) -> Button,
+    action: impl Fn(&mut Shell, &mut gpui::Window, &mut Context<Shell>) + 'static,
+) -> Div {
     let name = selector.into();
     let id = gpui::ElementId::Name(name.clone().into());
     let weak = shell.downgrade();
     div()
         .debug_selector(move || name)
-        .child(
-            Button::new(id, label)
-                .disabled(disabled)
-                .on_click(move |_, _, cx| {
-                    weak.update(cx, |s, cx| {
-                        action(s, cx);
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-        )
+        .child(build(id).on_click(move |_, window, cx| {
+            weak.update(cx, |s, cx| {
+                action(s, window, cx);
+                cx.notify();
+            })
+            .ok();
+        }))
 }
 
 pub(super) fn back(shell: &Entity<Shell>) -> Div {
@@ -41,6 +51,18 @@ pub(super) fn back(shell: &Entity<Shell>) -> Div {
 }
 
 impl Investigation {
+    pub(super) fn database_at(&self, id: &Arc<()>, i: usize) -> Option<&Database> {
+        if !Arc::ptr_eq(id, &self.results_id) {
+            return None;
+        }
+        self.run.as_ref()?.databases().get(i)
+    }
+    pub(super) fn result_at(&self, id: &Arc<()>, i: usize) -> Option<(usize, usize, &Hit)> {
+        let &(db, h) = self.entries.get(i)?;
+        let hit = self.database_at(id, db)?.report.as_ref()?.hits.get(h)?;
+        Some((db, h, hit))
+    }
+
     pub(in crate::shell::home) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
         let shell = cx.entity();
         let body = column()
@@ -61,7 +83,7 @@ impl Investigation {
             Page::Clarification(form) => {
                 return body.child(form.render(&shell, cx)).into_any_element();
             }
-            Page::Compare => return body.child(self.comparison(&shell, cx)).into_any_element(),
+            Page::Compare => return body.child(self.comparison(&shell)).into_any_element(),
             Page::Results => {}
         }
         let bar = row()
@@ -116,9 +138,7 @@ impl Investigation {
                     Button::new("fleet-search-local", "Search locally")
                         .kind(ButtonKind::Primary)
                         .disabled(self.stale)
-                        .on_click(
-                            cx.listener(|s, _, _, cx| s.check_search(SearchRequest::Local, cx)),
-                        ),
+                        .on_click(cx.listener(|s, _, _, cx| s.search_locally(cx))),
                 ),
             )
             .child(control(
@@ -126,13 +146,14 @@ impl Investigation {
                 "fleet-search-review",
                 "Review search by meaning…",
                 self.stale,
-                |s, cx| s.check_search(SearchRequest::Review, cx),
+                Shell::review_meaning,
             ));
         let body = body.child(bar).child(search);
         if self.run.is_none() {
             return body.child("Review these databases. Search locally reads text and graph connections in read-only snapshots. Review search by meaning checks readiness locally before you decide whether to send your text.")
                 .child(context::target_list(&self.rows, cx)).into_any_element();
         }
+        let results_id = self.results_id.clone();
         let scope = shell.downgrade();
         let results = VirtualList::new("fleet-search-results", &self.list, move |i, _, cx| {
             let Some(shell) = scope.upgrade() else {
@@ -141,23 +162,43 @@ impl Investigation {
             let Some(tab) = shell.read(cx).fleet.investigation() else {
                 return div().into_any_element();
             };
-            let (db, hit) = tab.entries[i];
-            let database = &tab.run.as_ref().unwrap().databases()[db];
-            match hit {
-                Some(h) => tab.passage(
-                    db,
-                    h,
-                    &database.report.as_ref().unwrap().hits[h],
-                    &shell,
-                    cx,
-                ),
-                None => tab.coverage(db, database, &shell, cx),
-            }
-            .into_any_element()
+            let Some((db, h, hit)) = tab.result_at(&results_id, i) else {
+                return div().into_any_element();
+            };
+            tab.passage(db, h, hit, &shell, cx).into_any_element()
         });
+        let results_id = self.results_id.clone();
+        let scope = shell.downgrade();
+        let coverage = VirtualList::new(
+            "fleet-search-coverage",
+            &self.coverage_list,
+            move |i, _, cx| {
+                let Some(shell) = scope.upgrade() else {
+                    return div().into_any_element();
+                };
+                let Some(tab) = shell.read(cx).fleet.investigation() else {
+                    return div().into_any_element();
+                };
+                let Some(database) = tab.database_at(&results_id, i) else {
+                    return div().into_any_element();
+                };
+                tab.coverage(i, database, &shell, cx).into_any_element()
+            },
+        );
+        let passages = column()
+            .flex_1()
+            .min_h_0()
+            .debug_selector(|| "fleet-passages".into())
+            .when(self.entries.is_empty() && !self.busy(), |d| {
+                d.child("No matching passages. Check coverage for limits and skipped databases.")
+            })
+            .child(results);
         body.child(SMALL.apply(div()).text_color(cx.theme().muted)
             .child(format!("Results for “{}” · Select records to compare or cite. Each database has its own snapshot.", self.text)))
-            .child(div().flex_1().min_h_0().child(results)).into_any_element()
+            .child(div().flex().flex_1().min_h_0().gap_2()
+                .child(passages)
+                .child(div().w(px(392.)).flex_none().child(coverage)))
+            .into_any_element()
     }
 }
 
@@ -284,7 +325,7 @@ impl Shell {
             }
             setup::Event::Rerun(key) => {
                 if tab.rows.iter().any(|row| &row.identity() == key) {
-                    self.check_search(SearchRequest::Review, cx);
+                    self.review_meaning(cx);
                 } else {
                     tab.notice = Some("The setup database is no longer selected.".into());
                 }

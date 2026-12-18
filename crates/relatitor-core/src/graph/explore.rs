@@ -121,6 +121,16 @@ impl Exploration {
         self.removed_nodes.contains(id)
     }
 
+    /// Remove from view applies both to count sources and to the render
+    /// model. Hidden labels only apply when choosing what to render.
+    fn excludes_node(&self, id: &str, labels: Option<&[String]>) -> bool {
+        self.is_removed(id) || labels.is_some_and(|labels| is_hidden_node(labels, self))
+    }
+
+    fn excludes_relationship(&self, id: &str) -> bool {
+        self.removed_relationships.contains(id)
+    }
+
     /// Hides the nodes of `label`. Returns false when it was hidden already.
     pub fn hide_label(&mut self, label: &str) -> bool {
         self.hidden_labels.insert(label.to_owned())
@@ -217,10 +227,27 @@ pub fn keep_hidden_chips(
 /// `base`, the result's graph, merged with what `exploration` added, without
 /// what it removed. Each element once, the result's first.
 pub fn merged(base: &result::Graph, exploration: &Exploration) -> result::Graph {
+    let mut graph = expanded(base, exploration);
+    if !exploration.removed_nodes.is_empty() {
+        graph
+            .nodes
+            .retain(|node| !exploration.excludes_node(&node.id.to_string(), None));
+    }
+    if !exploration.removed_relationships.is_empty() {
+        graph
+            .relationships
+            .retain(|rel| !exploration.excludes_relationship(&rel.id.to_string()));
+    }
+    graph
+}
+
+/// Include removed elements while counting pending edits. Their visibility
+/// cannot change the stage, including edges whose endpoints were removed.
+fn expanded(base: &result::Graph, exploration: &Exploration) -> result::Graph {
     let mut nodes = Vec::with_capacity(base.nodes.len() + exploration.added.nodes.len());
     let mut seen = HashSet::new();
     for node in base.nodes.iter().chain(&exploration.added.nodes) {
-        if seen.insert(node.id) && !exploration.removed_nodes.contains(&node.id.to_string()) {
+        if seen.insert(node.id) {
             nodes.push(node.clone());
         }
     }
@@ -231,13 +258,7 @@ pub fn merged(base: &result::Graph, exploration: &Exploration) -> result::Graph 
         .iter()
         .chain(&exploration.added.relationships)
     {
-        if seen.insert(rel.id)
-            && !exploration
-                .removed_relationships
-                .contains(&rel.id.to_string())
-        {
-            // A relationship whose end was removed is dropped by the model,
-            // which draws only relationships with both ends.
+        if seen.insert(rel.id) {
             relationships.push(rel.clone());
         }
     }
@@ -251,14 +272,38 @@ pub fn merged(base: &result::Graph, exploration: &Exploration) -> result::Graph 
 /// merged graph ([`merged`]) drawn as the result view draws a result
 /// ([`graph_of`]: saved colour slots, captions, sizes), with the pins
 /// applied. The legend counts every label, hidden ones too, so a hidden
-/// label keeps its chip; a hidden label the graph holds none of has a chip
+/// label keeps its chip. View removals are excluded from this count source;
+/// a hidden label the graph holds none of has a chip
 /// with no nodes ([`keep_hidden_chips`]).
 pub fn explored_graph(
     base: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
 ) -> ResultGraph {
-    let mut graph = graph_of(&merged(base, exploration), prefs);
+    let count_source = merged(base, exploration);
+    let mut graph = draw(&count_source, exploration, prefs);
+    keep_hidden_chips(&mut graph.legend, &exploration.hidden_labels, prefs);
+    graph
+}
+
+/// All elements of the current result and its expansions, before applying
+/// view-only filters. The edit preview builds its legend after projection,
+/// counting every projected element even after a view removal.
+pub(crate) fn before_visibility(
+    base: &result::Graph,
+    exploration: &Exploration,
+    prefs: Option<&DatabasePreferences>,
+) -> ResultGraph {
+    let count_source = expanded(base, exploration);
+    draw(&count_source, exploration, prefs)
+}
+
+fn draw(
+    elements: &result::Graph,
+    exploration: &Exploration,
+    prefs: Option<&DatabasePreferences>,
+) -> ResultGraph {
+    let mut graph = graph_of(elements, prefs);
     if !exploration.pins.is_empty() {
         let pinned: Vec<GraphNode> = graph
             .model
@@ -279,7 +324,6 @@ pub fn explored_graph(
                 .expect("every pinned node is in the model");
         }
     }
-    keep_hidden_chips(&mut graph.legend, &exploration.hidden_labels, prefs);
     graph
 }
 
@@ -289,20 +333,29 @@ pub fn is_hidden_node(labels: &[String], exploration: &Exploration) -> bool {
     !labels.is_empty() && labels.iter().all(|l| exploration.is_hidden(l))
 }
 
-/// `full` without the nodes of hidden labels ([`is_hidden_node`]) and their
-/// relationships.
+/// Hide labels, removed elements (including pending creations) and the
+/// relationships of any hidden or removed node.
 pub fn visible(full: &GraphModel, exploration: &Exploration) -> GraphModel {
     let mut model = full.clone();
-    if exploration.hidden_labels.is_empty() {
+    if exploration.hidden_labels.is_empty()
+        && exploration.removed_nodes.is_empty()
+        && exploration.removed_relationships.is_empty()
+    {
         return model;
     }
     let hidden: Vec<String> = full
         .nodes()
         .iter()
-        .filter(|n| is_hidden_node(&n.labels, exploration))
+        .filter(|n| exploration.excludes_node(&n.id, Some(&n.labels)))
         .map(|n| n.id.clone())
         .collect();
-    model.remove(&hidden, &[]);
+    let edges: Vec<_> = full
+        .relationships()
+        .iter()
+        .filter(|r| exploration.excludes_relationship(&r.id))
+        .map(|r| r.id.clone())
+        .collect();
+    model.remove(&hidden, &edges);
     model
 }
 

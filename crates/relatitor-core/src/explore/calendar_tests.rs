@@ -296,6 +296,26 @@ fn a_shared_range_is_shown_with_the_mode_that_makes_it() {
 }
 
 #[test]
+fn heatmap_reveal_uses_the_active_day_and_the_local_week_start() {
+    let (dec, jan) = (d(2023, 12, 31), d(2024, 1, 6));
+    for (first, mode) in [
+        (Weekday::Sunday, PickMode::Week),
+        (Weekday::Monday, PickMode::Range),
+    ] {
+        let mut state = PickerState::new(d(2023, 10, 8), first);
+        for (start, active) in [(dec, jan), (jan, dec)] {
+            state.extend_by(1);
+            state.reveal(span(start, active), active);
+            assert_eq!(state.anchor, None);
+            assert_eq!(state.range(), Some((dec, d(2024, 1, 7))));
+            assert_eq!(state.mode, mode);
+            assert_eq!(state.cursor, active);
+            assert_eq!(state.shown, (active.year as i32, active.month));
+        }
+    }
+}
+
+#[test]
 fn the_range_set_follows_the_properties_kind() {
     let chosen = (d(2024, 3, 1), d(2024, 3, 8));
     let date = date_range("on", &PropertyKind::Date, chosen);

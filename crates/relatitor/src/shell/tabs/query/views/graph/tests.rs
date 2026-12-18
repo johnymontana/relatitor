@@ -24,6 +24,7 @@ use super::super::ResultView;
 use super::legend::chip_count;
 use super::tools::matches_text;
 use crate::query_runner::POLL_INTERVAL;
+use crate::shell::edit::canvas::Command;
 use crate::shell::{Shell, SurfacePolicy, key_bindings};
 use crate::theme;
 use crate::ui;
@@ -78,15 +79,19 @@ impl Drop for TempFolder {
 /// A copy of the `basic.rl` fixture in a temporary folder, or None, with a
 /// message, when the fixtures are not built.
 pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
+    fixture_copy("basic.rl")
+}
+
+fn fixture_copy(name: &str) -> Option<(TempFolder, PathBuf)> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .expect("the app crate is two folders below the repository root")
         .join("fixtures")
         .join("out")
-        .join("basic.rl");
+        .join(name);
     if !fixture.exists() {
-        let reason = "fixture `basic.rl` has not been built; run scripts/build-fixtures.sh";
+        let reason = format!("fixture {name} has not been built; run scripts/build-fixtures.sh");
         if std::env::var("RELATITOR_REQUIRE_FIXTURES").is_ok_and(|v| v == "1") {
             panic!("{reason} (RELATITOR_REQUIRE_FIXTURES=1)");
         }
@@ -94,7 +99,7 @@ pub(super) fn basic_copy() -> Option<(TempFolder, PathBuf)> {
         return None;
     }
     let dir = TempFolder::new();
-    let path = dir.0.join("basic.rl");
+    let path = dir.0.join(name);
     std::fs::copy(&fixture, &path).expect("copy the fixture");
     Some((dir, path))
 }
@@ -182,6 +187,65 @@ fn selection(
     shell.read_with(cx, |s, _| {
         s.workspace().get(id).unwrap().selection().cloned()
     })
+}
+
+#[gpui::test]
+fn graph_eligibility(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        let id = open_query(&shell, &path, cx);
+        // The headless host never makes a web view. Check the model chosen
+        // for preparation and mounting, and the actual Query tools.
+        let eligible_nodes = |tab, cx: &mut VisualTestContext| {
+            shell.update(cx, |s, cx| s.select_tab(tab, cx));
+            cx.run_until_parked();
+            shell.read_with(cx, |s, _| {
+                let db = s.workspace().active().unwrap();
+                assert_eq!(db.tab(), tab);
+                s.eligible_graph(db).map(|m| m.nodes().len())
+            })
+        };
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), None);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(0));
+        assert!(cx.debug_bounds("graph-zoom").is_some());
+        for tab in [DatabaseTab::Ask, DatabaseTab::Ontology, DatabaseTab::Schema] {
+            assert_eq!(eligible_nodes(tab, cx), None);
+        }
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(0));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| {
+            s.workspace().get(id).unwrap().state() == &OpenState::Open
+        });
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), None);
+        assert!(cx.debug_bounds("graph-zoom").is_none());
+
+        run(
+            &shell,
+            id,
+            "MATCH (p:Person) RETURN p LIMIT 2",
+            RunKind::Run,
+            cx,
+        );
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(2));
+        let graph = query_graph(&shell, id, cx);
+        shell.update(cx, |s, _| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .set_graph(DatabaseTab::Ask, graph);
+        });
+        // Ask has a graph but the user hasn't switched to it.
+        assert_eq!(eligible_nodes(DatabaseTab::Ask, cx), None);
+        assert_eq!(eligible_nodes(DatabaseTab::Query, cx), Some(2));
+    }
 }
 
 #[gpui::test]
@@ -1801,6 +1865,517 @@ fn graph_editor_fields_accept_text_and_escape_in_both_themes(cx: &mut TestAppCon
     }
 }
 
+#[track_caller]
+fn wait_for_canvas(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&Shell) -> bool,
+) {
+    let started = Instant::now();
+    while !shell.read_with(cx, |s, _| ready(s)) {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        assert!(started.elapsed() < PATIENCE, "waiting for canvas");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    redraw(shell, cx);
+}
+
+fn wait_for_inspector(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    let started = Instant::now();
+    while shell.read_with(cx, |s, cx| s.inspector.get(id).unwrap().is_busy(cx)) {
+        cx.executor().advance_clock(POLL_INTERVAL);
+        cx.run_until_parked();
+        assert!(started.elapsed() < PATIENCE, "waiting for inspector");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    redraw(shell, cx);
+}
+
+fn wait_for_properties(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
+    wait_for_canvas(shell, cx, |s| s.property_target_current(id));
+    wait_for_inspector(shell, id, cx);
+    let bounds = cx
+        .debug_bounds("graph-property-panel")
+        .expect("property editor");
+    assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+    assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+}
+
+fn open_properties(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    target: Target,
+    cx: &mut VisualTestContext,
+) {
+    cx.simulate_accessibility_activation();
+    cx.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.open_graph_menu(
+                id,
+                DatabaseTab::Query,
+                Point { x: 500., y: 370. },
+                Some(target),
+                window,
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("graph-menu-graph.edit").is_some());
+    // Edit property is directly above Stage deletion for either kind.
+    cx.simulate_keystrokes("up up enter");
+    cx.run_until_parked();
+    assert!(shell.read_with(cx, |s, _| s.property_target_current(id)));
+    wait_for_properties(shell, id, cx);
+}
+
+fn replace_and_submit(text: &str, cx: &mut VisualTestContext) {
+    use crate::shell::tests::press;
+    press(
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+        cx,
+    );
+    cx.simulate_input(text);
+    press("enter", cx);
+}
+
+#[gpui::test]
+fn property_target_keyboard_edits_and_cancel(cx: &mut TestAppContext) {
+    use crate::shell::tests::{focused_label, press};
+    use relatitor_core::result::Value;
+    const PEOPLE: &str = "MATCH (p:Person) RETURN p LIMIT 3";
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(theme, cx));
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        run(&shell, id, PEOPLE, RunKind::Run, cx);
+        let person = Target::Node { id: "20".into() };
+        let chosen = Selection::of_nodes(["20"]);
+        assert!(query_graph(&shell, id, cx).selection().is_empty());
+        open_properties(&shell, id, person.clone(), cx);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for text in [
+            "Person 00 · Person · #20",
+            "Edit active · BOOLEAN · false",
+            "Edit age · INTEGER · 22",
+            "Edit name · STRING · Person 00",
+        ] {
+            assert!(tree.contains(text), "{text}");
+        }
+        assert_eq!(query_graph(&shell, id, cx).selection(), &chosen);
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Add property");
+        press("tab tab", cx);
+        assert_eq!(focused_label(cx), "Edit active · BOOLEAN · false");
+        press("enter", cx);
+        assert!(cx.debug_bounds("inspector-boolean-1").is_some());
+        let set_true = |cx: &mut VisualTestContext| {
+            press("tab tab enter", cx);
+            press("tab tab", cx);
+            assert_eq!(focused_label(cx), "Stage");
+            let bounds = cx.debug_bounds("inspector-stage").unwrap();
+            assert!(bounds.bottom() < px(800.) && bounds.right() < px(1280.));
+            press("enter", cx);
+        };
+        set_true(cx);
+        let checked = |n, cx: &mut VisualTestContext| {
+            wait_for_canvas(&shell, cx, |s| {
+                s.edits.stage(id).unwrap().len() == n && s.edits.validation(id).is_some()
+            });
+            assert_eq!(query_graph(&shell, id, cx).selection(), &chosen);
+        };
+        checked(1, cx);
+        open_properties(&shell, id, person.clone(), cx);
+        assert!(
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("Edit active · BOOLEAN · true")
+        );
+        press("tab enter", cx);
+        cx.simulate_input("reviewed");
+        press("tab tab tab tab enter", cx);
+        set_true(cx);
+        checked(2, cx);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage(id).unwrap();
+            for (i, key) in ["active", "reviewed"].into_iter().enumerate() {
+                assert_eq!(
+                    stage.at(i).unwrap().description(),
+                    format!("Set {key} on node #20")
+                );
+                assert_eq!(stage.compile()[i].params["value"], Value::Boolean(true));
+                let diff = s.edits.validation(id).unwrap().property_diff(i).unwrap();
+                assert!(diff.caption.contains("Person 00"));
+            }
+            s.open_review(id, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("review-description-1").is_some());
+        press("escape", cx);
+
+        // Another inspection and a duplicate graph caption must not change
+        // which element is edited. Cancel restores that earlier inspection.
+        shell.update(cx, |s, cx| {
+            let model = s
+                .route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .graph_mut(DatabaseTab::Query)
+                .unwrap();
+            let mut neighbour = model.node("21").unwrap().clone();
+            neighbour
+                .caption
+                .clone_from(&model.node("20").unwrap().caption);
+            model.update(vec![neighbour], vec![]).unwrap();
+            cx.notify();
+        });
+        let prior = Selection::of_nodes(["21"]);
+        select_on_page(&shell, id, prior.clone(), cx);
+        open_properties(&shell, id, person.clone(), cx);
+        press("tab enter", cx);
+        cx.simulate_input("active");
+        press("enter", cx);
+        assert!(cx.debug_bounds("inspector-field-message").is_some());
+        assert_eq!(query_graph(&shell, id, cx).selection(), &chosen);
+        press("escape", cx);
+        assert_eq!(query_graph(&shell, id, cx).selection(), &prior);
+        assert_eq!(selection(&shell, id, cx), Some(Selected::Node("21".into())));
+
+        // The writer rejects a duplicate Person.id. Keep the field, focus
+        // and target until the user corrects the value or cancels.
+        open_properties(&shell, id, person.clone(), cx);
+        press("tab tab tab tab tab", cx);
+        assert_eq!(focused_label(cx), "Edit id · INTEGER · 0");
+        press("enter", cx);
+        replace_and_submit("1", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        assert!(cx.debug_bounds("property-rejected").is_some());
+        assert_eq!(query_graph(&shell, id, cx).selection(), &chosen);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            2
+        );
+        cx.simulate_input("x");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("inspector-field-message").is_some());
+        press("escape", cx);
+        assert_eq!(query_graph(&shell, id, cx).selection(), &prior);
+
+        open_properties(&shell, id, person.clone(), cx);
+        press("tab tab tab tab tab enter", cx);
+        replace_and_submit("1", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        assert!(cx.debug_bounds("property-rejected").is_some());
+        replace_and_submit("90", cx);
+        checked(3, cx);
+        assert!(cx.debug_bounds("graph-property-panel").is_none());
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            assert_eq!(stage.compile()[2].params["value"], Value::Integer(90));
+            assert!(stage.undo());
+            cx.notify();
+        });
+        redraw(&shell, cx);
+
+        // Replacing even an identical result invalidates a half-filled form.
+        open_properties(&shell, id, person, cx);
+        press("tab enter", cx);
+        cx.simulate_input("stale");
+        run(&shell, id, PEOPLE, RunKind::Run, cx);
+        assert!(cx.debug_bounds("graph-property-panel").is_none());
+        press("enter", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            2
+        );
+    }
+}
+
+#[gpui::test]
+fn property_target_replaces_inline_and_ignores_superseded_checks(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::edit::{Change, Stage, Target as EditTarget, canvas};
+    use relatitor_core::result::{Map, Value};
+
+    const PEOPLE: &str = "MATCH (p:Person) RETURN p LIMIT 3";
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(theme, cx));
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        run(&shell, id, PEOPLE, RunKind::Run, cx);
+
+        select_on_page(&shell, id, Selection::of_nodes(["21"]), cx);
+        wait_for_inspector(&shell, id, cx);
+        let inline = |cx: &mut VisualTestContext| {
+            let bounds = cx.debug_bounds("inspector-edit-age").unwrap();
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("inspector-stage").is_some());
+        };
+        inline(cx);
+        press("enter", cx);
+        shell.read_with(cx, |s, _| {
+            let stage = s.edits.stage(id).unwrap();
+            assert_eq!(stage.at(0).unwrap().description(), "Set age on node #21");
+        });
+        inline(cx);
+
+        // Inspect a different node before the read can finish. Neither the
+        // previous inline form nor the query's partial row supplies a form.
+        let person = Target::Node { id: "20".into() };
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.open_property_target(id, person.clone(), window, cx);
+                let state = s.inspector.get(id).unwrap();
+                assert!(state.is_busy(cx));
+                assert!(state.property_check().is_none());
+            })
+        });
+        wait_for_properties(&shell, id, cx);
+        assert!(cx.debug_bounds("inspector-stage").is_none());
+        press("tab enter", cx);
+        let (old, notice) = shell.update(cx, |s, cx| {
+            (
+                s.inspector.get(id).unwrap().property_check().unwrap(),
+                s.begin_notice(id, cx).unwrap(),
+            )
+        });
+
+        select_on_page(&shell, id, Selection::of_nodes(["22"]), cx);
+        wait_for_inspector(&shell, id, cx);
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.finish_property_check(id, old, Err("wrong selection".into()), notice, window, cx);
+                s.finish_property_check(id, old, Ok(Stage::new()), notice, window, cx);
+            })
+        });
+        redraw(&shell, cx);
+        assert!(cx.debug_bounds("graph-property-panel").is_none());
+        assert_eq!(selection(&shell, id, cx), Some(Selected::Node("22".into())));
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+
+        // The same target and stage revision in a new result still belong to
+        // a new form. Deliver both kinds of late reply deterministically.
+        run(&shell, id, PEOPLE, RunKind::Run, cx);
+        open_properties(&shell, id, person, cx);
+        press("tab enter", cx);
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.finish_property_check(id, old, Err("late".into()), notice, window, cx);
+            })
+        });
+        redraw(&shell, cx);
+        assert!(cx.debug_bounds("property-rejected").is_none());
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.finish_property_check(id, old, Ok(Stage::new()), notice, window, cx);
+            })
+        });
+        cx.simulate_input("active");
+        press("enter", cx);
+        assert!(cx.debug_bounds("inspector-field-message").is_some());
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+        press("escape", cx);
+
+        let pending = shell.update(cx, |s, cx| {
+            let node = s.edits.stage_mut(id).unwrap().create_node(
+                vec!["Place".into()],
+                Map::from([("name".into(), Value::String("Denver".into()))]),
+            );
+            cx.notify();
+            node
+        });
+        cx.run_until_parked();
+        open_properties(
+            &shell,
+            id,
+            Target::Node {
+                id: canvas::graph_id(pending),
+            },
+            cx,
+        );
+        assert!(cx.debug_bounds("property-edit-name").is_some());
+        assert!(cx.debug_bounds("property-edit-age").is_none());
+        press("tab tab tab enter", cx);
+        replace_and_submit("Boulder", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        assert!(shell.read_with(cx, |s, _| matches!(
+            s.edits.stage(id).unwrap().changes().last(),
+            Some(Change::SetProperty { target: EditTarget::Node(n), key, value: Value::String(value) })
+                if *n == pending && key == "name" && value == "Boulder"
+        )));
+    }
+}
+
+#[gpui::test]
+fn canvas_feedback_property_rejection_clears_on_boolean_kind_and_calendar_edits(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui::date_picker::DatePicker;
+    use relatitor_core::result::{Date, Value};
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(theme, cx));
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        run(
+            &shell,
+            id,
+            "MATCH (p:Person) RETURN p LIMIT 3",
+            RunKind::Run,
+            cx,
+        );
+        open_properties(&shell, id, Target::Node { id: "20".into() }, cx);
+        let click = |selector, cx: &mut VisualTestContext| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let reject = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    let check = s.inspector.get(id).unwrap().property_check().unwrap();
+                    let notice = s.begin_notice(id, cx).unwrap();
+                    s.finish_property_check(
+                        id,
+                        check,
+                        Err("synthetic refusal".into()),
+                        notice,
+                        window,
+                        cx,
+                    );
+                })
+            });
+            redraw(&shell, cx);
+            assert!(cx.debug_bounds("property-rejected").is_some());
+        };
+        let cleared = |cx: &mut VisualTestContext| {
+            assert!(cx.debug_bounds("property-rejected").is_none());
+            assert!(cx.debug_bounds("inspector-stage").is_some());
+        };
+
+        click("property-edit-active", cx);
+        reject(cx);
+        click("inspector-boolean-1", cx);
+        cleared(cx);
+        reject(cx);
+        click("inspector-field-kind-0", cx);
+        cleared(cx);
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("true")));
+        click("inspector-field-kind-4", cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input("2026-12-17");
+        cx.run_until_parked();
+        reject(cx);
+        click("inspector-calendar", cx);
+        assert!(cx.debug_bounds("property-rejected").is_some());
+        let day = Date {
+            year: 2026,
+            month: 12,
+            day: 18,
+        };
+        let day_selector = DatePicker::day_selector("inspector-field-date", day);
+        click(Box::leak(day_selector.into_boxed_str()), cx);
+        cleared(cx);
+        click("inspector-stage", cx);
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
+        assert_eq!(
+            shell.read_with(cx, |s, _| {
+                s.edits.stage(id).unwrap().compile()[0].params["value"].clone()
+            }),
+            Value::Date(day)
+        );
+    }
+}
+
+#[gpui::test]
+fn property_target_relationship_and_vectors(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::result::Value;
+    let Some((_dir, path)) = basic_copy() else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let rel = query_graph(&shell, id, cx).relationships()[0].id.clone();
+    open_properties(&shell, id, Target::Relationship { id: rel.clone() }, cx);
+    let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+    assert!(tree.contains(&format!("WORKS_AT · relationship #{rel}")));
+    assert!(tree.contains("Edit since · INTEGER"));
+    press("tab tab tab enter", cx);
+    replace_and_submit("2020", cx);
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
+    shell.read_with(cx, |s, _| {
+        let stage = s.edits.stage(id).unwrap();
+        assert_eq!(
+            stage.at(0).unwrap().description(),
+            format!("Set since on relationship #{rel}")
+        );
+        assert_eq!(stage.compile()[0].params["value"], Value::Integer(2020));
+    });
+    let Some((_vectors, path)) = fixture_copy("vectors.rl") else {
+        return;
+    };
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(
+        &shell,
+        id,
+        "MATCH (n:Item) RETURN n LIMIT 1",
+        RunKind::Run,
+        cx,
+    );
+    let item = query_graph(&shell, id, cx).nodes()[0].id.clone();
+    open_properties(&shell, id, Target::Node { id: item }, cx);
+    assert!(cx.debug_bounds("property-edit-name").is_some());
+    assert!(cx.debug_bounds("property-edit-embedding").is_none());
+    assert!(cx.debug_bounds("property-edit-embeddingList").is_none());
+    press("tab enter", cx);
+    cx.simulate_input("embedding");
+    press("enter", cx);
+    assert!(cx.debug_bounds("inspector-field-message").is_some());
+    assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+}
+
 #[gpui::test]
 fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
@@ -1809,13 +2384,7 @@ fn graph_popups_keep_the_group_for_bulk_edit(cx: &mut TestAppContext) {
     let (shell, cx) = open_shell(cx);
     let id = open_query(&shell, &path, cx);
     shell.update(cx, |s, cx| s.toggle_edit(cx));
-    let started = Instant::now();
-    while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some()) {
-        cx.executor().advance_clock(POLL_INTERVAL);
-        cx.run_until_parked();
-        assert!(started.elapsed() < PATIENCE);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
     run(&shell, id, PATHS, RunKind::Run, cx);
     let (nodes, _) = element_ids(&query_graph(&shell, id, cx));
     let group = Selection::of_nodes(nodes[..2].iter().cloned());
@@ -1857,17 +2426,9 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
     let (shell, cx) = open_shell(cx);
     let id = open_query(&shell, &path, cx);
     let settle = |n: usize, cx: &mut VisualTestContext| {
-        let started = Instant::now();
-        while !shell.read_with(cx, |s, _| s.edits.stage(id).is_some_and(|st| st.len() == n)) {
-            cx.executor().advance_clock(POLL_INTERVAL);
-            cx.run_until_parked();
-            assert!(
-                started.elapsed() < PATIENCE,
-                "waiting for {n} accepted edits"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        redraw(&shell, cx);
+        wait_for_canvas(&shell, cx, |s| {
+            s.edits.stage(id).is_some_and(|st| st.len() == n)
+        });
     };
     shell.update(cx, |s, cx| s.toggle_edit(cx));
     settle(0, cx);
@@ -1883,7 +2444,9 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
         cx.run_until_parked();
     };
     let draw = |to: Option<String>, cx: &mut VisualTestContext| {
-        cx.update(|window, cx| shell.update(cx, |s, cx| s.canvas_action("graph.draw", window, cx)));
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.canvas_action(Command::Draw, window, cx))
+        });
         cx.run_until_parked();
         send(
             FromPage::DrawEnded {
@@ -1929,7 +2492,13 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
         },
         cx,
     );
-    submit(&["title", r#""New title""#], cx);
+    wait_for_properties(&shell, id, cx);
+    crate::shell::tests::press("tab enter", cx);
+    cx.simulate_input("title");
+    // Choosing Text moves focus to the value input.
+    crate::shell::tests::press("tab enter", cx);
+    cx.simulate_input("New title");
+    crate::shell::tests::press("enter", cx);
     settle(4, cx);
     assert!(
         query_graph(&shell, id, cx)
@@ -1973,4 +2542,795 @@ fn canvas_gestures_validate_before_drawing_and_discard_restores_the_query(cx: &m
     redraw(&shell, cx);
     assert!(selected_elements(&shell, id, cx).is_empty());
     assert_eq!(query_graph(&shell, id, cx).snapshot(), original.snapshot());
+}
+
+fn canvas_title(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> String {
+    let bounds = cx.debug_bounds("graph-editor").expect("open editor");
+    assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+    assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+    shell.read_with(cx, |s, _| s.graph_editor_title().unwrap())
+}
+
+#[gpui::test]
+fn edge_direction_by_keyboard_and_drag(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::result::Value;
+    let Some((_dir, path)) = fixture_copy("ontology.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(
+        &shell,
+        id,
+        "MATCH p=(n:Person)-[:WORKS_AT]->() RETURN p ORDER BY n.id LIMIT 5",
+        RunKind::Run,
+        cx,
+    );
+    let graph = query_graph(&shell, id, cx);
+    let node = |caption: &str| {
+        graph
+            .nodes()
+            .iter()
+            .find(|n| n.caption == caption)
+            .unwrap()
+            .id
+            .clone()
+    };
+    let a = node("Person 01");
+    let b = node("Person 02");
+    let title = |cx: &mut VisualTestContext| canvas_title(&shell, cx);
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let reverse = |cx: &mut VisualTestContext| {
+        press("tab tab tab enter", cx);
+        wait_for_canvas(&shell, cx, |s| s.graph_editor_title().is_some());
+    };
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            },
+            cx,
+        );
+        cx.simulate_input("Connect nodes");
+        press("enter", cx);
+        assert_eq!(title(cx), "Choose nodes in view");
+        cx.simulate_input("Person 01");
+        press("tab", cx);
+        cx.simulate_input("Person 02");
+        press("enter", cx);
+        assert!(title(cx).contains(&format!(
+            "From  Person 01 · Person · #{a}\n→ To  Person 02 · Person · #{b}"
+        )));
+        press(select_all, cx);
+        cx.simulate_input("KNOWS");
+        press("tab", cx);
+        press(select_all, cx);
+        cx.simulate_input(r#"{"weight":1.5}"#);
+        press("shift-tab", cx);
+        reverse(cx);
+        assert!(title(cx).contains(&format!(
+            "From  Person 02 · Person · #{b}\n→ To  Person 01 · Person · #{a}"
+        )));
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        press("enter", cx);
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            let plan = stage.compile();
+            assert!(plan[0].statement.contains("KNOWS"));
+            assert_eq!(plan[0].params["p0"], Value::Float(1.5));
+            assert_eq!(plan[0].params["start"], Value::Integer(b.parse().unwrap()));
+            assert_eq!(plan[0].params["end"], Value::Integer(a.parse().unwrap()));
+            stage.clear();
+            cx.notify();
+        });
+        redraw(&shell, cx);
+
+        let draw = |to: Option<String>, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    s.canvas_action(Command::Draw, window, cx);
+                    s.canvas_event(
+                        id,
+                        &FromPage::DrawEnded {
+                            from: a.clone(),
+                            to,
+                            at: None,
+                        },
+                        window,
+                        cx,
+                    );
+                })
+            });
+            cx.run_until_parked();
+        };
+        // The action id is opaque. Only a choice offered on this exact
+        // menu may replace the type. Keep the draft weight across the menu.
+        let knows = shell.read_with(cx, |s, _| {
+            let db = s.workspace().get(id).unwrap();
+            db.catalog()
+                .catalog()
+                .unwrap()
+                .relationship_types
+                .iter()
+                .position(|t| t.name == "KNOWS")
+                .unwrap()
+        });
+        let action = format!("graph.type.{knows}");
+        let picker = |cx: &mut VisualTestContext| {
+            draw(Some(b.clone()), cx);
+            press(select_all, cx);
+            cx.simulate_input("OTHER");
+            press("tab", cx);
+            press(select_all, cx);
+            cx.simulate_input(r#"{"weight":2.5}"#);
+            press("tab tab tab enter", cx);
+            assert!(cx.debug_bounds("graph-menu-graph.type.0").is_some());
+            shell.update(cx, |s, cx| s.graph_popup_id(cx).unwrap())
+        };
+        let reply = |token, key: &str, values: &[String], cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                shell.update(cx, |s, cx| s.answer_popup(token, Some(key), values, w, cx))
+            });
+            cx.run_until_parked();
+        };
+        let stale = picker(cx);
+        press("escape", cx);
+        for (key, values) in [
+            ("graph.type.9999999", vec![]),
+            ("graph.stage", vec![]),
+            (action.as_str(), vec!["extra".into()]),
+        ] {
+            let token = picker(cx);
+            reply(token, key, &values, cx);
+            assert!(shell.read_with(cx, |s, _| !s.graph_menu_open()
+                && !s.canvas_checking(id)
+                && s.edits.stage(id).unwrap().is_empty()));
+        }
+        let token = picker(cx);
+        reply(stale, &action, &[], cx);
+        assert_eq!(shell.update(cx, |s, cx| s.graph_popup_id(cx)), Some(token));
+        shell.update(cx, |s, _| {
+            let popup = s.graph_popup_for_test();
+            popup.items.reverse();
+            for item in &mut popup.items {
+                item.label = format!("Existing · {} (recommended)", item.label);
+            }
+        });
+        reply(token, &action, &[], cx);
+        assert!(title(cx).starts_with("Connect nodes"));
+        // Reversing after the picker keeps both the chosen type and the edited properties.
+        reverse(cx);
+        assert!(title(cx).contains(&format!(
+            "From  Person 02 · Person · #{b}\n→ To  Person 01 · Person · #{a}"
+        )));
+        press("enter", cx);
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            let plan = stage.compile();
+            assert!(plan[0].statement.contains("KNOWS"));
+            assert!(!plan[0].statement.contains("recommended"));
+            assert_eq!(plan[0].params["p0"], Value::Float(2.5));
+            assert_eq!(plan[0].params["start"], Value::Integer(b.parse().unwrap()));
+            assert_eq!(plan[0].params["end"], Value::Integer(a.parse().unwrap()));
+            assert!(stage.undo() && stage.is_empty());
+            cx.notify();
+        });
+        redraw(&shell, cx);
+
+        draw(Some(node("Birch Works")), cx);
+        press(select_all, cx);
+        cx.simulate_input("WORKS_AT");
+        reverse(cx);
+        assert!(title(cx).contains("The ontology does not allow WORKS_AT"));
+        press("escape", cx);
+        draw(None, cx);
+        assert!(title(cx).contains("→ To  New node · #pending:"));
+        press("tab tab", cx);
+        cx.simulate_input("Person");
+        press("tab tab tab tab tab enter", cx);
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+    }
+}
+
+#[gpui::test]
+fn edge_direction_preview_expires_and_stage_rechecks_new_endpoint(cx: &mut TestAppContext) {
+    use relatitor_core::edit::canvas::{Connection, Gesture};
+    use relatitor_core::result::{Map, Value};
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (Some((_dir, path)), Some((_other, other_path))) = (basic_copy(), basic_copy()) else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(theme, cx));
+        let other = open_query(&shell, &other_path, cx);
+        shell.update(cx, |s, cx| s.edit_warning(other, "Other store", cx));
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        run(
+            &shell,
+            id,
+            "MATCH (p:Person) RETURN p LIMIT 3",
+            RunKind::Run,
+            cx,
+        );
+        let position = Point { x: 137., y: 62. };
+        let values = ["KNOWS", "{}", "Person", r#"{"id":90}"#];
+        let reverse = |s: &mut Shell, w: &mut gpui::Window, cx: &mut gpui::Context<Shell>| {
+            s.start_gesture(
+                id,
+                Gesture::Connect(Connection::ToNew { from: "20".into() }),
+                Point { x: 48., y: 48. },
+                Some(position),
+                w,
+                cx,
+            );
+            let token = s.graph_popup_id(cx).unwrap();
+            s.answer_popup(
+                token,
+                Some("graph.reverse"),
+                &values.map(String::from),
+                w,
+                cx,
+            );
+            assert!(!s.canvas_checking(id));
+            assert!(s.graph_editor_title().is_none());
+            s.graph_popup_id(cx).unwrap()
+        };
+
+        // Retire the popup in the same UI turn, before the worker can reply.
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                let token = reverse(s, w, cx);
+                s.answer_popup(token, Some("graph.cancel"), &[], w, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                reverse(s, w, cx);
+                s.canvas_action(Command::Connect, w, cx);
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(canvas_title(&shell, cx), "Choose nodes in view");
+        crate::shell::tests::press("escape", cx);
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                reverse(s, w, cx);
+                let stage = s.edits.stage_mut(id).unwrap();
+                stage.create_node(vec!["Item".into()], Map::new());
+                assert!(stage.undo());
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        let status = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                s.status.shown_message(s.route()).unwrap().text.to_string()
+            })
+        };
+        assert!(status(cx).contains("stage changed"));
+
+        let preview = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| shell.update(cx, |s, cx| reverse(s, w, cx)));
+            wait_for_canvas(&shell, cx, |s| s.graph_editor_title().is_some());
+            let title = canvas_title(&shell, cx);
+            assert!(title.contains("From  New node · #pending:2"));
+            assert!(title.ends_with("Person · #20"));
+            assert!(
+                shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()
+                    && s.edits.canvas(id).unwrap().positions.is_empty())
+            );
+        };
+        preview(cx);
+        // Change a valid preview to a duplicate Person.id on explicit Stage.
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                s.submit_graph_test(&["KNOWS", "{}", "Person", r#"{"id":1}"#], w, cx);
+                assert!(s.canvas_checking(id));
+            })
+        });
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        assert!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()
+                && s.edits.canvas(id).unwrap().positions.is_empty())
+        );
+
+        assert!(status(cx).contains("already in use"));
+
+        // Even identical contents after redo and undo retire a pending Stage.
+        preview(cx);
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                s.submit_graph_test(&values, w, cx);
+                let stage = s.edits.stage_mut(id).unwrap();
+                assert!(stage.redo() && stage.undo());
+                cx.notify();
+            })
+        });
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        assert!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()
+                && s.edits.canvas(id).unwrap().positions.is_empty())
+        );
+
+        preview(cx);
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                s.submit_graph_test(&values, w, cx);
+                s.activate_database(other, cx);
+            })
+        });
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        assert_eq!(status(cx), "Other store");
+        shell.update(cx, |s, cx| s.activate_database(id, cx));
+        redraw(&shell, cx);
+        assert!(status(cx).contains("KNOWS"));
+        assert_eq!(
+            query_graph(&shell, id, cx)
+                .node("pending:2")
+                .unwrap()
+                .pinned,
+            Some(position)
+        );
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            let plan = stage.compile();
+            assert_eq!(plan.len(), 2);
+            assert_eq!(Some(plan[1].bindings["start"]), plan[0].creates);
+            assert_eq!(plan[1].params["end"], Value::Integer(20));
+            assert!(stage.undo() && stage.is_empty());
+            cx.notify();
+        });
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                reverse(s, w, cx);
+                s.close_database(id, cx);
+            })
+        });
+        wait_for_canvas(&shell, cx, |s| s.workspace().get(id).is_none());
+        cx.update(|w, cx| {
+            shell.update(cx, |s, cx| {
+                s.check_canvas_candidate(
+                    id,
+                    relatitor_core::edit::Stage::new(),
+                    crate::shell::edit::canvas::StageCompletion::Gesture {
+                        placement: None,
+                        notice: None,
+                    },
+                    w,
+                    cx,
+                );
+            })
+        });
+        assert!(shell.read_with(cx, |s, _| !s.canvas_checking(id)
+            && s.edits.stage(id).is_none()));
+    }
+}
+
+#[gpui::test]
+fn canvas_feedback_is_local_to_the_current_form(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    let Some((_dir, path)) = fixture_copy("ontology.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    cx.simulate_accessibility_activation();
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(
+        &shell,
+        id,
+        "MATCH (p:Person) RETURN p ORDER BY p.id LIMIT 5",
+        RunKind::Run,
+        cx,
+    );
+    // The previous result remains editable after a failed query. The error,
+    // underline and history must survive both correction and cancellation.
+    run(&shell, id, "MATCH (p:Person) RETURNN p", RunKind::Run, cx);
+    let diagnostics = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let tab = s.query.get(id).unwrap();
+            let failure = s.workspace().get(id).unwrap().query_failure().unwrap();
+            (
+                failure.clone(),
+                tab.editor.read(cx).syntax_error().unwrap().clone(),
+                tab.history.entries.clone(),
+            )
+        })
+    };
+    let previous = diagnostics(cx);
+    let title = |cx: &mut VisualTestContext| canvas_title(&shell, cx);
+    let status = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            s.status
+                .shown_message(s.route())
+                .map(|m| m.text.to_string())
+        })
+    };
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let create = |cx: &mut VisualTestContext| {
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-k"
+            } else {
+                "ctrl-k"
+            },
+            cx,
+        );
+        cx.simulate_input("Stage a new graph node");
+        press("enter", cx);
+        assert_eq!(title(cx), "Create node");
+        cx.simulate_input("Person");
+        press("tab enter", cx); // Advanced JSON
+        press(select_all, cx);
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        create(cx);
+        let prior_status = status(cx);
+        cx.simulate_input(r#"{"id":90,"name":"Reviewer","active":true,"age":30,}"#);
+        cx.run_until_parked();
+        let diagnostic = "trailing comma at line 1 column 51";
+        assert!(title(cx).contains(diagnostic));
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(diagnostic)));
+        assert_eq!(status(cx), prior_status);
+        let old = shell.update(cx, |s, cx| s.graph_popup_id(cx).unwrap());
+        press(select_all, cx);
+        cx.simulate_input(r#"{"id":90,"name":"Reviewer","active":true,"age":30}"#);
+        cx.run_until_parked();
+        assert_eq!(title(cx), "Create node");
+        assert!(!cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(diagnostic)));
+        assert_eq!(status(cx), prior_status);
+        press("tab enter", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        let message = status(cx).unwrap();
+        assert!(
+            message.contains("Staged") && message.contains("Person"),
+            "{message}"
+        );
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+
+        create(cx);
+        cx.simulate_input(r#"{"id":3,}"#);
+        cx.run_until_parked();
+        assert!(title(cx).contains("trailing comma at line 1 column 9"));
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.answer_popup(
+                    old,
+                    Some("graph.stage"),
+                    &["Person".into(), "{}".into()],
+                    window,
+                    cx,
+                );
+            })
+        });
+        assert!(title(cx).contains("column 9"));
+        press("tab", cx);
+        assert_eq!(crate::shell::tests::focused_label(cx), "Cancel");
+        press("enter", cx);
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+        assert_eq!(status(cx), Some(message));
+        create(cx);
+        press("escape", cx);
+        assert!(!shell.read_with(cx, |s, _| s.graph_menu_open()));
+
+        let graph = query_graph(&shell, id, cx);
+        let from = graph.nodes()[0].id.clone();
+        let to = graph.nodes()[1].id.clone();
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.canvas_action(Command::Draw, window, cx);
+                s.canvas_event(
+                    id,
+                    &FromPage::DrawEnded {
+                        from,
+                        to: Some(to),
+                        at: None,
+                    },
+                    window,
+                    cx,
+                );
+            })
+        });
+        cx.run_until_parked();
+        press(select_all, cx);
+        cx.simulate_input("KNOWS");
+        press("enter", cx);
+        wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
+        let message = status(cx).unwrap();
+        assert!(
+            message.contains("Staged") && message.contains("KNOWS"),
+            "{message}"
+        );
+        assert!(!message.contains("trailing comma"));
+        assert_eq!(diagnostics(cx), previous);
+        shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            assert_eq!(stage.len(), 2);
+            stage.clear();
+            cx.notify();
+        });
+        redraw(&shell, cx);
+    }
+}
+
+#[gpui::test]
+fn typed_create_rows_and_advanced_json_by_keyboard(cx: &mut TestAppContext) {
+    use crate::shell::tests::{focused_label, press};
+    use relatitor_core::result::Value;
+    let Some((_dir, path)) = fixture_copy("ontology.rl") else {
+        return;
+    };
+    let (shell, cx) = open_shell(cx);
+    cx.simulate_accessibility_activation();
+    let id = open_query(&shell, &path, cx);
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+    run(&shell, id, PATHS, RunKind::Run, cx);
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    let create = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| shell.update(cx, |s, cx| s.canvas_action(Command::Create, w, cx)));
+        cx.run_until_parked();
+        cx.simulate_input("Person");
+        cx.run_until_parked();
+        assert_eq!(canvas_title(&shell, cx), "Create node");
+    };
+    let check = |extra: bool, cx: &mut VisualTestContext| {
+        wait_for_canvas(&shell, cx, |s| s.edits.validation(id).is_some());
+        let read = shell.read_with(cx, |s, _| {
+            let plan = s.edits.stage(id).unwrap().compile();
+            assert_eq!(plan.len(), 1);
+            assert!(plan[0].statement.contains("Person"));
+            let params = &plan[0].params;
+            assert_eq!(params["p0"], Value::Boolean(true));
+            assert_eq!(params["p1"], Value::Integer(30));
+            assert_eq!(params["p2"], Value::Integer(90));
+            assert_eq!(params["p3"], Value::String("Reviewer".into()));
+            let issues = s.edits.validation(id).unwrap().problems();
+            if extra {
+                assert_eq!(params["p4"], Value::String("edited".into()));
+                assert!(
+                    issues
+                        .iter()
+                        .any(|p| p.message.contains("spare") && !p.blocking)
+                );
+            } else {
+                assert_eq!(params.len(), 4);
+                assert!(issues.is_empty());
+            }
+            s.workspace().get(id).unwrap().session().unwrap().run(
+                "MATCH (n:Person {id:90}) RETURN n LIMIT 1",
+                Default::default(),
+                Default::default(),
+            )
+        });
+        assert!(read.wait().unwrap().rows.is_empty());
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().clear();
+            cx.notify();
+        });
+        redraw(&shell, cx);
+    };
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        create(cx);
+        let wait_for_hints = |cx: &mut VisualTestContext| {
+            let started = Instant::now();
+            loop {
+                let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+                if tree.contains("id · Integer · Required") {
+                    assert!(tree.contains("name · String · Required"));
+                    assert!(
+                        tree.contains("age · Integer")
+                            && !tree.contains("age · Integer · Required")
+                    );
+                    assert!(tree.contains("active · Boolean"));
+                    break;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "missing required marks"
+                );
+                cx.executor().advance_clock(POLL_INTERVAL);
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait_for_hints(cx);
+        press("tab tab", cx);
+        for (key, value) in [("id", "90"), ("name", "Reviewer"), ("age", "30")] {
+            assert_eq!(focused_label(cx), "Search schema or enter a new key");
+            cx.simulate_input(key);
+            press("enter", cx);
+            assert_eq!(focused_label(cx), format!("Value for {key}"));
+            cx.simulate_input(value);
+            press("enter", cx);
+        }
+        press("shift-tab shift-tab", cx);
+        for label in ["City", "Person"] {
+            press(select_all, cx);
+            cx.simulate_input(label);
+        }
+        press("tab tab", cx);
+        cx.simulate_input("active");
+        press("enter", cx);
+        assert_eq!(focused_label(cx), "active · False");
+        press("enter", cx);
+        assert_eq!(focused_label(cx), "active · True");
+        let focus = |target: &str, key: &'static str, cx: &mut VisualTestContext| {
+            for _ in 0..60 {
+                if focused_label(cx) == target {
+                    return;
+                }
+                press(key, cx);
+            }
+            panic!("missing {target}");
+        };
+        focus("Advanced JSON", "shift-tab", cx);
+        press("enter", cx);
+        assert_eq!(focused_label(cx), "Properties (JSON object)");
+        press("shift-tab enter", cx);
+        assert_eq!(focused_label(cx), "Search schema or enter a new key");
+        focus("Value for id", "tab", cx);
+        focus("active · True", "tab", cx);
+        assert_eq!(canvas_title(&shell, cx), "Create node");
+        press("tab tab", cx);
+        assert_eq!(focused_label(cx), "Stage");
+        press("enter", cx);
+        check(false, cx);
+
+        create(cx);
+        press("tab enter", cx);
+        assert_eq!(focused_label(cx), "Properties (JSON object)");
+        press(select_all, cx);
+        cx.simulate_input("{\n  \"id\":90,\"name\":\"Reviewer\",\"active\":true,\"age\":30,\"spare\":\"change\",\n}");
+        cx.run_until_parked();
+        assert!(canvas_title(&shell, cx).contains("trailing comma at line 3 column 1"));
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-enter"
+            } else {
+                "ctrl-enter"
+            },
+            cx,
+        );
+        assert!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()
+                && !s.canvas_checking(id))
+        );
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Cancel", "invalid JSON disables Stage");
+        press("shift-tab backspace", cx);
+        assert_eq!(
+            canvas_title(&shell, cx),
+            "Create node",
+            "Delete removes the selected comma"
+        );
+        press("shift-tab enter", cx);
+        assert_eq!(focused_label(cx), "Search schema or enter a new key");
+        press("shift-tab enter", cx);
+        press(select_all, cx);
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-c"
+            } else {
+                "ctrl-c"
+            },
+            cx,
+        );
+        let copied = cx
+            .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+            .unwrap();
+        assert_eq!(
+            copied,
+            "{\n  \"id\":90,\"name\":\"Reviewer\",\"active\":true,\"age\":30,\"spare\":\"change\"\n}"
+        );
+        press("shift-tab enter", cx);
+        focus("Value for spare", "tab", cx);
+        press(select_all, cx);
+        cx.simulate_input("edited");
+        press("enter", cx);
+        press("shift-tab enter", cx);
+        press("tab enter", cx);
+        check(true, cx);
+
+        create(cx);
+        wait_for_hints(cx);
+        let stale = shell.update(cx, |s, cx| {
+            let token = s.graph_popup_id(cx).unwrap();
+            let popup = s.graph_popup_for_test();
+            assert!(popup.items.is_empty() && popup.fields.is_empty());
+            s.creation_hint_failure_for_test(token, cx);
+            token
+        });
+        cx.run_until_parked();
+        let hints_failed = |cx: &mut VisualTestContext| {
+            cx.update(|w, _| {
+                w.debug_a11y_tree_json()
+                    .unwrap()
+                    .contains("Ontology hints unavailable. Could not parse")
+            })
+        };
+        assert!(hints_failed(cx));
+        press("escape", cx);
+        create(cx);
+        shell.update(cx, |s, cx| s.creation_hint_failure_for_test(stale, cx));
+        cx.run_until_parked();
+        assert!(!hints_failed(cx));
+        cx.simulate_input(", Person");
+        press("enter", cx);
+        let duplicate = "Give each label only once.";
+        assert!(canvas_title(&shell, cx).contains(duplicate));
+        press("tab enter", cx);
+        press(select_all, cx);
+        cx.simulate_input(r#"{"id":90,}"#);
+        cx.run_until_parked();
+        let title = canvas_title(&shell, cx);
+        assert!(
+            title.contains(duplicate) && title.contains("trailing comma"),
+            "{title}"
+        );
+        assert_eq!(
+            shell.update(cx, |s, _| s.graph_popup_for_test().title.clone()),
+            "Create node"
+        );
+        press("backspace", cx);
+        assert_eq!(
+            canvas_title(&shell, cx),
+            format!("Create node\n{duplicate}")
+        );
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Cancel");
+        press("shift-tab shift-tab shift-tab", cx);
+        press(select_all, cx);
+        cx.simulate_input("Person");
+        cx.run_until_parked();
+        assert_eq!(canvas_title(&shell, cx), "Create node");
+        press("escape", cx);
+
+        // Even after Undo restores the same visible graph, the original
+        // editor cannot stage against another revision.
+        create(cx);
+        shell.update(cx, |s, _| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.create_node(vec!["Draft".into()], Default::default());
+            assert!(stage.undo() && stage.is_empty());
+        });
+        press("enter", cx);
+        assert!(shell.read_with(cx, |s, _| !s.graph_menu_open()
+            && !s.canvas_checking(id)
+            && s.edits.stage(id).unwrap().is_empty()));
+    }
 }

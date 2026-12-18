@@ -3,11 +3,13 @@
 mod support;
 use relatitor_core::fleet::{
     Registry, Row, Sources, Status,
-    across::{Across, Progress, parameters},
+    across::{Across, Entry, Progress, Totals, parameters},
+    context::source_label,
 };
 use relatitor_core::result::Value;
 use relatitor_core::session::Params;
 use relatitor_core::settings::Guardrails;
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 fn fixtures() -> Option<Vec<Row>> {
@@ -49,7 +51,18 @@ fn counts_across_four_stores_and_one_locked_status() {
         wait(&mut run);
         let stack = run.stack();
         assert_eq!(stack.len(false), 4);
-        assert_eq!(stack.len(true), 8);
+        assert_eq!(stack.len(true), 8 - usize::from(locked));
+        let successes = if locked { 3 } else { 4 };
+        assert_eq!(
+            stack.totals(),
+            Totals {
+                shown: successes,
+                total: successes as u64,
+                succeeded: successes,
+                locked: usize::from(locked),
+                ..Totals::default()
+            }
+        );
         assert!(
             stack.columns().len() >= 3,
             "{:?}",
@@ -62,11 +75,14 @@ fn counts_across_four_stores_and_one_locked_status() {
         assert_eq!(stack.columns()[..3], ["database", "n", "marker"]);
         for (i, row) in rows.iter().enumerate() {
             let entry = stack.entry(i, false).unwrap();
-            assert_eq!(stack.cell(entry, 0), Some(&Value::String(row.name())));
+            let source = source_label(i, &row.context_name());
+            assert_eq!(stack.targets()[i].name(), source);
             if locked && i == 1 {
-                assert_eq!(stack.cell(entry, 1), Some(&Value::Null));
-                assert_eq!(stack.cell(entry, 3), Some(&Value::String("Locked".into())));
+                assert_eq!(entry, Entry::Group(i));
+                assert_eq!(stack.cell(entry, 1), None);
+                assert_eq!(stack.targets()[i].progress, Progress::Locked);
             } else {
+                assert_eq!(stack.cell(entry, 0), Some(&Value::String(source)));
                 assert_eq!(
                     stack.cell(entry, 1),
                     Some(&Value::Integer(row.catalog().unwrap().nodes as i64))
@@ -123,6 +139,16 @@ fn writes_and_settings_are_refused_and_display_limits_are_per_store() {
     .unwrap();
     wait(&mut run);
     assert_eq!(run.stack().len(false), 1 + 2 * 3);
+    assert_eq!(
+        run.stack().totals(),
+        Totals {
+            shown: 6,
+            total: 30,
+            succeeded: 3,
+            failed: 1,
+            ..Totals::default()
+        }
+    );
     assert!(matches!(
         run.stack().targets()[0].progress,
         Progress::Failed(_)
@@ -165,6 +191,13 @@ fn bounded_readers_cancel_active_and_queued_stores() {
     run.stop();
     assert_eq!(run.pending(), 0);
     assert_eq!(run.stack().len(false), 4);
+    assert_eq!(
+        run.stack().totals(),
+        Totals {
+            stopped: 4,
+            ..Totals::default()
+        }
+    );
     assert!(
         run.stack()
             .targets()
@@ -186,5 +219,80 @@ fn a_timeout_is_one_labelled_row() {
     let mut run = Across::start(&rows[..1], None, LONG, Params::new(), limits).unwrap();
     wait(&mut run);
     assert_eq!(run.stack().len(false), 1);
+    assert_eq!(
+        run.stack().totals(),
+        Totals {
+            timed_out: 1,
+            ..Totals::default()
+        }
+    );
     assert_eq!(run.stack().targets()[0].progress, Progress::TimedOut);
+}
+
+#[test]
+fn partial_exports_keep_ordered_columns_typed_rows_and_all_sources() {
+    let Some(mut rows) = fixtures() else {
+        return;
+    };
+    rows.truncate(2);
+    for row in &mut rows {
+        row.context.correction = Some("Shared, context".into());
+    }
+    rows[1].status = Status::WriterActive;
+    let mut run = Across::start(
+        &rows,
+        None,
+        "UNWIND [1, 2, 3] AS n RETURN n AS database, $text AS path, null AS status",
+        parameters(r#"{"text":"say \"yes\",\tplease\n"}"#).unwrap(),
+        Guardrails {
+            row_limit: 2,
+            ..Guardrails::default()
+        },
+    )
+    .unwrap();
+    wait(&mut run);
+
+    let stack = run.stack();
+    let selected = BTreeSet::from([Entry::Row { target: 0, row: 1 }]);
+    assert_eq!(
+        stack.copy_tsv(&selected, false),
+        concat!(
+            "database\tstatus\tdatabase (2)\tpath\tstatus (2)\n",
+            "A · Shared, context\tPartial · First 2 of 3 rows\t\t\t\n",
+            "B · Shared, context\tPartial · Locked\t\t\t\n",
+            "A · Shared, context\tData\t2\tsay \"yes\",\\tplease\\n\t\n",
+        )
+    );
+    let csv = stack.export_csv(false);
+    assert!(
+        csv.contains(concat!(
+            "\"A · Shared, context\",Data,1,\"say \"\"yes\"\",\\tplease\n\",\n",
+            "\"A · Shared, context\",Data,2,\"say \"\"yes\"\",\\tplease\n\",\n",
+        )),
+        "{csv:?}"
+    );
+    let csv = stack.export_csv(true);
+    assert!(csv.starts_with("database,status,path (2),database (2),path,status (2)\n"));
+    assert!(csv.contains(rows[1].path.to_str().unwrap()));
+    assert!(
+        !stack
+            .copy_tsv(&selected, false)
+            .contains(rows[1].path.to_str().unwrap())
+    );
+
+    for paths in [false, true] {
+        let report: serde_json::Value = serde_json::from_str(&stack.export_json(paths)).unwrap();
+        assert_eq!(report["partial"], true);
+        assert_eq!(report["coverage"][1]["database"], "B · Shared, context");
+        assert_eq!(report["coverage"][1]["status"], "Locked");
+        assert_eq!(report["coverage"][1].get("path").is_some(), paths);
+        assert_eq!(report["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(report["rows"][1]["database"], "A · Shared, context");
+        assert_eq!(report["rows"][1]["values"]["database (2)"]["value"], 2);
+        assert_eq!(
+            report["rows"][1]["values"]["path"]["value"],
+            "say \"yes\",\tplease\n"
+        );
+        assert_eq!(report["rows"][1]["values"]["status (2)"]["type"], "NULL");
+    }
 }

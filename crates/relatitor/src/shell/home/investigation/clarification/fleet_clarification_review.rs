@@ -88,9 +88,11 @@ fn demo<'a>(theme: ThemeChoice, app: &'a mut TestAppContext, script: &str) -> De
         shell,
         ui,
     };
+    demo.wait("fleet-select-0-0");
+    demo.click("fleet-select-0-0");
+    demo.click("fleet-jump-1");
     demo.wait("fleet-select-1-0");
     for selector in [
-        "fleet-select-0-0",
         "fleet-select-1-0",
         "fleet-search-compare",
         "fleet-cite-0",
@@ -125,7 +127,7 @@ impl Demo<'_> {
                 "Missing {selector}, scope {:?}, notice {:?}, status {:?}",
                 s.route.scope(),
                 s.fleet.investigation().and_then(|t| t.notice.as_ref()),
-                s.status.message().map(|m| &m.text)
+                s.status.message(s.route()).map(|m| &m.text)
             )
         });
     }
@@ -198,6 +200,400 @@ impl Demo<'_> {
 }
 
 #[gpui::test]
+fn exact_excerpt_keeps_the_chosen_source_and_focus(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use gpui::Focusable;
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(theme, &mut app, "");
+        d.ui.simulate_accessibility_activation();
+        d.ui.simulate_resize(size(px(1280.), px(800.)));
+        d.ui.run_until_parked();
+        for selector in [
+            "clarification-source",
+            "clarification-use-selection",
+            "clarification-restore",
+            "clarification-selection",
+            "clarification-excerpt",
+            "clarification-counter",
+            "clarification-map",
+        ] {
+            let bounds = d.ui.debug_bounds(selector).unwrap();
+            assert!(
+                bounds.top() > px(0.) && bounds.bottom() < px(800.),
+                "{selector}"
+            );
+            assert!(
+                bounds.left() > px(0.) && bounds.right() < px(1280.),
+                "{selector}"
+            );
+        }
+        d.enter("clarification-wording", WORDING);
+        // Tab back through Restore and Use selection to the read-only D-17 field.
+        press("shift-tab shift-tab shift-tab", d.ui);
+        press("end shift-left shift-left shift-left backspace", d.ui);
+        d.ui.simulate_input("x");
+        press("tab enter", d.ui);
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.source_text.read(cx).text(), form.original());
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), "2.4");
+        });
+
+        let before = d.ui.debug_bounds("clarification-excerpt").unwrap();
+        d.enter("clarification-excerpt", "2.5");
+        press("tab enter", d.ui);
+        assert!(d.ui.debug_bounds("fleet-search-notice").is_none());
+        assert_eq!(d.ui.debug_bounds("clarification-excerpt").unwrap(), before);
+        assert!(
+            d.ui.debug_bounds("clarification-excerpt-error")
+                .unwrap()
+                .top()
+                >= before.bottom()
+        );
+        let focus = d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert!(matches!(form.step, Step::Draft));
+            assert!(form.draft(cx).is_err());
+            form.excerpt.focus_handle(cx)
+        });
+        assert!(d.ui.update(|window, _| focus.is_focused(window)));
+        press("shift-tab shift-tab shift-tab enter", d.ui);
+        assert!(d.ui.debug_bounds("clarification-excerpt-error").is_none());
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.excerpt.read(cx).text(), form.original());
+        });
+
+        // Replace only the in-memory example with a repeated multibyte phrase.
+        let text = format!("é🍎\r\n{}é🍎", "a".repeat(507));
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            let Value::Node(mut node) = form.source.value().clone() else {
+                panic!()
+            };
+            node.properties
+                .insert("text".into(), Value::String(text.clone()));
+            form.source = form
+                .source
+                .origin()
+                .record(form.source.owner().clone(), Value::Node(node), &[])
+                .unwrap();
+            form.restore_source(cx);
+            assert_eq!(
+                form.draft(cx).unwrap().citation.excerpt(),
+                text.trim_end_matches('🍎')
+            );
+            // A byte inside é cannot be treated as a character boundary.
+            assert!(selection_position(&text, 1..2).is_none());
+            let reviewed = form.chosen.clone();
+            form.chosen = 1..2;
+            assert!(!form.excerpt_status(cx).1);
+            assert!(form.draft(cx).is_err());
+            form.chosen = reviewed;
+        });
+        d.ui.run_until_parked();
+        d.click("clarification-source");
+        press(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            d.ui,
+        );
+        d.click("clarification-use-selection");
+        let status = d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(status.contains("513/512 selected"));
+        assert!(status.contains("512/512 characters"));
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert!(form.selection(cx).is_err());
+            assert_eq!(form.excerpt.read(cx).text().chars().count(), 512);
+        });
+        d.click("clarification-source");
+        press("end shift-left shift-left tab enter", d.ui);
+        let status = d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(status.contains("2/512 characters · Source characters 512–513"));
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(
+                form.excerpt_bytes(cx).unwrap(),
+                text.len() - "é🍎".len()..text.len()
+            );
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), "é🍎");
+        });
+        d.click("clarification-field-1"); // id
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.wording.read(cx).text(), WORDING);
+            assert_eq!(form.source_text.read(cx).selection(), 0..4);
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), "D-17");
+        });
+    }
+}
+
+#[gpui::test]
+fn destination_fields_search_clear_and_change_direction(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(
+            theme,
+            &mut app,
+            "MATCH (t:Task) CREATE (t)-[:HAS]->(:Memo {body:'memo', rank:1});",
+        );
+        let ontology = |d: &mut Demo<'_>| {
+            d.shell.read_with(d.ui, |s, _| {
+                let db = s.workspace().active().unwrap();
+                assert_eq!(db.mode(), Mode::ReadOnlySnapshot);
+                assert!(s.edits.stage(db.id()).is_none());
+                relatitor_core::ontology::get(db.session().unwrap(), RunOptions::background())
+                    .wait()
+                    .unwrap()
+            })
+        };
+        let before = ontology(&mut d);
+        d.ui.simulate_resize(size(px(1280.), px(800.)));
+        d.ui.run_until_parked();
+        d.map(WORDING);
+        for selector in [
+            "clarification-sample-Wording",
+            "clarification-sample-Reference",
+            "clarification-sample-Excerpt",
+            "clarification-preview",
+        ] {
+            let bounds = d.ui.debug_bounds(selector).unwrap();
+            assert!(bounds.top() > px(0.) && bounds.bottom() < px(800.));
+            assert!(bounds.left() > px(0.) && bounds.right() < px(1280.));
+        }
+        assert!(d.ui.debug_bounds("clarification-text-key").is_none());
+        d.shell.update(d.ui, |s, _| {
+            let Step::Mapping {
+                vocabulary,
+                destination: Destination::Existing { mapping, .. },
+            } = &s.form().unwrap().step
+            else {
+                panic!()
+            };
+            assert_eq!(vocabulary.preferred_link(), Some(&mapping.link));
+            assert!(Vocabulary::field_count_suffices(
+                vocabulary.links[&mapping.link].len()
+            ));
+        });
+        d.click("clarification-link-1");
+        assert!(d.ui.debug_bounds("clarification-missing-fields").is_some());
+        d.click("clarification-preview");
+        d.shell.update(d.ui, |s, cx| {
+            s.advance_clarification(cx);
+            let form = s.form().unwrap();
+            assert!(form.step.next_action().is_none());
+            let Step::Mapping {
+                vocabulary,
+                destination: Destination::Existing { mapping, .. },
+            } = &form.step
+            else {
+                panic!()
+            };
+            assert!(mapping.link.forward);
+            assert_eq!(vocabulary.links[&mapping.link], ["body".to_owned()].into());
+            assert!(Role::ALL.iter().all(|&role| mapping.field(role).is_empty()));
+        });
+        d.click("clarification-propose");
+        assert!(d.ui.debug_bounds("clarification-text-key").is_some());
+        d.click("clarification-link-0");
+        d.click("clarification-back");
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert_eq!(form.wording.read(cx).text(), WORDING);
+            assert_eq!(form.excerpt.read(cx).text(), EXCERPT);
+            assert!(form.reference.read(cx).text().ends_with("Decision D-17"));
+        });
+        d.click("clarification-map");
+        d.wait("clarification-preview");
+        d.click("clarification-pick-Wording");
+        let bounds = d.ui.debug_bounds("clarification-field-picker").unwrap();
+        assert!(bounds.top() > px(0.) && bounds.bottom() < px(800.));
+        assert!(bounds.left() > px(0.) && bounds.right() < px(1280.));
+        // Citation belongs to Reference. It is visible but cannot be picked.
+        d.click("clarification-option-0");
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_some());
+        press("tab tab enter", d.ui); // Search, then Clear selection.
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
+        d.shell.update(d.ui, |s, _| {
+            assert!(s.form().unwrap().step.next_action().is_none())
+        });
+        press("enter", d.ui);
+        press("escape", d.ui);
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
+        // Give Reference the released text property, then use citation for Wording.
+        press("tab enter", d.ui);
+        press("tab", d.ui);
+        d.ui.simulate_input("TeX");
+        d.ui.run_until_parked();
+        assert!(d.ui.debug_bounds("clarification-option-0").is_none());
+        assert!(d.ui.debug_bounds("clarification-option-2").is_some());
+        press("tab enter", d.ui);
+        assert!(d.ui.debug_bounds("clarification-field-picker").is_none());
+        press("shift-tab enter", d.ui);
+        press("tab tab enter", d.ui);
+        d.shell.update(d.ui, |s, _| {
+            assert!(matches!(
+                s.form().unwrap().step.next_action(),
+                Some(NextAction::Preview(_))
+            ))
+        });
+        d.preview();
+        d.shell.update(d.ui, |s, _| {
+            let Step::Preview(preview) = &s.form().unwrap().step else {
+                panic!()
+            };
+            let mapping = preview.mapping();
+            assert_eq!(mapping.field(Role::Wording), "citation");
+            assert_eq!(mapping.field(Role::Reference), "text");
+            assert_eq!(mapping.field(Role::Excerpt), "excerpt");
+        });
+        assert_eq!(ontology(&mut d), before);
+    }
+}
+
+#[gpui::test]
+fn unavailable_mapping_waits_for_an_explicit_proposal(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(theme, &mut app, "");
+        d.map(WORDING);
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            let Step::Mapping { vocabulary, .. } = &form.step else {
+                panic!()
+            };
+            let mut empty = vocabulary.as_ref().clone();
+            empty.links.clear();
+            form.show_mapping(empty);
+            cx.notify();
+        });
+        d.ui.run_until_parked();
+        d.click("clarification-preview");
+        d.shell.update(d.ui, |s, cx| {
+            assert!(s.form().unwrap().step.next_action().is_none());
+            s.advance_clarification(cx);
+            assert!(matches!(
+                s.form().unwrap().step,
+                Step::Mapping {
+                    destination: Destination::Unavailable,
+                    ..
+                }
+            ));
+        });
+        d.click("clarification-propose");
+        d.shell.update(d.ui, |s, _| {
+            assert!(matches!(
+                s.form().unwrap().step.next_action(),
+                Some(NextAction::ReviewTypes)
+            ));
+        });
+        d.click("clarification-back");
+        d.shell.update(d.ui, |s, cx| {
+            let form = s.form().unwrap();
+            assert!(matches!(form.step.next_action(), Some(NextAction::Inspect)));
+            assert_eq!(form.draft(cx).unwrap().citation.excerpt(), EXCERPT);
+        });
+    }
+}
+
+#[gpui::test]
+fn review_list_atomic_clarification_shows_and_removes_the_pair(cx: &mut TestAppContext) {
+    use crate::shell::tests::{focused_label, press};
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let mut d = demo(theme, &mut app, "");
+        d.map(WORDING);
+        d.preview();
+        d.click("clarification-stage");
+        d.wait("review-commit");
+        d.ui.simulate_accessibility_activation();
+        d.ui.simulate_resize(size(px(1280.), px(800.)));
+        d.ui.run_until_parked();
+        d.click("tab-Ontology");
+        d.wait("ontology-document");
+        d.click("review-close");
+        press("enter", d.ui);
+        d.ui.run_until_parked();
+
+        let list = d.ui.debug_bounds("review-list").unwrap();
+        let footer = d.ui.debug_bounds("review-commit").unwrap();
+        let group = d.ui.debug_bounds("review-clarification").unwrap();
+        let remove = d.ui.debug_bounds("review-remove-clarification").unwrap();
+        assert!(group.bottom() <= list.top());
+        assert!(remove.top() >= group.top() && remove.bottom() <= group.bottom());
+        assert!(remove.left() >= px(0.) && remove.right() <= px(1280.));
+        let tree = d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Note citing") && tree.contains("Decision D-17"));
+        assert!(tree.contains("Task T-42") && tree.contains("link in change 2 needs the note"));
+        assert_eq!(tree.matches("Remove note and link").count(), 1);
+        for selector in ["review-group-0", "review-remove-0", "review-remove-1"] {
+            assert!(d.ui.debug_bounds(selector).is_none(), "{selector}");
+        }
+        assert!(footer.top() >= list.bottom() && footer.bottom() < px(800.));
+        assert!(d.ui.debug_bounds("ontology-document").unwrap().top() >= footer.bottom());
+        for selector in ["review-description-0", "review-description-1"] {
+            let bounds = d.ui.debug_bounds(selector).unwrap();
+            assert!(bounds.top() >= list.top() && bounds.bottom() <= list.bottom());
+            assert!(bounds.left() >= list.left() && bounds.right() <= list.right());
+        }
+        assert!(d.ui.debug_bounds("review-statement-0").is_none());
+        for (keys, statement) in [
+            ("enter", "review-statement-0"),
+            ("down enter", "review-statement-1"),
+        ] {
+            press(keys, d.ui);
+            let block = d.ui.debug_bounds(statement).unwrap();
+            assert!(
+                block.top() >= list.top() && block.bottom() <= list.bottom(),
+                "{block:?} in {list:?}"
+            );
+            assert_eq!(d.ui.debug_bounds("review-commit").unwrap(), footer);
+        }
+        let before = d.shell.read_with(d.ui, |s, _| {
+            let stage = s.edits.stage(s.workspace().active_id().unwrap()).unwrap();
+            let note = stage.at(0).unwrap();
+            let link = stage.at(1).unwrap();
+            assert!(note.description().contains("Note"));
+            assert!(link.description().contains("ABOUT"));
+            assert!(link.description().contains("new #1"));
+            assert!(note.review_text().contains("STRING"));
+            assert!(
+                link.review_text()
+                    .contains("Bind $start to the id returned for new #1")
+            );
+            stage.script()
+        });
+        press("shift-tab", d.ui);
+        assert_eq!(focused_label(d.ui), "Remove note and link");
+        press("enter", d.ui);
+        assert!(d.ui.debug_bounds("review-list").is_none());
+        assert!(d.ui.debug_bounds("review-clarification").is_none());
+        assert_eq!(focused_label(d.ui), "Undo");
+        press("enter", d.ui);
+        d.wait("review-remove-clarification");
+        d.shell.read_with(d.ui, |s, _| {
+            let stage = s.edits.stage(s.workspace().active_id().unwrap()).unwrap();
+            assert_eq!(stage.script(), before);
+        });
+        assert!(d.ui.debug_bounds("review-remove-1").is_none());
+        assert_eq!(d.count(), Value::Integer(1));
+        d.click("review-discard");
+        d.click("review-discard-confirm");
+        assert!(d.ui.debug_bounds("review-panel").is_none());
+        assert_eq!(d.count(), Value::Integer(1));
+    }
+}
+
+#[gpui::test]
 fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
@@ -206,7 +602,7 @@ fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
         d.enter("clarification-wording", WORDING);
         d.enter("clarification-excerpt", "This was never said");
         d.click("clarification-map");
-        d.wait("fleet-search-notice");
+        d.wait("clarification-excerpt-error");
         d.map(WORDING);
         d.click("clarification-propose");
         d.click("clarification-types-review");
@@ -221,7 +617,7 @@ fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
             };
             assert_eq!(s.route.scope(), Scope::Fleet);
             assert_eq!(form.task.origin().path(), d.dest.canonicalize().unwrap());
-            let Step::Preview { preview, .. } = &form.step else {
+            let Step::Preview(preview) = &form.step else {
                 panic!()
             };
             let map = preview.mapping();
@@ -304,7 +700,13 @@ fn writer_refusal_then_changed_task(cx: &mut TestAppContext) {
         d.click("clarification-stage");
         d.wait("fleet-graph-back");
         d.shell.read_with(d.ui, |s, _| {
-            assert!(s.status.message().unwrap().text.contains("writer lease"));
+            assert!(
+                s.status
+                    .message(s.route())
+                    .unwrap()
+                    .text
+                    .contains("writer lease")
+            );
             assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
         });
         writer
@@ -338,12 +740,26 @@ fn duplicate_constraint_and_discard(cx: &mut TestAppContext) {
             &mut app,
             "CREATE CONSTRAINT one_text FOR (n:Note) REQUIRE n.text IS UNIQUE;",
         );
+        d.ui.simulate_accessibility_activation();
         d.map(EXISTING);
         d.preview();
         d.click("clarification-stage");
         d.shell
             .read_with(d.ui, |s, _| assert_eq!(s.route.scope(), Scope::Fleet));
+        assert!(
+            d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("I reviewed the duplicate")
+        );
         d.click("clarification-duplicate");
+        assert!(
+            d.ui.update(|w, _| w.debug_a11y_tree_json().unwrap())
+                .contains("Duplicate reviewed")
+        );
+        d.shell.update(d.ui, |s, _| {
+            let step = &s.form().unwrap().step;
+            assert!(matches!(step, Step::Preview(preview) if preview.duplicates_reviewed()));
+            assert!(matches!(step.next_action(), Some(NextAction::Stage(_))));
+        });
         d.click("clarification-revise");
         d.wait("clarification-map");
         d.click("clarification-map");

@@ -3,29 +3,85 @@
 //! revision and database still match before accepting it. Nothing here
 //! mutates the displayed graph or opens a store.
 
+mod targets;
+use targets::Current;
+pub use targets::{direction, endpoint, pending_properties, property_target};
+mod typed_create;
+pub use typed_create::{PropertyKey, node_keys, property_rows, typed_properties};
+
 use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::Range;
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::Value as Json;
 
 use super::{Change, ElementId, Stage, Target, TempId, fields};
-use crate::graph::{GraphModel, Selection, bridge};
+use crate::graph::{GraphModel, Selection};
 use crate::query;
 use crate::result::{Map, Value};
 
-/// Field order follows the same form on native and child graph surfaces.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gesture {
-    /// Labels (comma separated), properties (JSON object).
     CreateNode,
-    /// Relationship type, properties. Without an existing end, append
-    /// the new node's labels and properties.
-    Connect { from: String, to: Option<String> },
-    /// Property key, value (JSON).
-    Edit(bridge::Target),
-    /// No fields. Non-detaching deletion, edges first.
+    Connect(Connection),
     Delete(Selection),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Connection {
+    Existing([String; 2]),
+    ToNew { from: String },
+    FromNew { to: String },
+}
+
+impl Connection {
+    pub fn reverse(&mut self) {
+        match self {
+            Self::Existing(pair) => pair.reverse(),
+            Self::ToNew { from } => {
+                *self = Self::FromNew {
+                    to: std::mem::take(from),
+                }
+            }
+            Self::FromNew { to } => {
+                *self = Self::ToNew {
+                    from: std::mem::take(to),
+                }
+            }
+        }
+    }
+
+    fn endpoints<T, E>(
+        &self,
+        existing: impl Fn(&str) -> Result<T, E>,
+        new: impl FnOnce() -> Result<T, E>,
+    ) -> Result<[T; 2], E> {
+        Ok(match self {
+            Self::Existing([from, to]) => [existing(from)?, existing(to)?],
+            Self::ToNew { from } => [existing(from)?, new()?],
+            Self::FromNew { to } => [new()?, existing(to)?],
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct NodeDraft {
+    pub labels: String,
+    pub properties: String,
+}
+
+impl NodeDraft {
+    fn validate(&self, field: usize) -> Result<NewNode, FormError> {
+        NewNode::new(&self.labels, properties(field, &self.properties)?)
+    }
+}
+
+#[derive(Debug)]
+pub struct ConnectionDraft {
+    pub kind: String,
+    pub properties: String,
+    pub node: Option<NodeDraft>,
 }
 
 pub fn graph_id(id: ElementId) -> String {
@@ -65,8 +121,8 @@ fn name(text: &str, what: &str) -> Result<String, String> {
 // serde_json turns an integer outside i64 and u64 into an approximate
 // float. After syntax validation inspect integer tokens in the original
 // text, skipping strings and leaving explicit floats and exponents alone.
-fn parse_json<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, String> {
-    let value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+fn parse_json<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, serde_json::Error> {
+    let value = serde_json::from_str(text)?;
     let mut quoted = false;
     let mut escaped = false;
     let tokens = text.split(|c| {
@@ -84,7 +140,7 @@ fn parse_json<'de, T: Deserialize<'de>>(text: &'de str) -> Result<T, String> {
             && !token.contains(['.', 'e', 'E'])
             && token.parse::<i64>().is_err()
         {
-            return Err("Use a signed 64-bit integer.".into());
+            return Err(de::Error::custom("Use a signed 64-bit integer."));
         }
     }
     Ok(value)
@@ -116,563 +172,243 @@ fn property(json: &Json) -> Result<Value, String> {
     Ok(value)
 }
 
+/// Property names and values checked by the canvas editors. Only the
+/// object parser and the typed rows can construct this map.
+#[derive(Debug, PartialEq)]
+pub struct Properties(Map);
+
+fn insert(map: &mut Map, key: String, value: Value) -> Result<(), &'static str> {
+    if map.insert(key, value).is_some() {
+        return Err("Give each property only once.");
+    }
+    Ok(())
+}
+
+struct ParsedObject(Map);
+
 // Deserialize entries in order so duplicate property names cannot silently
 // replace each other before the user sees the candidate.
-struct Properties(Map);
-
-impl<'de> Deserialize<'de> for Properties {
+impl<'de> Deserialize<'de> for ParsedObject {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct Object;
         impl<'de> Visitor<'de> for Object {
-            type Value = Properties;
+            type Value = ParsedObject;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("a JSON object")
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut pairs: A) -> Result<Properties, A::Error> {
+            fn visit_map<A: MapAccess<'de>>(self, mut pairs: A) -> Result<ParsedObject, A::Error> {
                 let mut map = Map::new();
                 while let Some((key, json)) = pairs.next_entry::<String, Json>()? {
                     let key = name(&key, "property name").map_err(de::Error::custom)?;
                     let value = property(&json).map_err(de::Error::custom)?;
-                    if map.insert(key, value).is_some() {
-                        return Err(de::Error::custom("Give each property only once."));
-                    }
+                    insert(&mut map, key, value).map_err(de::Error::custom)?;
                 }
-                Ok(Properties(map))
+                Ok(ParsedObject(map))
             }
         }
         d.deserialize_map(Object)
     }
 }
 
-fn properties(text: &str) -> Result<Map, String> {
-    if text.trim().is_empty() {
-        return Ok(Map::new());
-    }
-    parse_json::<Properties>(text)
-        .map(|p| p.0)
-        .map_err(|e| format!("Check Properties (JSON object). {e}"))
+/// Keep the parser's line and column and the exact properties field. A
+/// relationship to a new node has two independent JSON objects.
+#[derive(Debug)]
+pub enum FormError {
+    Properties {
+        field: usize,
+        message: String,
+        range: Option<Range<usize>>,
+    },
+    Message(String),
 }
 
-fn create_node(temporary: TempId, labels: &str, props: &str) -> Result<Change, String> {
-    let mut names = Vec::new();
-    if !labels.trim().is_empty() {
-        let mut seen = BTreeSet::new();
-        for label in labels.split(',') {
-            let label = name(label, "label")?;
-            if !seen.insert(label.clone()) {
-                return Err("Give each label only once.".into());
+impl From<String> for FormError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl fmt::Display for FormError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Properties { message, .. } => {
+                write!(f, "Check Properties (JSON object). {message}")
             }
-            names.push(label);
+            Self::Message(message) => f.write_str(message),
         }
     }
-    Ok(Change::CreateNode {
-        temporary,
-        labels: names,
-        properties: properties(props)?,
+}
+
+/// Recheck only the edited field, without building another candidate stage.
+pub fn properties(field: usize, text: &str) -> Result<Properties, FormError> {
+    if text.trim().is_empty() {
+        return Ok(Properties(Map::new()));
+    }
+    parse_json::<ParsedObject>(text)
+        .map(|object| Properties(object.0))
+        .map_err(|error| FormError::Properties {
+            field,
+            message: error.to_string(),
+            range: property_range(text, &error),
+        })
+}
+
+/// serde_json counts bytes from one and reports a trailing comma at
+/// the closing delimiter. Select the comma so Delete fixes the input.
+fn property_range(text: &str, error: &serde_json::Error) -> Option<Range<usize>> {
+    if !error.is_syntax() || error.line() == 0 || error.column() == 0 {
+        return None;
+    }
+    let start = text
+        .split_inclusive('\n')
+        .take(error.line() - 1)
+        .map(str::len)
+        .sum::<usize>();
+    let offset = text.floor_char_boundary(start + error.column() - 1);
+    let ch = text[offset..].chars().next()?;
+    let before = text[..offset].trim_end();
+    if matches!(ch, '}' | ']') && before.ends_with(',') {
+        return Some(before.len() - 1..before.len());
+    }
+    Some(offset..offset + ch.len_utf8())
+}
+
+/// A creation payload independent of both the popup and the writer lease.
+#[derive(Debug)]
+pub struct NewNode {
+    labels: Vec<String>,
+    properties: Properties,
+}
+
+impl NewNode {
+    pub fn new(labels: &str, properties: Properties) -> Result<Self, FormError> {
+        Ok(Self {
+            labels: Self::labels(labels)?,
+            properties,
+        })
+    }
+
+    pub fn labels(labels: &str) -> Result<Vec<String>, FormError> {
+        let mut names = Vec::new();
+        if !labels.trim().is_empty() {
+            let mut seen = BTreeSet::new();
+            for label in labels.split(',') {
+                let label = name(label, "label")?;
+                if !seen.insert(label.clone()) {
+                    return Err(FormError::Message("Give each label only once.".into()));
+                }
+                names.push(label);
+            }
+        }
+        Ok(names)
+    }
+
+    fn change(self, temporary: TempId) -> Change {
+        Change::CreateNode {
+            temporary,
+            labels: self.labels,
+            properties: self.properties.0,
+        }
+    }
+}
+
+/// A new node can be the gesture itself or either end of a connection.
+/// Keep its allocated id with the candidate so the caller can pin it.
+#[derive(Debug)]
+pub struct Candidate {
+    pub stage: Stage,
+    pub new_node: Option<TempId>,
+    pub notice: Option<String>,
+}
+
+/// Stage the validated map directly, regardless of which editor supplied it.
+pub fn propose_node(stage: &Stage, node: NewNode) -> Candidate {
+    let mut candidate = stage.clone();
+    let temporary = candidate.temporary_id();
+    let change = node.change(temporary);
+    let notice = Some(change.description());
+    candidate.push(change);
+    Candidate {
+        stage: candidate,
+        new_node: Some(temporary),
+        notice,
+    }
+}
+
+/// Page fields and native create controls share the same validated proposal.
+pub fn propose_create(stage: &Stage, node: &NodeDraft) -> Result<Candidate, FormError> {
+    Ok(propose_node(stage, node.validate(1)?))
+}
+
+pub fn propose_delete(
+    stage: &Stage,
+    graph: &GraphModel,
+    selection: &Selection,
+) -> Result<Candidate, FormError> {
+    let changes = Current::new(stage, graph).deletion(stage, selection)?;
+    let mut candidate = stage.clone();
+    candidate.push_group(changes);
+    Ok(Candidate {
+        stage: candidate,
+        new_node: None,
+        notice: None,
     })
 }
 
-/// Keep the two id spaces distinct even if a relationship and a node have
-/// the same stored id. A preview may still display a deletion struck through.
-struct Current<'a> {
-    graph: &'a GraphModel,
-    created: BTreeSet<Target>,
-    deleted: BTreeSet<Target>,
-}
-
-impl<'a> Current<'a> {
-    fn new(stage: &Stage, graph: &'a GraphModel) -> Self {
-        let mut current = Self {
-            graph,
-            created: BTreeSet::new(),
-            deleted: BTreeSet::new(),
-        };
-        for c in stage.changes() {
-            match c {
-                Change::CreateNode { temporary, .. } => {
-                    current
-                        .created
-                        .insert(Target::Node(ElementId::Temporary(*temporary)));
-                }
-                Change::CreateRelationship { temporary, .. } => {
-                    current
-                        .created
-                        .insert(Target::Relationship(ElementId::Temporary(*temporary)));
-                }
-                Change::DeleteNode { id, .. } => {
-                    current.deleted.insert(Target::Node(*id));
-                }
-                Change::DeleteRelationship { id } => {
-                    current.deleted.insert(Target::Relationship(*id));
-                }
-                _ => {}
-            }
-        }
-        current
-    }
-
-    fn check(&self, target: Target) -> Result<ElementId, String> {
-        let id = match target {
-            Target::Node(id) | Target::Relationship(id) => id,
-        };
-        if matches!(id, ElementId::Temporary(_)) && !self.created.contains(&target) {
-            return Err("That pending element is no longer staged.".into());
-        }
-        if self.deleted.contains(&target) {
-            return Err("That element is already marked for deletion.".into());
-        }
-        Ok(id)
-    }
-
-    fn node(&self, text: &str) -> Result<ElementId, String> {
-        let id = parse_id(text)?;
-        self.graph
-            .node(text)
-            .ok_or("That node is no longer in the graph.")?;
-        self.check(Target::Node(id))
-    }
-
-    fn edge(&self, text: &str) -> Result<ElementId, String> {
-        let id = parse_id(text)?;
-        let edge = self
-            .graph
-            .relationship(text)
-            .ok_or("That relationship is no longer in the graph.")?;
-        self.check(Target::Relationship(id))?;
-        self.node(&edge.from)?;
-        self.node(&edge.to)?;
-        Ok(id)
-    }
-
-    fn deletion(&self, stage: &Stage, selection: &Selection) -> Result<Vec<Change>, String> {
-        if selection.is_empty() {
-            return Err("Select a node or relationship to delete.".into());
-        }
-        let nodes = selection
-            .nodes
-            .iter()
-            .map(|n| self.node(n))
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        let edges = selection
-            .relationships
-            .iter()
-            .map(|r| self.edge(r))
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        let incident = |edge, start, end| {
-            (nodes.contains(&start) || nodes.contains(&end))
-                && !edges.contains(&edge)
-                && !self.deleted.contains(&Target::Relationship(edge))
-        };
-        let reason = "Delete the incident relationships first, or select them with the node.";
-        if !nodes.is_empty() {
-            for rel in self.graph.relationships() {
-                if incident(parse_id(&rel.id)?, parse_id(&rel.from)?, parse_id(&rel.to)?) {
-                    return Err(reason.into());
-                }
-            }
-            // Pending edges may be outside this result, for example after
-            // switching tabs. They also need an explicit deletion.
-            for change in stage.changes() {
-                if let Change::CreateRelationship {
-                    temporary,
-                    start,
-                    end,
-                    ..
-                } = change
-                    && incident(ElementId::Temporary(*temporary), *start, *end)
-                {
-                    return Err(reason.into());
-                }
-            }
-        }
-        // An incident edge absent from the result must never be removed
-        // implicitly. A non-detaching delete lets Relate reject it safely.
-        Ok(edges
-            .into_iter()
-            .map(|id| Change::DeleteRelationship { id })
-            .chain(
-                nodes
-                    .into_iter()
-                    .map(|id| Change::DeleteNode { id, detach: false }),
-            )
-            .collect())
-    }
-}
-
-/// Return a new candidate, preserving the caller's stage, identifiers and
-/// undo history on any error. A new end node and its edge are one undo step.
-pub fn propose(
+/// Validate a connection without mutating the stage. Creating an endpoint
+/// and its relationship is one undo step.
+pub fn propose_connection(
     stage: &Stage,
     graph: &GraphModel,
-    gesture: &Gesture,
-    values: &[String],
-) -> Result<Stage, String> {
+    connection: &Connection,
+    edge: &ConnectionDraft,
+) -> Result<Candidate, FormError> {
+    let kind = name(&edge.kind, "relationship type")?;
+    let properties = properties(1, &edge.properties)?;
     let current = Current::new(stage, graph);
     let mut candidate = stage.clone();
-    match (gesture, values) {
-        (Gesture::CreateNode, [labels, props]) => {
-            let node = create_node(candidate.temporary_id(), labels, props)?;
-            candidate.push(node);
-        }
-        (Gesture::Connect { from, to }, [kind, props, more @ ..]) => {
-            let start = current.node(from)?;
-            let kind = name(kind, "relationship type")?;
-            let properties = properties(props)?;
-            let mut changes = Vec::new();
-            let end = match (to, more) {
-                (Some(id), []) => current.node(id)?,
-                (None, [labels, props]) => {
-                    let id = candidate.temporary_id();
-                    changes.push(create_node(id, labels, props)?);
-                    ElementId::Temporary(id)
-                }
-                _ => return Err("Check the end node and its fields.".into()),
-            };
-            changes.push(Change::CreateRelationship {
-                temporary: candidate.temporary_id(),
-                start,
-                end,
-                kind,
-                properties,
-            });
-            candidate.push_group(changes);
-        }
-        (Gesture::Edit(element), [key, text]) => {
-            let target = match element {
-                bridge::Target::Node { id } => Target::Node(current.node(id)?),
-                bridge::Target::Relationship { id } => Target::Relationship(current.edge(id)?),
-            };
-            let key = name(key, "property name")?;
-            let json = parse_json(text).map_err(|e| format!("Check Value (JSON). {e}"))?;
-            candidate.push(Change::SetProperty {
-                target,
-                key,
-                value: property(&json)?,
-            });
-        }
-        (Gesture::Delete(selection), []) => {
-            candidate.push_group(current.deletion(stage, selection)?);
-        }
-        _ => return Err("The fields changed. Open the form again.".into()),
+    let mut changes = Vec::new();
+    let mut new_node = None;
+    let [start, end] = connection.endpoints(
+        |id| {
+            current
+                .node(id)
+                .map(|(id, _)| id)
+                .map_err(FormError::Message)
+        },
+        || {
+            let draft = edge
+                .node
+                .as_ref()
+                .ok_or_else(|| FormError::Message("Check the new endpoint.".into()))?;
+            let node = draft.validate(3)?;
+            let id = candidate.temporary_id();
+            changes.push(node.change(id));
+            new_node = Some(id);
+            Ok(ElementId::Temporary(id))
+        },
+    )?;
+    if edge.node.is_some() != new_node.is_some() {
+        return Err(FormError::Message(
+            "Check the endpoints and their fields.".into(),
+        ));
     }
-    Ok(candidate)
+    let change = Change::CreateRelationship {
+        temporary: candidate.temporary_id(),
+        start,
+        end,
+        kind,
+        properties: properties.0,
+    };
+    let notice = Some(change.description());
+    changes.push(change);
+    candidate.push_group(changes);
+    Ok(Candidate {
+        stage: candidate,
+        new_node,
+        notice,
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::RelateEngine;
-    use crate::result::{Node, Relationship};
-    use crate::session::{Location, Params, RunOptions, Session};
-
-    fn graph(ids: &[&str], edges: &[(&str, &str, &str)]) -> GraphModel {
-        let mut graph = GraphModel::new();
-        let nodes = ids
-            .iter()
-            .map(|id| {
-                let mut node = graph.node_from_result(&Node {
-                    id: 0,
-                    labels: vec!["Item".into()],
-                    properties: Map::new(),
-                });
-                node.id = (*id).into();
-                node
-            })
-            .collect();
-        let relationships = edges
-            .iter()
-            .map(|(id, start, end)| {
-                let mut edge = GraphModel::relationship_from_result(&Relationship {
-                    id: 0,
-                    start: 0,
-                    end: 0,
-                    rel_type: "R".into(),
-                    properties: Map::new(),
-                });
-                edge.id = (*id).into();
-                edge.from = (*start).into();
-                edge.to = (*end).into();
-                edge
-            })
-            .collect();
-        graph.add(nodes, relationships).unwrap();
-        graph
-    }
-
-    fn propose_fields(
-        stage: &Stage,
-        graph: &GraphModel,
-        gesture: Gesture,
-        values: &[&str],
-    ) -> Result<Stage, String> {
-        let values: Vec<_> = values.iter().map(|s| s.to_string()).collect();
-        propose(stage, graph, &gesture, &values)
-    }
-
-    fn connect(from: &str, to: Option<&str>) -> Gesture {
-        Gesture::Connect {
-            from: from.into(),
-            to: to.map(String::from),
-        }
-    }
-
-    #[test]
-    fn ids_have_one_spelling_and_disjoint_spaces() {
-        for id in [
-            "0",
-            "1",
-            "9007199254740993",
-            "9223372036854775807",
-            "pending:8",
-            "pending:18446744073709551615",
-        ] {
-            assert_eq!(graph_id(parse_id(id).unwrap()), id);
-        }
-        for id in [
-            "",
-            "01",
-            "-1",
-            "+2",
-            " 1",
-            "1 ",
-            "schema:4",
-            "9223372036854775808",
-            "pending:0",
-            "pending:01",
-            "pending:-1",
-            "pending:",
-            "pending:18446744073709551616",
-        ] {
-            assert!(parse_id(id).is_err(), "{id}");
-        }
-    }
-
-    #[test]
-    fn connecting_existing_nodes_stages_one_parameterized_edge() {
-        let stage = Stage::new();
-        let graph = graph(&["1", "2"], &[]);
-        let before = graph.snapshot();
-        let result = propose_fields(
-            &stage,
-            &graph,
-            connect("1", Some("2")),
-            &["WORKS WITH", r#"{"name":"Ada's lab"}"#],
-        )
-        .unwrap();
-        assert_eq!(result.len(), 1);
-        let plan = result.compile();
-        assert!(plan[0].statement.contains(":`WORKS WITH`"));
-        assert!(!plan[0].statement.contains("Ada"));
-        assert_eq!(plan[0].params["p0"], Value::String("Ada's lab".into()));
-        assert_eq!(plan[0].params["start"], Value::Integer(1));
-        assert_eq!(plan[0].params["end"], Value::Integer(2));
-        assert_eq!(graph.snapshot(), before);
-        assert!(stage.is_empty());
-    }
-
-    #[test]
-    fn bad_fields_and_stale_references_never_change_the_stage_or_graph() {
-        let graph = graph(&["1", "2", "pending:2"], &[]);
-        let before = graph.snapshot();
-        let mut stage = Stage::new();
-        stage.push(Change::DeleteNode {
-            id: ElementId::Stored(2),
-            detach: false,
-        });
-        let revision = stage.revision();
-        for (gesture, fields) in [
-            (connect("1", Some("2")), vec!["R", "{}"]),
-            (connect("pending:2", Some("1")), vec!["R", "{}"]),
-            (connect("1", Some("3")), vec!["R", "{}"]),
-            (connect("1", None), vec!["R", "{}"]),
-            (connect("1", Some("1")), vec![" ", "{}"]),
-            (Gesture::CreateNode, vec!["A, ,B", "{}"]),
-            (Gesture::CreateNode, vec!["A,A", "{}"]),
-            (Gesture::CreateNode, vec!["A", "[]"]),
-            (Gesture::CreateNode, vec!["A", r#"{"x":1,"x":2}"#]),
-            (Gesture::CreateNode, vec!["A", r#"{" x ":1,"x":2}"#]),
-            (Gesture::CreateNode, vec!["A", r#"{"x":{"y":2}}"#]),
-            (Gesture::CreateNode, vec!["A", r#"{"x":null}"#]),
-            (Gesture::CreateNode, vec!["A", r#"{"x":[1,[2]]}"#]),
-            (
-                Gesture::CreateNode,
-                vec!["A", r#"{"x":9223372036854775808}"#],
-            ),
-            (
-                Gesture::CreateNode,
-                vec!["A", r#"{"v":[1.0,2.0,3.0,4.0,5.0,6.0,7.0,8.0]}"#],
-            ),
-            (
-                Gesture::Edit(bridge::Target::Node { id: "2".into() }),
-                vec!["name", "1"],
-            ),
-            (
-                Gesture::Edit(bridge::Target::Node { id: "1".into() }),
-                vec!["name", "null"],
-            ),
-            (
-                Gesture::Edit(bridge::Target::Node { id: "1".into() }),
-                vec!["", "1"],
-            ),
-            (Gesture::Delete(Selection::default()), vec![]),
-        ] {
-            assert!(
-                propose_fields(&stage, &graph, gesture, &fields).is_err(),
-                "{fields:?}"
-            );
-        }
-        assert_eq!(stage.revision(), revision);
-        assert_eq!(stage.len(), 1);
-        assert_eq!(graph.snapshot(), before);
-    }
-
-    #[test]
-    fn integer_bounds_and_trimmed_keys_match_for_creation_and_edits() {
-        let graph = graph(&["1"], &[]);
-        let edit = Gesture::Edit(bridge::Target::Node { id: "1".into() });
-        for number in [
-            "-9223372036854775809",
-            "9223372036854775808",
-            "18446744073709551616",
-        ] {
-            let raw = format!(r#"{{"key":[1,{number}]}}"#);
-            assert!(properties(&raw).unwrap_err().contains("64-bit"));
-            assert!(
-                propose_fields(&Stage::new(), &graph, edit.clone(), &["key", number])
-                    .unwrap_err()
-                    .contains("64-bit")
-            );
-        }
-
-        let map = properties(
-            r#"{
-            " low ": -9223372036854775808,
-            "high": 9223372036854775807,
-            "large": 1e30,
-            "escaped": "x\",18446744073709551616,\\",
-            "other": [1.0, 1.8446744073709552e19]
-        }"#,
-        )
-        .unwrap();
-        assert_eq!(map["low"], Value::Integer(i64::MIN));
-        assert_eq!(map["high"], Value::Integer(i64::MAX));
-        assert_eq!(map["large"], Value::Float(1e30));
-        assert_eq!(
-            map["escaped"],
-            Value::String("x\",18446744073709551616,\\".into())
-        );
-    }
-
-    #[test]
-    fn relationship_and_node_with_same_id_are_not_interchangeable() {
-        let graph = graph(&["1", "2"], &[("1", "1", "2")]);
-        let stage = Stage::new();
-        let edit = Gesture::Edit(bridge::Target::Relationship { id: "1".into() });
-        let mut stage = propose_fields(&stage, &graph, edit.clone(), &["weight", "42"]).unwrap();
-        assert!(matches!(
-            stage.changes().next(),
-            Some(Change::SetProperty {
-                target: Target::Relationship(ElementId::Stored(1)),
-                ..
-            })
-        ));
-        let node = Gesture::Delete(Selection::of_nodes(["1"]));
-        assert!(
-            propose(&stage, &graph, &node, &[])
-                .unwrap_err()
-                .contains("incident relationships first")
-        );
-        stage.push(Change::DeleteRelationship {
-            id: ElementId::Stored(1),
-        });
-        assert!(propose_fields(&stage, &graph, edit, &["weight", "1"]).is_err());
-        let result = propose(&stage, &graph, &node, &[]).unwrap();
-        assert!(matches!(
-            result.changes().last(),
-            Some(Change::DeleteNode {
-                id: ElementId::Stored(1),
-                detach: false
-            })
-        ));
-    }
-
-    #[test]
-    fn new_endpoint_and_edge_are_grouped_and_deleted_in_dependency_order() {
-        let stage = propose_fields(
-            &Stage::new(),
-            &GraphModel::new(),
-            Gesture::CreateNode,
-            &["Item, Featured", r#"{"name":"First"}"#],
-        )
-        .unwrap();
-        let first = graph(&["pending:1"], &[]);
-        let mut pair = propose_fields(
-            &stage,
-            &first,
-            connect("pending:1", None),
-            &["NEXT", "{}", "Item", r#"{"tags":["a","b"]}"#],
-        )
-        .unwrap();
-        assert_eq!(pair.len(), 3);
-        assert!(pair.group(1).is_some());
-        assert_eq!(pair.group(1), pair.group(2));
-        let plan = pair.compile();
-        assert_eq!(plan[2].bindings["start"], plan[0].creates.unwrap());
-        assert_eq!(plan[2].bindings["end"], plan[1].creates.unwrap());
-        assert!(pair.undo());
-        assert_eq!(pair.len(), 1);
-        assert!(pair.redo());
-        let hidden = Gesture::Delete(Selection::of_nodes(["pending:1"]));
-        assert!(propose(&pair, &first, &hidden, &[]).is_err());
-        let shown = graph(
-            &["pending:1", "pending:2"],
-            &[("pending:3", "pending:1", "pending:2")],
-        );
-        let delete = Gesture::Delete(Selection {
-            nodes: vec!["pending:2".into(), "pending:2".into()],
-            relationships: vec!["pending:3".into()],
-        });
-        let mut candidate = propose(&pair, &shown, &delete, &[]).unwrap();
-        assert_eq!(candidate.len(), 5);
-        assert_eq!(candidate.group(3), candidate.group(4));
-        assert_ne!(candidate.group(3), candidate.group(2));
-        assert!(candidate.checkpoint_by_default());
-        assert!(matches!(
-            candidate.changes().nth(3),
-            Some(Change::DeleteRelationship { .. })
-        ));
-        assert!(matches!(
-            candidate.changes().nth(4),
-            Some(Change::DeleteNode { detach: false, .. })
-        ));
-        assert!(candidate.undo());
-        assert_eq!(candidate.len(), 3);
-        assert!(candidate.redo());
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("canvas.rl");
-        drop(Session::create_writer(&RelateEngine, &path, true).unwrap());
-        let session = Session::open_snapshot(&RelateEngine, &Location::path(path))
-            .unwrap()
-            .enter_edit()
-            .unwrap();
-        let check = candidate
-            .validate(&session, RunOptions::default())
-            .wait()
-            .unwrap();
-        assert!(!check.blocked(), "{:?}", check.problems());
-        candidate
-            .commit(&session, true, RunOptions::default())
-            .wait()
-            .unwrap();
-        let remaining = session
-            .run(
-                "MATCH (n) RETURN n.name LIMIT 2",
-                Params::new(),
-                RunOptions::default(),
-            )
-            .wait()
-            .unwrap();
-        assert_eq!(remaining.rows, [[Value::String("First".into())]]);
-    }
-}
+mod tests;

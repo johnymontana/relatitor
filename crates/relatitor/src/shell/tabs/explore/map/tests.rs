@@ -5,6 +5,7 @@
 //! a temporary folder. A missing fixture skips with a message unless
 //! `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
 
+mod accessibility;
 mod brush;
 mod query;
 
@@ -392,7 +393,9 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
     assert_eq!(found[lisbon].caption, "Lisbon");
     // The side panel lists only the places in the filter.
     assert!(drawn("explore-map-top", cx));
-    shell.update(cx, |s, cx| s.select_map_place(id, lisbon, cx));
+    shell.update(cx, |s, cx| {
+        s.select_map_place(id, found[lisbon].id.clone(), cx)
+    });
     assert_eq!(
         selection(&shell, id, cx),
         Some(Selected::Node(found[lisbon].id.clone()))
@@ -824,6 +827,7 @@ fn lens_road_lines_join_the_cities_and_bend_one_way(cx: &mut TestAppContext) {
     let at = |id: &str| {
         labels
             .get(id)
+            .filter(|hit| hit.conflict.is_none())
             .map(|hit| hit.label)
             .or_else(|| found.iter().find(|p| p.id == id).map(|p| p.at))
     };
@@ -1158,6 +1162,123 @@ fn country_and_state_shading_in_both_themes(cx: &mut TestAppContext) {
                 .iter()
                 .any(|l| matches!(l.shape, OverlayShape::Dots(_)))
         }));
+    }
+}
+
+/// #693. A same-named state in Venezuela must not move a city in Spain.
+#[gpui::test]
+fn map_positions_keep_merida_and_its_roads_in_spain_until_previewed(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use relatitor_core::basemap::projection::{GeoBox, LonLat};
+    use relatitor_core::explore::filter::AreaFilter;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = copy_of("lens.rl") else {
+            return;
+        };
+        let before = std::fs::read(&path).unwrap();
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_lines(&shell, &path, cx);
+        pick_lines(&shell, id, "City -ROAD-> City", cx);
+        let cities = places(&shell, id, cx);
+        assert_eq!(cities.len(), 11);
+        assert!(cities.iter().all(|p| p.caption != "Gridtown"));
+        assert!(drawn("explore-map-not-mappable", cx));
+        let i = cities.iter().position(|p| p.id == "5").unwrap();
+        let stored = LonLat::new(-6.3437, 38.9161);
+        assert_eq!(cities[i].at, stored);
+        let preview = shell.read_with(cx, |s, _| {
+            s.explore.get(id).unwrap().map.matches.hits["5"].label
+        });
+        let map = shell.read_with(cx, |s, _| s.map_view(id)).unwrap();
+        let pairs = shell.read_with(cx, |s, _| s.map_line_pairs(id));
+        let iberia = GeoBox::new(-10., 36., 3., 44.);
+        let check = |on: bool, cx: &mut VisualTestContext| {
+            let at = if on { preview } else { stored };
+            let position = map_point(&shell, id, at, cx);
+            map.read_with(cx, |m, _| {
+                assert_eq!(m.fit_target().contains(preview), on);
+                let layers = m.overlays();
+                let OverlayShape::Arcs(arcs) = &layers[0].shape else {
+                    panic!("no roads")
+                };
+                let OverlayShape::Dots(dots) = &layers[1].shape else {
+                    panic!("no cities")
+                };
+                assert_eq!((dots[i].at, dots[i].area), (at, on));
+                assert_eq!(m.dot_at(position), Some((PLACES_LAYER.into(), i)));
+                assert_eq!(arcs.len(), 13);
+                for (arc, pair) in arcs.iter().zip(&pairs) {
+                    for (node, end) in [(&pair.from_id, arc.from), (&pair.to_id, arc.to)] {
+                        if node == "5" {
+                            assert_eq!(end, at);
+                        } else {
+                            assert!(iberia.contains(end));
+                        }
+                    }
+                }
+            });
+        };
+        check(false, cx);
+        let position = map_point(&shell, id, stored, cx);
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.run_until_parked();
+        assert!(drawn("explore-map-tooltip", cx));
+        let review = cx.debug_bounds("explore-area-matches").unwrap();
+        cx.simulate_click(review.center(), Modifiers::none());
+        cx.run_until_parked();
+        let panel = cx.debug_bounds("explore-map-side").unwrap();
+        for selector in ["Merida · #5 → Mérida, Venezuela", "explore-area-switch-0"] {
+            let bounds = cx.debug_bounds(selector).expect(selector);
+            assert!(panel.contains(&bounds.origin) && panel.contains(&bounds.bottom_right()));
+        }
+        press("tab space", cx);
+        check(true, cx);
+        for enabled in [true, false] {
+            let point = if enabled { preview } else { stored };
+            let position = map_point(&shell, id, point, cx);
+            cx.simulate_mouse_move(position, None, Modifiers::none());
+            cx.run_until_parked();
+            assert!(map.read_with(cx, |m, _| m.hovered().is_some()));
+            press("enter", cx);
+            check(!enabled, cx);
+            assert!(map.read_with(cx, |m, _| m.hovered().is_none()));
+            shell.read_with(cx, |s, _| {
+                let lens = &s.explore.get(id).unwrap().map;
+                assert_eq!((lens.hovered, lens.lines.hovered), (None, None));
+            });
+        }
+        press("enter", cx);
+        check(false, cx);
+
+        // Even with the preview enabled, the box and Table use the stored point.
+        press("space", cx);
+        check(true, cx);
+        let area = AreaFilter::Box {
+            property: "location".into(),
+            west: iberia.west,
+            south: iberia.south,
+            east: iberia.east,
+            north: iberia.north,
+        };
+        shell.update(cx, |s, cx| s.set_map_area(id, Some(area), cx).unwrap());
+        settle(&shell, cx, "the Iberian box", |s, _| s.map_settled(id));
+        assert_eq!(in_filter_names(&shell, id, cx).len(), 11);
+        check(true, cx);
+        assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+        settle(&shell, cx, "the City table", |s, cx| {
+            s.explore_lens_settled(id, cx)
+        });
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.explore_match_count(id, cx)),
+            Some(11)
+        );
+        assert!(
+            std::fs::read(&path).unwrap() == before,
+            "source bundle changed"
+        );
     }
 }
 

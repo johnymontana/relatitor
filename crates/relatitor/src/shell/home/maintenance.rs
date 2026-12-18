@@ -1,13 +1,18 @@
 //! Explicit maintenance of a fixed set of Fleet rows. Scanning, reading
 //! previews and running each confirmed operation are background work.
+mod ontology_targets;
+
 use super::{Shell, Tool};
 use crate::{
     shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
     theme::ActiveTheme,
     typography::{HEADING, SMALL},
-    ui::button::Button,
+    ui::{button::Button, tooltip::Tooltip},
 };
-use gpui::{AnyElement, AppContext as _, Context, PathPromptOptions, actions, div, prelude::*, px};
+use gpui::{
+    AnyElement, AppContext as _, Context, PathPromptOptions, Window, actions, div, prelude::*, px,
+};
+use ontology_targets::Targets;
 use relatitor_core::{
     fleet::{
         Row,
@@ -23,7 +28,9 @@ actions!(
         Maintenance,
         BackupSelected,
         CheckpointSelected,
-        CopyOntology
+        CopyOntology,
+        NextOntologyRemoval,
+        ToggleOntologyDiff
     ]
 );
 pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
@@ -51,37 +58,58 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
         "Copy an ontology to selected databases…",
         Fleet,
         MapsTo::Relate("db.ontology.set"),
+    ))?;
+    r.register(ActionEntry::new::<NextOntologyRemoval>(
+        "fleet.next_ontology_removal",
+        "Next removal in the ontology preview",
+        Fleet,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<ToggleOntologyDiff>(
+        "fleet.toggle_ontology_diff",
+        "Switch between ontology changes and the YAML line diff",
+        Fleet,
+        MapsTo::AppOnly,
     ))
 }
 
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
-    this.on_action(cx.listener(|s, _: &Maintenance, _, cx| s.maintain(None, cx)))
-        .on_action(cx.listener(|s, _: &BackupSelected, _, cx| s.maintain(Some(Choice::Backup), cx)))
-        .on_action(
-            cx.listener(|s, _: &CheckpointSelected, _, cx| {
-                s.maintain(Some(Choice::Checkpoint), cx)
-            }),
-        )
-        .on_action(cx.listener(|s, _: &CopyOntology, _, cx| s.maintain(Some(Choice::Ontology), cx)))
+    this.on_action(cx.listener(|s, _: &Maintenance, window, cx| s.maintain(None, window, cx)))
+        .on_action(cx.listener(|s, _: &BackupSelected, window, cx| {
+            s.maintain(Some(Choice::Simple(SimpleChoice::Backup)), window, cx)
+        }))
+        .on_action(cx.listener(|s, _: &CheckpointSelected, window, cx| {
+            s.maintain(Some(Choice::Simple(SimpleChoice::Checkpoint)), window, cx)
+        }))
+        .on_action(cx.listener(|s, _: &CopyOntology, window, cx| {
+            s.maintain(Some(Choice::Ontology), window, cx)
+        }))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Choice {
-    Backup,
-    Checkpoint,
+    Simple(SimpleChoice),
     Ontology,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SimpleChoice {
+    Backup,
+    Checkpoint,
+}
+
 impl Choice {
     fn title(self) -> &'static str {
         match self {
-            Self::Backup => "Back up",
-            Self::Checkpoint => "Checkpoint",
+            Self::Simple(SimpleChoice::Backup) => "Back up",
+            Self::Simple(SimpleChoice::Checkpoint) => "Checkpoint",
             Self::Ontology => "Copy ontology",
         }
     }
 }
 
 pub(super) struct Panel {
+    back: gpui::FocusHandle,
     rows: Vec<Row>,
     state: State,
 }
@@ -90,9 +118,17 @@ enum State {
     Choose(Option<String>),
     Selecting,
     Previewing,
-    Review(Choice, Vec<Entry>),
+    Review(Review),
     Running(Choice, Vec<Outcome>),
     Finished(Vec<Outcome>),
+}
+
+enum Review {
+    Simple {
+        choice: SimpleChoice,
+        entries: Vec<Entry>,
+    },
+    Ontology(Targets),
 }
 
 impl Shell {
@@ -114,7 +150,12 @@ impl Shell {
         }
     }
 
-    pub(super) fn maintain(&mut self, choice: Option<Choice>, cx: &mut Context<Self>) {
+    pub(super) fn maintain(
+        &mut self,
+        choice: Option<Choice>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.fleet.tool.is_none() {
             let rows = self.fleet.selected_contexts();
             if rows.is_empty() {
@@ -122,7 +163,12 @@ impl Shell {
                 cx.notify();
                 return;
             }
+            let back = cx.focus_handle();
+            if choice.is_none() {
+                window.focus(&back, cx);
+            }
             self.fleet.tool = Some(Tool::Maintenance(Box::new(Panel {
+                back,
                 rows,
                 state: State::Choose(None),
             })));
@@ -133,21 +179,21 @@ impl Shell {
             return;
         };
         panel.state = State::Selecting;
-        if choice == Choice::Checkpoint {
-            self.preview_maintenance(choice, None, cx);
+        if choice == Choice::Simple(SimpleChoice::Checkpoint) {
+            self.preview_maintenance(choice, None, window, cx);
             return;
         }
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: choice == Choice::Ontology,
-            directories: choice == Choice::Backup,
+            directories: choice == Choice::Simple(SimpleChoice::Backup),
             multiple: false,
             prompt: Some("Preview".into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let answer = chosen.await;
-            this.update(cx, |s, cx| {
+            this.update_in(cx, |s, window, cx| {
                 if let Ok(Ok(Some(paths))) = answer {
-                    s.preview_maintenance(choice, paths.into_iter().next(), cx);
+                    s.preview_maintenance(choice, paths.into_iter().next(), window, cx);
                 } else if let Some(batch) = s.batch() {
                     let message = match answer {
                         Ok(Err(e)) => Some(e.to_string()),
@@ -167,6 +213,7 @@ impl Shell {
         &mut self,
         choice: Choice,
         path: Option<PathBuf>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let busy = self.maintenance_use();
@@ -178,12 +225,13 @@ impl Shell {
             return;
         };
         let rows = panel.rows.clone();
+        let source = path.clone();
         panel.state = State::Previewing;
         cx.notify();
         let job = cx.background_spawn(async move {
             let action = match (choice, path) {
-                (Choice::Checkpoint, _) => Action::Checkpoint,
-                (Choice::Backup, Some(folder)) => Action::Backup(folder),
+                (Choice::Simple(SimpleChoice::Checkpoint), _) => Action::Checkpoint,
+                (Choice::Simple(SimpleChoice::Backup), Some(folder)) => Action::Backup(folder),
                 (Choice::Ontology, Some(file)) => {
                     Action::Ontology(Box::new(Document::from_file(&file).map_err(|issues| {
                         issues
@@ -195,14 +243,30 @@ impl Shell {
                 }
                 _ => return Err("Choose a path first.".to_string()),
             };
-            Ok(maintenance::preview(&rows, action, &settings, &busy))
+            let entries = maintenance::preview(&rows, action, &settings, &busy);
+            Ok((rows, entries))
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
-            this.update(cx, |s, cx| {
+            this.update_in(cx, |s, window, cx| {
+                let in_fleet = super::showing(s.route());
                 if let Some(panel) = s.batch() {
                     panel.state = match result {
-                        Ok(entries) => State::Review(choice, entries),
+                        Ok((rows, entries)) => match choice {
+                            Choice::Simple(choice) => {
+                                State::Review(Review::Simple { choice, entries })
+                            }
+                            Choice::Ontology => {
+                                let path = source.expect("ontology preview requires a source file");
+                                let focus = cx.focus_handle().tab_stop(true);
+                                if in_fleet {
+                                    window.focus(&focus, cx);
+                                }
+                                State::Review(Review::Ontology(Targets::new(
+                                    path, rows, entries, focus,
+                                )))
+                            }
+                        },
                         Err(reason) => State::Choose(Some(reason)),
                     };
                     cx.notify();
@@ -218,14 +282,20 @@ impl Shell {
             return;
         };
         let Some(panel) = self.batch() else { return };
-        let State::Review(choice, entries) = &mut panel.state else {
-            return;
+        let (choice, entries) = match &mut panel.state {
+            State::Review(Review::Simple { choice, entries })
+                if entries.iter().any(|entry| entry.skip_reason().is_none()) =>
+            {
+                (Choice::Simple(*choice), std::mem::take(entries))
+            }
+            State::Review(Review::Ontology(targets)) if targets.ready() > 0 => {
+                let (rows, entries) = targets.take();
+                panel.rows = rows;
+                (Choice::Ontology, entries)
+            }
+            _ => return,
         };
-        if entries.iter().all(|e| e.skip_reason().is_some()) {
-            return;
-        }
-        let entries = std::mem::take(entries);
-        panel.state = State::Running(*choice, Vec::new());
+        panel.state = State::Running(choice, Vec::new());
         cx.notify();
         cx.spawn(async move |this, cx| {
             for entry in entries {
@@ -275,7 +345,6 @@ impl Shell {
 
 impl Panel {
     pub(super) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
-        let theme = cx.theme().clone();
         let busy = matches!(
             self.state,
             State::Selecting | State::Previewing | State::Running(..)
@@ -288,8 +357,10 @@ impl Panel {
             .gap(px(8.))
             .child(
                 Button::new("maintenance-back", "Back")
+                    .track_focus(&self.back)
                     .disabled(busy)
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        window.focus(&s.fleet.list_focus, cx);
                         s.fleet.tool = None;
                         cx.notify();
                     })),
@@ -298,16 +369,15 @@ impl Panel {
         let message = match &self.state {
             State::Choose(reason) => {
                 for (key, choice) in [
-                    ("fleet-backup", Choice::Backup),
-                    ("fleet-checkpoint", Choice::Checkpoint),
+                    ("fleet-backup", Choice::Simple(SimpleChoice::Backup)),
+                    ("fleet-checkpoint", Choice::Simple(SimpleChoice::Checkpoint)),
                     ("fleet-ontology", Choice::Ontology),
                 ] {
-                    controls =
-                        controls.child(div().debug_selector(move || key.into()).child(
-                            Button::new(key, choice.title()).on_click(
-                                cx.listener(move |s, _, _, cx| s.maintain(Some(choice), cx)),
-                            ),
-                        ));
+                    controls = controls.child(div().debug_selector(move || key.into()).child(
+                        Button::new(key, choice.title()).on_click(cx.listener(
+                            move |s, _, window, cx| s.maintain(Some(choice), window, cx),
+                        )),
+                    ));
                 }
                 reason
                     .clone()
@@ -315,22 +385,37 @@ impl Panel {
             }
             State::Selecting => "Choose a path…".to_string(),
             State::Previewing => "Checking the selected databases…".to_string(),
-            State::Review(choice, entries) => {
-                let ready = entries.iter().filter(|e| e.skip_reason().is_none()).count();
-                controls = controls.child(
-                    div().debug_selector(|| "fleet-confirm".into()).child(
-                        Button::new(
-                            "fleet-confirm",
-                            format!("Confirm · {} ({ready})", choice.title()),
-                        )
-                        .disabled(ready == 0)
-                        .on_click(cx.listener(|s, _, _, cx| s.confirm_maintenance(cx))),
+            State::Review(review) => {
+                let (choice, ready, scope) = match review {
+                    Review::Simple { choice, entries } => (
+                        Choice::Simple(*choice),
+                        entries.iter().filter(|e| e.skip_reason().is_none()).count(),
+                        None,
                     ),
+                    Review::Ontology(targets) => (
+                        Choice::Ontology,
+                        targets.ready(),
+                        Some(targets.confirmation()),
+                    ),
+                };
+                let confirm = Button::new(
+                    "fleet-confirm",
+                    format!("Confirm · {} ({ready})", choice.title()),
+                )
+                .when_some(scope.clone(), Button::aria_label)
+                .disabled(ready == 0)
+                .on_click(cx.listener(|s, _, _, cx| s.confirm_maintenance(cx)));
+                controls = controls.child(
+                    div()
+                        .id("fleet-confirm-scope")
+                        .debug_selector(|| "fleet-confirm".into())
+                        .when_some(scope, |d, label| d.tooltip(Tooltip::text(label, None)))
+                        .child(confirm),
                 );
-                match choice{
-                    Choice::Backup=>"Check the output paths. Each copy will be verified against the source.",
-                    Choice::Checkpoint=>"Each database enters edit mode for one checkpoint. Its writer lease is released before the next.",
-                    Choice::Ontology=>"Review each diff. Confirmation saves the ontology document in edit mode. It leaves graph constraints unchanged."
+                match choice {
+                    Choice::Simple(SimpleChoice::Backup) => "Check the output paths. Each copy will be verified against the source.",
+                    Choice::Simple(SimpleChoice::Checkpoint) => "Each database enters edit mode for one checkpoint. Its writer lease is released before the next.",
+                    Choice::Ontology => "Confirm saves the document only to destinations marked Save. Each is checked again. Graph constraints stay unchanged.",
                 }.to_owned()
             }
             State::Running(choice, done) => format!(
@@ -352,6 +437,27 @@ impl Panel {
                     .count()
             ),
         };
+        let list = match &self.state {
+            State::Review(Review::Ontology(targets)) => targets.render(cx),
+            _ => self.list(cx),
+        };
+        SMALL
+            .apply(div())
+            .debug_selector(|| "fleet-maintenance".into())
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(controls)
+            .child(message)
+            .child(list)
+            .into_any_element()
+    }
+
+    fn list(&self, cx: &mut Context<Shell>) -> AnyElement {
+        let theme = cx.theme().clone();
         let mut list = div()
             .id("maintenance-list")
             .flex_1()
@@ -367,7 +473,7 @@ impl Panel {
                 .border_color(theme.line)
                 .child(row.path.display().to_string());
             match &self.state {
-                State::Review(choice, entries) => {
+                State::Review(Review::Simple { choice, entries }) => {
                     let entry = &entries[i];
                     if let Some(reason) = entry.skip_reason() {
                         item = item.child(
@@ -377,15 +483,8 @@ impl Panel {
                         );
                     } else if let Some(path) = entry.destination() {
                         item = item.child(format!("Back up to {}", path.display()));
-                    } else if let Some(review) = entry.review() {
-                        item = item.child(review.changes().join(" · ")).child(
-                            div()
-                                .p_2()
-                                .bg(theme.deep)
-                                .child(review.text_diff().to_owned()),
-                        );
                     } else {
-                        item = item.child(choice.title())
+                        item = item.child(Choice::Simple(*choice).title())
                     }
                 }
                 State::Running(_, results) | State::Finished(results) => {
@@ -404,17 +503,6 @@ impl Panel {
             }
             list = list.child(item);
         }
-        SMALL
-            .apply(div())
-            .debug_selector(|| "fleet-maintenance".into())
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .flex_1()
-            .min_h_0()
-            .child(controls)
-            .child(message)
-            .child(list)
-            .into_any_element()
+        list.into_any_element()
     }
 }

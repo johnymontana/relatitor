@@ -253,7 +253,7 @@ fn switching_to_system_and_running_show_databases_returns_rows(cx: &mut TestAppC
         !rows.rows.is_empty(),
         "SHOW DATABASES in system returns rows"
     );
-    let sent = shell.read_with(cx, |s, _| s.query.get(id).unwrap().last_request.clone());
+    let sent = shell.read_with(cx, |s, _| s.last_query_request(id).cloned());
     assert_eq!(sent.unwrap().options.namespace, Namespace::System);
 }
 
@@ -339,9 +339,7 @@ fn each_show_action_loads_its_statement_and_runs_it(cx: &mut TestAppContext) {
         assert_eq!(statement(&shell, id, cx), want);
         let rows = rows_of_last_run(&shell, id, cx);
         assert!(!rows.rows.is_empty(), "{want} returns rows");
-        let kind = shell.read_with(cx, |s, _| {
-            s.query.get(id).unwrap().last_request.as_ref().unwrap().kind
-        });
+        let kind = shell.read_with(cx, |s, _| s.last_query_request(id).unwrap().kind);
         assert_eq!(kind, RunKind::Run);
     }
 }

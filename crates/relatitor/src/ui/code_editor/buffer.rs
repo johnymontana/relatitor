@@ -176,34 +176,13 @@ impl EditorBuffer {
         self.select_to(self.next_boundary(self.cursor()));
     }
 
-    /// Up arrow: the same column on the line above, or the start of the text.
-    pub fn up(&mut self) {
-        let target = self.vertical(-1);
-        let goal = self.goal_column();
-        self.move_to(target);
-        self.goal = Some(goal);
-    }
-
-    /// Down arrow: the same column on the line below, or the end of the text.
-    pub fn down(&mut self) {
-        let target = self.vertical(1);
-        let goal = self.goal_column();
-        self.move_to(target);
-        self.goal = Some(goal);
-    }
-
-    pub fn select_up(&mut self) {
-        let target = self.vertical(-1);
-        let goal = self.goal_column();
-        self.select_to(target);
-        self.goal = Some(goal);
-    }
-
-    pub fn select_down(&mut self) {
-        let target = self.vertical(1);
-        let goal = self.goal_column();
-        self.select_to(target);
-        self.goal = Some(goal);
+    pub fn apply_vertical_target(&mut self, target: usize, goal: Option<usize>, select: bool) {
+        if select {
+            self.select_to(target);
+        } else {
+            self.move_to(target);
+        }
+        self.goal = goal;
     }
 
     /// Home: to the first character of the line that is not a space, or, from
@@ -391,19 +370,16 @@ impl EditorBuffer {
         self.text.encode_utf16().count()
     }
 
-    fn goal_column(&self) -> usize {
-        self.goal.unwrap_or_else(|| self.column_of(self.cursor()))
-    }
-
-    /// Where Up (`-1`) or Down (`1`) goes from the cursor.
-    fn vertical(&self, direction: isize) -> usize {
+    /// The target and saved column for Up (`-1`) or Down (`1`) across source lines.
+    pub fn logical_vertical_target(&self, direction: isize) -> (usize, usize) {
         let line = self.line_of(self.cursor());
-        let goal = self.goal_column();
-        match line.checked_add_signed(direction) {
+        let goal = self.goal.unwrap_or_else(|| self.column_of(self.cursor()));
+        let target = match line.checked_add_signed(direction) {
             Some(target) if target < self.line_count() => self.offset_at(target, goal),
             _ if direction < 0 => 0,
             _ => self.text.len(),
-        }
+        };
+        (target, goal)
     }
 
     fn home_target(&self) -> usize {

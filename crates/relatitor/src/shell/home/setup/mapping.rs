@@ -180,7 +180,7 @@ impl MappingSetup {
                 div()
                     .debug_selector(move || format!("fleet-claim-{i}"))
                     .child(
-                        Pill::new(("fleet-claim", i), name(field))
+                        Pill::new(("fleet-claim", i), field.qualified_name())
                             .tone(tone)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 let field = s.report.fields[i].clone();
@@ -264,19 +264,15 @@ impl MappingSetup {
     }
 }
 
-fn name(field: &Field) -> String {
-    format!("{}.{}", field.label, field.property)
-}
-
 fn path(claim: &Field, steps: &[Step]) -> String {
     CandidatePath {
-        from: name(claim),
+        from: claim.qualified_name(),
         steps: steps
             .iter()
             .map(|step| PathStep {
                 rel_type: step.rel_type.clone(),
                 forward: step.forward,
-                to: name(&step.source),
+                to: step.source.qualified_name(),
             })
             .collect(),
     }

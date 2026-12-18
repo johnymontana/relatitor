@@ -8,8 +8,9 @@
 //! it carries a status tone (ADR-0018). A notice from the settings store, such as
 //! the store being held by another process, comes first: while there is one, it
 //! is the message, with the warning icon and tone, ahead of any message set with
-//! [`StatusBar::set_message`] (issue #164). The shell reads the notice from its
-//! store when it starts, after each save and after a flush fails
+//! [`StatusBar::set_global_message`] or for one database (issue #164).
+//! The shell reads the notice from its store when it starts, after each save
+//! and after a flush fails
 //! ([`Shell::refresh_settings_notice`]), never while drawing. The right holds items, each a pill: the
 //! engine version first, then what other issues add through [`StatusBar::add_item`]
 //! (the `relate` CLI items of issue #88). An item may run a registered action when
@@ -27,7 +28,7 @@ use std::fmt;
 use gpui::{Context, ElementId, SharedString, div, prelude::*, px};
 use relatitor_core::cli::CliStatus;
 use relatitor_core::settings::{SettingsNotice, SettingsStore};
-use relatitor_core::shell::STATUS_BAR_HEIGHT;
+use relatitor_core::shell::{DatabaseId, NoticeId, Route, STATUS_BAR_HEIGHT, SessionNotices};
 
 use crate::icons::{Icon, icon};
 use crate::theme::ActiveTheme;
@@ -123,7 +124,7 @@ pub struct StatusMessage {
 /// What the status bar shows. See the module documentation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusBar {
-    message: Option<StatusMessage>,
+    notices: SessionNotices<StatusMessage>,
     settings_notice: Option<SettingsNotice>,
     items: Vec<StatusItem>,
 }
@@ -176,7 +177,7 @@ impl StatusBar {
     /// A bar with no message and the engine version item.
     pub fn new() -> Self {
         Self {
-            message: None,
+            notices: SessionNotices::default(),
             settings_notice: None,
             items: vec![StatusItem::new(ENGINE_ITEM, engine_label())],
         }
@@ -209,14 +210,18 @@ impl StatusBar {
         &self.items
     }
 
-    /// The message set with [`StatusBar::set_message`].
-    pub fn message(&self) -> Option<&StatusMessage> {
-        self.message.as_ref()
+    /// The latest message applicable to this route, behind any settings notice.
+    pub fn message(&self, route: &Route) -> Option<&StatusMessage> {
+        self.notices.message(route)
     }
 
-    /// Shows `message` on the left, or clears it.
-    pub fn set_message(&mut self, message: Option<StatusMessage>) {
-        self.message = message;
+    /// An app-wide event, such as rejecting a dropped path before opening a store.
+    pub fn set_global_message(&mut self, message: Option<StatusMessage>) {
+        self.notices.set_global(message);
+    }
+
+    pub(super) fn drop_for(&mut self, id: DatabaseId) {
+        self.notices.drop_for(id);
     }
 
     /// The settings store's notice the bar shows, if any.
@@ -230,24 +235,18 @@ impl StatusBar {
         self.settings_notice = notice;
     }
 
-    /// The message drawn on the left: the settings notice, with the warning icon
-    /// and tone, when there is one; otherwise the message set with
-    /// [`StatusBar::set_message`].
-    pub fn shown_message(&self) -> Option<StatusMessage> {
+    /// Settings notices take precedence in every scope.
+    pub fn shown_message(&self, route: &Route) -> Option<StatusMessage> {
         match &self.settings_notice {
-            Some(notice) => Some(StatusMessage {
-                text: notice.message().into(),
-                icon: Icon::Warning,
-                tone: PillTone::Warning,
-            }),
-            None => self.message.clone(),
+            Some(notice) => Some(StatusMessage::warning(notice.message())),
+            None => self.message(route).cloned(),
         }
     }
 
     /// The bar.
-    pub fn render(&self, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
+    pub fn render(&self, route: &Route, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let message = self.shown_message().map(|message| {
+        let message = self.shown_message(route).map(|message| {
             let colour = match message.tone {
                 PillTone::Neutral => theme.muted,
                 PillTone::Confirmed => theme.ok,
@@ -300,7 +299,51 @@ impl StatusBar {
     }
 }
 
+impl StatusMessage {
+    pub(super) fn warning(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into().into(),
+            icon: Icon::Warning,
+            tone: PillTone::Warning,
+        }
+    }
+}
+
 impl Shell {
+    /// Capture the operation before dispatching work. A later operation in
+    /// the same database supersedes this one even when replies arrive out of order.
+    pub(super) fn begin_notice(
+        &mut self,
+        id: DatabaseId,
+        cx: &mut Context<Self>,
+    ) -> Option<NoticeId> {
+        let op = self.status.notices.begin(id, self.route.workspace())?;
+        cx.notify();
+        Some(op)
+    }
+
+    pub(super) fn set_notice(
+        &mut self,
+        op: NoticeId,
+        message: Option<StatusMessage>,
+        cx: &mut Context<Self>,
+    ) {
+        self.status.notices.set(op, message);
+        cx.notify();
+    }
+
+    /// An immediate result, with no asynchronous work.
+    pub(super) fn session_message(
+        &mut self,
+        id: DatabaseId,
+        message: StatusMessage,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(op) = self.begin_notice(id, cx) {
+            self.set_notice(op, Some(message), cx);
+        }
+    }
+
     /// Reads the settings store's notice and shows it on the status bar, or
     /// clears it, redrawing only when it changed. With no store there is no
     /// notice. Reading the notice may read the store the first time, so this is

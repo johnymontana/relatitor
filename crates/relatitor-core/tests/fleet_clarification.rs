@@ -36,16 +36,16 @@ fn draft(docs: &Session, dest: &Session) -> Draft {
 }
 
 fn mapping() -> Mapping {
-    Mapping {
-        link: PathStep {
+    Mapping::new(
+        PathStep {
             rel_type: "ABOUT".into(),
             forward: false,
             to: "Note".into(),
         },
-        text: "text".into(),
-        citation: "citation".into(),
-        excerpt: "excerpt".into(),
-    }
+        "text".into(),
+        "citation".into(),
+        "excerpt".into(),
+    )
 }
 
 fn preview(draft: &Draft, session: &Session) -> Preview {
@@ -122,7 +122,10 @@ fn only_the_reviewed_note_and_link_commit_and_their_ids_are_inspectable() {
     assert!(!compiled[0].statement.contains(REFERENCE));
     assert!(!compiled[0].statement.contains(EXCERPT));
     assert_eq!(compiled[1].bindings["start"], compiled[0].creates.unwrap());
-    let ids = stage.commit(&editor, false, opts).wait().unwrap();
+    let ids = stage
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap();
     assert_eq!(ids.len(), 2);
     assert!(ids.iter().all(|result| result.created.is_some()));
     let rows = editor.run(
@@ -145,7 +148,12 @@ fn only_the_reviewed_note_and_link_commit_and_their_ids_are_inspectable() {
     assert_eq!(ontology(&editor), before);
     assert_eq!(one(&docs, DECISION), decision);
     assert!(!docs.is_editor());
-    assert!(stage.commit(&editor, false, opts).wait().is_err());
+    assert!(
+        stage
+            .commit(&editor, false, opts, None, None)
+            .wait()
+            .is_err()
+    );
     assert_eq!(one(&editor, NOTES), Value::Integer(2));
 }
 
@@ -155,6 +163,7 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
     let stores = store::agent_context(&temp.path().join("stores")).unwrap();
     let dest = open(&stores.coding);
     let review = preview(&draft(&open(&stores.docs), &dest), &dest);
+    let original = one(&dest, TASK);
     let editor = dest.enter_edit().unwrap();
     let mut stage = review.stage(&editor).wait().unwrap().unwrap();
     let opts = RunOptions::background();
@@ -163,7 +172,7 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
         assert!(stage.is_empty());
         assert!(
             stage
-                .commit(&editor, false, opts)
+                .commit(&editor, false, opts, None, None)
                 .wait()
                 .unwrap()
                 .is_empty()
@@ -176,7 +185,10 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
     assert!(stage.redo());
     assert_eq!(stage.len(), 2);
     stage.create_node(vec!["Note".into()], Map::new());
-    let mixed = stage.commit(&editor, false, opts).wait().unwrap_err();
+    let mixed = stage
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap_err();
     assert!(mixed.to_string().contains("on its own"));
     assert!(stage.undo());
     // Feed the same two typed changes to the transaction with a missing
@@ -191,7 +203,7 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
     // A missing endpoint may also produce an ontology warning.
     let report = broken.validate(&editor, opts).wait().unwrap();
     let failure = broken
-        .commit_reviewed(&editor, false, opts, Some(report))
+        .commit(&editor, false, opts, Some(report), None)
         .wait()
         .unwrap_err();
     assert_eq!(failure.index, Some(1), "{failure}");
@@ -199,10 +211,17 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
         failure.to_string().contains("target element was not found"),
         "{failure}"
     );
+    assert_eq!(one(&editor, NOTES), Value::Integer(1));
+    assert_eq!(one(&editor, TASK), original);
     stage.clear();
     assert!(!stage.undo());
     assert!(stage.is_empty());
     assert_eq!(one(&editor, NOTES), Value::Integer(1));
+    assert_eq!(
+        one(&editor, "MATCH ()-[r:ABOUT]->() RETURN count(r)"),
+        Value::Integer(1)
+    );
+    assert_eq!(one(&editor, TASK), original);
 }
 
 #[test]
@@ -221,13 +240,16 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
         assert_eq!(constraints, Value::String("keep_key".into()));
         let draft = draft(&open(&stores.docs), &reader);
         let vocab = draft.inspect(&reader).wait().unwrap().unwrap();
-        let mut map = mapping();
-        map.link = PathStep {
-            rel_type: "HAS_UPDATE".into(),
-            forward: true,
-            to: "Update".into(),
-        };
-        map.text = "guidance".into();
+        let map = Mapping::new(
+            PathStep {
+                rel_type: "HAS_UPDATE".into(),
+                forward: true,
+                to: "Update".into(),
+            },
+            "guidance".into(),
+            "citation".into(),
+            "excerpt".into(),
+        );
         assert!(vocab.validate(&map).is_err());
         let proposal = vocab.propose(&map).unwrap();
         let review = Review::new(vocab.original(), proposal.document().clone()).unwrap();
@@ -270,7 +292,10 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
             Value::Integer(0)
         );
         let stage = review.stage(&editor).wait().unwrap().unwrap();
-        stage.commit(&editor, false, opts).wait().unwrap();
+        stage
+            .commit(&editor, false, opts, None, None)
+            .wait()
+            .unwrap();
         assert_eq!(
             one(
                 &editor,
@@ -396,7 +421,7 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
         .wait()
         .unwrap()
         .unwrap()
-        .commit(&editor, false, opts)
+        .commit(&editor, false, opts, None, None)
         .wait()
         .unwrap();
     assert_eq!(
@@ -406,8 +431,12 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
     draft.wording = "Different guidance with the same reference.".into();
     let mut duplicate = preview(&draft, &editor);
     assert_eq!(duplicate.duplicates().count(), 1);
+    assert!(!duplicate.duplicates_reviewed());
+    assert!(duplicate.needs_duplicate_review());
     assert!(duplicate.stage(&editor).wait().is_err());
     duplicate.acknowledge_duplicates();
+    assert!(duplicate.duplicates_reviewed());
+    assert!(!duplicate.needs_duplicate_review());
     let mut stage = duplicate.stage(&editor).wait().unwrap().unwrap();
     assert!(stage.remove(1));
     let mut correction = Stage::new();
@@ -418,14 +447,22 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
         key: "excerpt".into(),
         value: Value::String("Changed.".into()),
     });
-    correction.commit(&editor, false, opts).wait().unwrap();
+    correction
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap();
     assert_eq!(
         duplicate.stage(&editor).wait().unwrap().unwrap_err(),
         Issue::Changed
     );
     assert!(stage.undo());
     assert_eq!(stage.len(), 2);
-    assert!(stage.commit(&editor, false, opts).wait().is_err());
+    assert!(
+        stage
+            .commit(&editor, false, opts, None, None)
+            .wait()
+            .is_err()
+    );
     assert_eq!(one(&editor, NOTES), Value::Integer(2));
     assert!(preview(&draft, &editor).stage(&editor).wait().is_err());
 }
@@ -451,13 +488,21 @@ fn wrong_replaced_ambiguous_and_missing_targets_are_refused() {
     let editor = dest.enter_edit().unwrap();
     let stage = review.stage(&editor).wait().unwrap().unwrap();
     let opts = RunOptions::background();
-    assert!(stage.commit(&other, false, opts).wait().is_err());
+    assert!(
+        stage
+            .commit(&other, false, opts, None, None)
+            .wait()
+            .is_err()
+    );
     let mut duplicate = Stage::new();
     duplicate.create_node(
         vec!["Task".into()],
         Map::from([("id".into(), Value::String("T-42".into()))]),
     );
-    duplicate.commit(&editor, false, opts).wait().unwrap();
+    duplicate
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap();
     assert_eq!(
         review.stage(&editor).wait().unwrap().unwrap_err(),
         Issue::Ambiguous
@@ -500,11 +545,15 @@ fn bad_directions_unknown_fields_and_stale_ontology_cannot_authorize_a_link() {
     let mut wrong = mapping();
     wrong.link.to = "Task".into();
     assert!(vocab.validate(&wrong).is_err());
-    let mut wrong = mapping();
-    wrong.excerpt = "other".into();
-    assert!(vocab.validate(&wrong).is_err());
-    wrong.excerpt = wrong.text.clone();
-    assert!(vocab.validate(&wrong).is_err());
+    for excerpt in ["other", "text", ""] {
+        let wrong = Mapping::new(
+            mapping().link,
+            "text".into(),
+            "citation".into(),
+            excerpt.into(),
+        );
+        assert!(vocab.validate(&wrong).is_err());
+    }
     let old = preview(&draft, &dest);
     let updated = ontology::Document::parse(
         TYPES.replace("A proposed project change.", "A revised definition."),
@@ -547,7 +596,7 @@ fn a_constraint_blocks_even_an_acknowledged_review() {
     assert!(report.blocked());
     assert!(
         stage
-            .commit_reviewed(&editor, false, opts, Some(report))
+            .commit(&editor, false, opts, Some(report), None)
             .wait()
             .is_err()
     );
@@ -566,8 +615,12 @@ fn observed_fields_work_without_an_ontology_and_warnings_belong_to_one_revision(
         );
         let reader = open(&path);
         let draft = draft(&open(&stores.docs), &reader);
-        let mut map = mapping();
-        map.excerpt = "quote".into();
+        let map = Mapping::new(
+            mapping().link,
+            "text".into(),
+            "citation".into(),
+            "quote".into(),
+        );
         let review = draft.preview(&reader, map).wait().unwrap().unwrap();
         let editor = reader.enter_edit().unwrap();
         let mut stage = review.stage(&editor).wait().unwrap().unwrap();
@@ -581,11 +634,16 @@ fn observed_fields_work_without_an_ontology_and_warnings_belong_to_one_revision(
                     .iter()
                     .any(|p| p.message.contains("quote"))
             );
-            assert!(stage.commit(&editor, false, opts).wait().is_err());
+            assert!(
+                stage
+                    .commit(&editor, false, opts, None, None)
+                    .wait()
+                    .is_err()
+            );
             assert!(stage.undo() && stage.redo());
             assert!(
                 stage
-                    .commit_reviewed(&editor, false, opts, Some(report))
+                    .commit(&editor, false, opts, Some(report), None)
                     .wait()
                     .is_err()
             );
@@ -594,7 +652,7 @@ fn observed_fields_work_without_an_ontology_and_warnings_belong_to_one_revision(
         }
         let accepted = stage.validate(&editor, opts).wait().unwrap();
         stage
-            .commit_reviewed(&editor, false, opts, Some(accepted))
+            .commit(&editor, false, opts, Some(accepted), None)
             .wait()
             .unwrap();
         assert_eq!(one(&editor, NOTES), Value::Integer(2));

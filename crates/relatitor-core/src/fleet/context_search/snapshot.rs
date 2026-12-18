@@ -21,13 +21,19 @@ use crate::{
     session::{CancelToken, RunOptions, Session, SessionError},
 };
 
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Initial(Option<(&'a meaning::Scan, usize)>),
+    SelectedFields,
+}
+
 pub(super) fn read(
     session: &Session,
     cancel: &CancelToken,
     target: &Target,
     text: &str,
     settings: Option<&Path>,
-    scan: Option<(&meaning::Scan, usize)>,
+    scope: Scope<'_>,
 ) -> Result<Report, SessionError> {
     let origin = Origin::capture(session, settings).map_err(|_| SessionError::Unsupported {
         message: "The selected database cannot be verified.".into(),
@@ -50,32 +56,85 @@ pub(super) fn read(
             .err()
     });
     let valid = target.mapping.as_ref().filter(|_| mapping_issue.is_none());
-    let meaning = match scan {
-        Some((scan, i)) => scan.in_snapshot(i, session, &origin, &catalog, document, cancel),
-        None => Err(meaning::Issue::NotRequested),
+    let meaning = match scope {
+        Scope::Initial(Some((scan, i))) => {
+            scan.in_snapshot(i, session, &origin, &catalog, document, cancel)
+        }
+        _ => Err(meaning::Issue::NotRequested),
     };
     let mut report = Report {
         origin,
         hits: Vec::new(),
         text: Vec::new(),
         omitted: Vec::new(),
+        vector_indexes: meaning::declared_indexes(&catalog).len(),
         meaning,
-        partial: mapping.is_err() || mapping_issue.is_some(),
+        limited: mapping.is_err() || mapping_issue.is_some(),
+        partial: false,
+        applied_mapping: valid.cloned(),
         mapping,
         mapping_issue,
     };
 
-    let mut found = report.text_matches(session, cancel, &catalog, target, valid, text)?;
+    let fields = catalog
+        .labels
+        .iter()
+        .flat_map(|label| {
+            label
+                .properties
+                .iter()
+                .filter(|p| base_types(&p.types).contains(&"STRING"))
+                .map(|p| Field::new(&label.name, &p.name))
+        })
+        .collect::<Vec<_>>();
+    let sources = match scope {
+        Scope::Initial(_) => sources(&catalog, &target.fields, valid, &fields),
+        Scope::SelectedFields => target.fields.iter().map(scan).collect(),
+    };
+    let mut found = report.text_matches(session, cancel, &fields, sources, text)?;
     report.semantic_matches(&mut found);
     for candidate in found {
+        let hit = candidate.into_hit(session, cancel, &report, target, text)?;
+        report.limited |=
+            hit.trace.truncated || hit.trace.neighbours_truncated || hit.graph_error.is_some();
+        report.hits.push(hit);
+    }
+    report.omitted = fields;
+    report.update_coverage();
+    Ok(report)
+}
+
+fn passage(record: &Record, target: &Target, text: &str) -> String {
+    record
+        .wording_property(&target.fields)
+        .and_then(|key| record.text(key))
+        .map(|s| search::snippet(s, text, search::SNIPPET_WIDTH))
+        .unwrap_or_else(|| format!("#{}", record.node.id))
+}
+
+struct Candidate {
+    node: Node,
+    reasons: Vec<Reason>,
+    passage: Option<String>,
+}
+
+impl Candidate {
+    fn into_hit(
+        self,
+        session: &Session,
+        cancel: &CancelToken,
+        report: &Report,
+        target: &Target,
+        text: &str,
+    ) -> Result<Hit, SessionError> {
         if cancel.is_cancelled() {
             return Err(SessionError::Cancelled);
         }
         let (trace, graph_error) = match wait(
             evidence::trace_candidate(
                 session,
-                candidate.node.clone(),
-                valid.cloned(),
+                self.node.clone(),
+                report.applied_mapping.clone(),
                 report
                     .mapping_issue
                     .clone()
@@ -86,52 +145,22 @@ pub(super) fn read(
             Ok(trace) => (trace, None),
             Err(SessionError::Cancelled) => return Err(SessionError::Cancelled),
             Err(e) => (
-                Trace {
-                    location: session.store().location.clone(),
-                    hit: Record::new(candidate.node, None),
-                    paths: Vec::new(),
-                    truncated: false,
-                    neighbours: Vec::new(),
-                    neighbours_truncated: false,
-                    mapping_issue: None,
-                },
+                Trace::record_only(session.store().location.clone(), self.node),
                 Some(e.to_string()),
             ),
         };
-        report.partial |= trace.truncated || trace.neighbours_truncated || graph_error.is_some();
-        report.hits.push(Hit {
+
+        Ok(Hit {
             context: target.row.context_name(),
             origin: report.origin.clone(),
-            passage: candidate
+            passage: self
                 .passage
                 .unwrap_or_else(|| passage(&trace.hit, target, text)),
-            reasons: candidate.reasons,
+            reasons: self.reasons,
             trace,
             graph_error,
-        });
+        })
     }
-    Ok(report)
-}
-
-fn passage(record: &Record, target: &Target, text: &str) -> String {
-    let chosen = record
-        .field
-        .iter()
-        .chain(&target.fields)
-        .filter(|f| record.node.labels.contains(&f.label))
-        .map(|f| f.property.as_str());
-    chosen
-        .chain(["text", "body", "content", "summary", "result"])
-        .chain(search::NAME_LIKE)
-        .find_map(|key| record.text(key))
-        .map(|s| search::snippet(s, text, search::SNIPPET_WIDTH))
-        .unwrap_or_else(|| format!("#{}", record.node.id))
-}
-
-struct Candidate {
-    node: Node,
-    reasons: Vec<Reason>,
-    passage: Option<String>,
 }
 
 fn add(found: &mut Vec<Candidate>, node: Node, reason: Reason, passage: Option<String>) {
@@ -151,17 +180,17 @@ impl Report {
         let indexes = match &self.meaning {
             Ok(indexes) => indexes,
             Err(issue) => {
-                self.partial |= *issue != meaning::Issue::NotRequested;
+                self.limited |= *issue != meaning::Issue::NotRequested;
                 return;
             }
         };
         for index in indexes {
             let (Some(model), meaning::State::Complete(hits)) = (index.model(), &index.state)
             else {
-                self.partial = true;
+                self.limited = true;
                 continue;
             };
-            self.partial |= hits.len() >= DEFAULT_NEIGHBOURS;
+            self.limited |= hits.len() >= DEFAULT_NEIGHBOURS;
             for (i, hit) in hits.iter().enumerate() {
                 add(
                     found,
@@ -182,101 +211,89 @@ impl Report {
         &mut self,
         session: &Session,
         cancel: &CancelToken,
-        catalog: &Catalog,
-        target: &Target,
-        valid: Option<&Mapping>,
+        fields: &[Field],
+        sources: Vec<SearchSource>,
         text: &str,
     ) -> Result<Vec<Candidate>, SessionError> {
         let mut found = Vec::new();
-        let fields = catalog
-            .labels
-            .iter()
-            .flat_map(|label| {
-                label
-                    .properties
-                    .iter()
-                    .filter(|p| base_types(&p.types).contains(&"STRING"))
-                    .map(|p| Field::new(&label.name, &p.name))
-            })
-            .collect::<Vec<_>>();
-        let sources = sources(catalog, &target.fields, valid, &fields);
-        self.partial |= sources.len() > MAX_TEXT_READS;
+        self.limited |= sources.len() > MAX_TEXT_READS;
         for source in sources.into_iter().take(MAX_TEXT_READS) {
-            if cancel.is_cancelled() {
-                return Err(SessionError::Cancelled);
-            }
-            let (plan, limit) = match &source {
-                SearchSource::Index(i) => (SearchPlan::Fulltext(vec![i.clone()]), HITS_PER_INDEX),
-                SearchSource::Scan(s) => (SearchPlan::Contains(vec![s.clone()]), FALLBACK_HITS),
-            };
-            // One plan per source preserves separate reasons and partial results.
-            let mut read = TextRead {
-                source,
-                limit,
-                matches: Ok(0),
-                capped: false,
-            };
-            if matches!(&read.source, SearchSource::Scan(_))
-                && !fields.iter().any(|f| covers(&read.source, f))
-            {
-                read.matches = Err("No observed string values in this field.".into());
-            } else {
-                let result = wait(
-                    search::search_nodes(
-                        session,
-                        plan,
-                        text.into(),
-                        Default::default(),
-                        RunOptions::background(),
-                    ),
-                    cancel,
+            let (read, hits, limited) = read_source(session, cancel, fields, source, text)?;
+            self.limited |= limited;
+            for hit in hits {
+                add(
+                    &mut found,
+                    hit.node,
+                    Reason::Text {
+                        field: Field::new(&hit.label, &hit.property),
+                        index: hit.index,
+                        score: hit.score,
+                    },
+                    Some(hit.snippet),
                 );
-                match result {
-                    Err(SessionError::Cancelled) => return Err(SessionError::Cancelled),
-                    Err(e) => read.matches = Err(e.to_string()),
-                    Ok(result) => {
-                        read.capped = result.capped;
-                        let mut count = 0;
-                        for hit in result.hits {
-                            // The shared CONTAINS scan also casts non-strings.
-                            // A mixed field contributes only its actual text.
-                            if !matches!(
-                                hit.node.properties.get(&hit.property),
-                                Some(Value::String(_))
-                            ) {
-                                self.partial = true;
-                                continue;
-                            }
-                            count += 1;
-                            add(
-                                &mut found,
-                                hit.node,
-                                Reason::Text {
-                                    field: Field::new(&hit.label, &hit.property),
-                                    index: hit.index,
-                                    score: hit.score,
-                                },
-                                Some(hit.snippet),
-                            );
-                        }
-                        read.matches = Ok(count);
-                    }
-                }
             }
-            self.partial |= read.matches.is_err() || read.capped;
             self.text.push(read);
         }
-        self.omitted = fields
-            .into_iter()
-            .filter(|field| {
-                !self
-                    .text
-                    .iter()
-                    .any(|r| r.matches.is_ok() && covers(&r.source, field))
-            })
-            .collect();
-        self.partial |= !self.omitted.is_empty() || self.text.is_empty();
         Ok(found)
+    }
+}
+
+fn read_source(
+    session: &Session,
+    cancel: &CancelToken,
+    fields: &[Field],
+    source: SearchSource,
+    text: &str,
+) -> Result<(TextRead, Vec<search::NodeHit>, bool), SessionError> {
+    if cancel.is_cancelled() {
+        return Err(SessionError::Cancelled);
+    }
+    let (plan, limit) = match &source {
+        SearchSource::Index(i) => (SearchPlan::Fulltext(vec![i.clone()]), HITS_PER_INDEX),
+        SearchSource::Scan(s) => (SearchPlan::Contains(vec![s.clone()]), FALLBACK_HITS),
+    };
+    // One plan per source preserves separate reasons and partial results.
+    let mut read = TextRead {
+        source,
+        limit,
+        matches: Ok(0),
+        capped: false,
+    };
+    if matches!(&read.source, SearchSource::Scan(_))
+        && !fields.iter().any(|f| covers(&read.source, f))
+    {
+        read.matches = Err("No observed string values in this field.".into());
+        return Ok((read, vec![], false));
+    }
+    match wait(
+        search::search_nodes(
+            session,
+            plan,
+            text.into(),
+            Default::default(),
+            RunOptions::background(),
+        ),
+        cancel,
+    ) {
+        Err(SessionError::Cancelled) => Err(SessionError::Cancelled),
+        Err(e) => {
+            read.matches = Err(e.to_string());
+            Ok((read, vec![], false))
+        }
+        Ok(mut result) => {
+            read.capped = result.capped;
+            // CONTAINS also casts non-strings. Keep actual text only.
+            let total = result.hits.len();
+            result.hits.retain(|hit| {
+                matches!(
+                    hit.node.properties.get(&hit.property),
+                    Some(Value::String(_))
+                )
+            });
+            read.matches = Ok(result.hits.len());
+            let limited = total != result.hits.len();
+            Ok((read, result.hits, limited))
+        }
     }
 }
 
@@ -331,7 +348,7 @@ fn scan(field: &Field) -> SearchSource {
     })
 }
 
-fn covers(source: &SearchSource, field: &Field) -> bool {
+pub(super) fn covers(source: &SearchSource, field: &Field) -> bool {
     match source {
         SearchSource::Scan(s) => s.label == field.label && s.property == field.property,
         SearchSource::Index(i) => {
@@ -382,16 +399,12 @@ fn one_record_keeps_each_models_own_rank_and_score_in_discovery_order() {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/support/store.rs"]
-mod store;
-
-#[cfg(test)]
 mod tests {
     use std::sync::mpsc;
 
     use super::*;
     use crate::{
-        engine::{RelateEngine, recording},
+        engine::{RelateEngine, recording, seed},
         fleet::{Registry, Sources},
         model::{Embedding, RecordedClient, RecordedReply, RecordedRequest, Usage},
         session::Location,
@@ -410,8 +423,58 @@ mod tests {
 
     fn write(path: &Path, script: &str) {
         let db = relate::Database::open(path.to_str().unwrap()).unwrap();
-        store::run_script(&mut db.connect().unwrap(), script).unwrap();
+        seed::run_script(&mut db.connect().unwrap(), script).unwrap();
         db.checkpoint().unwrap();
+    }
+
+    #[test]
+    fn identifier_search_reads_only_the_requested_fields_and_reports_a_disappeared_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("coding.rl");
+        write(&path, "CREATE (:Task {title:'T-42', id:'T-42'})");
+        let row = Registry::default()
+            .scan(&Sources {
+                recents: vec![path],
+                ..Default::default()
+            })
+            .rows
+            .remove(0);
+        let (tx, calls) = mpsc::channel();
+        let session = Session::open_snapshot(
+            &recording::RecordingEngine(tx, None),
+            &Location::path(&row.path),
+        )
+        .unwrap();
+        let target = Target {
+            row,
+            mapping: None,
+            fields: vec![Field::new("Task", "id"), Field::new("Task", "gone")],
+        };
+        let report = read(
+            &session,
+            &CancelToken::new(),
+            &target,
+            "T-42",
+            None,
+            Scope::SelectedFields,
+        )
+        .unwrap();
+        assert_eq!(report.text.len(), 2);
+        assert_eq!(report.text[0].matches, Ok(1));
+        assert_eq!(report.text[0].limit, FALLBACK_HITS);
+        assert!(report.text[1].matches.is_err());
+        assert!(report.partial);
+        assert!(
+            matches!(&report.hits[0].reasons[..], [Reason::Text {field, ..}] if *field == target.fields[0])
+        );
+        let scans = calls
+            .try_iter()
+            .filter(|(s, _)| s.contains("CONTAINS"))
+            .collect::<Vec<_>>();
+        assert_eq!(scans.len(), 1);
+        assert!(!scans[0].0.contains("T-42"));
+        assert!(scans[0].0.contains('$'));
+        assert!(scans[0].1.timeout.is_some());
     }
 
     fn recorded_search(
@@ -421,11 +484,14 @@ mod tests {
     ) -> (Report, Vec<String>) {
         let temp = tempfile::tempdir().unwrap();
         let docs = temp.path().join("docs");
-        store::build_store(
-            &store::repository_root().join("fixtures/src"),
-            "agent-context/docs.cypher",
-            Some("agent-context/docs.yaml"),
+        seed::build(
             &docs,
+            "agent-context/docs.cypher",
+            include_str!("../../../../../fixtures/src/agent-context/docs.cypher"),
+            Some((
+                "agent-context/docs.yaml",
+                include_str!("../../../../../fixtures/src/agent-context/docs.yaml"),
+            )),
         )
         .unwrap();
         let docs = docs.canonicalize().unwrap();
@@ -477,7 +543,7 @@ mod tests {
                 1,
             );
             let client = RecordedClient::new([RecordedReply::Embedding(Embedding {
-                vector: store::AGENT_VECTOR.to_vec(),
+                vector: vec![0.5, 1., 0.5, -0.5],
                 usage: Usage::default(),
             })]);
             let scan = plan
@@ -505,7 +571,7 @@ mod tests {
             &target,
             EXCERPT,
             None,
-            scan.as_ref().map(|scan| (scan, 0)),
+            Scope::Initial(scan.as_ref().map(|scan| (scan, 0))),
         )
         .unwrap();
         (
@@ -525,6 +591,14 @@ mod tests {
                 "{statement}"
             );
         }
+    }
+
+    #[test]
+    fn passages_first_shows_declared_indexes_without_checking_meaning() {
+        let (report, calls) = recorded_search(None, false, false);
+        assert_eq!(report.vector_indexes, 1);
+        assert!(matches!(report.meaning, Err(meaning::Issue::NotRequested)));
+        assert_metadata_count(&calls, 0);
     }
 
     #[test]

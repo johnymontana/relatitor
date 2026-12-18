@@ -60,6 +60,7 @@ pub struct Switch {
     id: ElementId,
     on: bool,
     label: Option<SharedString>,
+    accessible: Option<(SharedString, SharedString)>,
     disabled: bool,
     preview: Option<Interaction>,
     on_change: Option<ChangeHandler>,
@@ -71,6 +72,7 @@ impl Switch {
             id: id.into(),
             on,
             label: None,
+            accessible: None,
             disabled: false,
             preview: None,
             on_change: None,
@@ -80,6 +82,17 @@ impl Switch {
     /// Text after the switch, part of the control.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// Expose a stable identifier and a full name when the visible label
+    /// sits beside the switch or is shared by several rows.
+    pub fn accessible(
+        mut self,
+        id: impl Into<SharedString>,
+        name: impl Into<SharedString>,
+    ) -> Self {
+        self.accessible = Some((id.into(), name.into()));
         self
     }
 
@@ -139,7 +152,10 @@ impl RenderOnce for Switch {
         let control = BODY
             .apply(div().id(self.id))
             .role(gpui::Role::Switch)
-            .when_some(self.label.clone(), |el, label| el.aria_label(label))
+            .map(|el| match self.accessible {
+                Some((id, name)) => el.accessibility_id(id).aria_label(name),
+                None => el.when_some(self.label.clone(), |el, label| el.aria_label(label)),
+            })
             .aria_toggled(if on {
                 gpui::Toggled::True
             } else {

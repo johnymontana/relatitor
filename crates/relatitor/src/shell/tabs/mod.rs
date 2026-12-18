@@ -25,8 +25,8 @@ pub(super) use explore::{ExploreTabs, register_actions as register_explore_actio
 pub(super) use explore::{on_map_actions, register_map_actions};
 pub(super) use operate::{
     BackUp as OperateBackUp, Extensions as OperateExtensions, Import as OperateImport,
-    Neo4jSync as OperateSync, OperateTabs, Serve as OperateServe, ServePanels,
-    register_actions as register_operate_actions,
+    JumpToSection, Neo4jSync as OperateSync, OperateTabs, Serve as OperateServe, ServePanels,
+    prepare as prepare_operate, register_actions as register_operate_actions, register_navigation,
 };
 pub(super) use overview::ensure_catalog;
 pub(super) use overview::{
@@ -38,7 +38,7 @@ pub(super) use schema::{SchemaTabs, prepare as prepare_schema};
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use relatitor_core::session::SessionError;
-use relatitor_core::shell::{DatabaseTab, OpenDatabase, OpenState};
+use relatitor_core::shell::{DatabaseTab, OpenDatabase, OpenState, RAIL_WIDTH};
 
 use super::Shell;
 use super::pages::{arrives, placeholder, tab_icon};
@@ -49,6 +49,15 @@ use crate::ui::progress::InlineProgress;
 pub(super) use query::{
     QueryTabs, prepare as prepare_query, register_actions as register_query_actions,
 };
+
+/// The width of the space between the rail and the panels, where the tab
+/// draws, from the shell's own panel widths. The panels' borders are inside
+/// their widths.
+fn centre_width(shell: &Shell, window: &Window) -> f32 {
+    let (sidebar, right) = shell.panel_widths(f32::from(window.viewport_size().width));
+    let panels = sidebar.unwrap_or(0.) + right.map_or(0., |(_, width)| width);
+    (f32::from(window.viewport_size().width) - RAIL_WIDTH - panels).max(0.)
+}
 
 /// The content of `tab` for the database showing, or the state it is in.
 pub fn content(
@@ -274,27 +283,22 @@ fn not_built(tab: DatabaseTab) -> AnyElement {
     )
 }
 
-/// The database's graph surface showing `tab`'s graph, if the database showing
-/// has one with nodes in it; otherwise `empty`. A surface drawn here is recorded
-/// for the frame, so that the shell can hide the ones it leaves out
-/// ([`super::GraphSurfaces::end_frame`]).
+/// Mount the eligible surface only after it holds this tab's model.
+/// Mark it drawn so the shell hides only the other surfaces at frame end.
 fn graph_or(shell: &Shell, tab: DatabaseTab, empty: impl FnOnce() -> AnyElement) -> AnyElement {
     let surface = shell.route().workspace().active().and_then(|db| {
-        let has_nodes = db.graph(tab).is_some_and(|model| !model.nodes().is_empty());
-        let surface = shell.surfaces.get(db.id())?;
-        let editing = tab == DatabaseTab::Query && shell.edits.stage(db.id()).is_some();
-        ((has_nodes || editing) && shell.surfaces.tab_of(db.id()) == Some(tab))
-            .then(|| (db.id(), surface.clone()))
+        shell.eligible_graph(db)?;
+        if db.tab() != tab || shell.surfaces.tab_of(db.id()) != Some(tab) {
+            return None;
+        }
+        shell.surfaces.surface_for_frame(db.id())
     });
     match surface {
-        Some((id, surface)) => {
-            shell.surfaces.mark_drawn(id);
-            div()
-                .debug_selector(|| "graph-slot".into())
-                .size_full()
-                .child(surface)
-                .into_any_element()
-        }
+        Some(surface) => div()
+            .debug_selector(|| "graph-slot".into())
+            .size_full()
+            .child(surface)
+            .into_any_element(),
         None => empty(),
     }
 }

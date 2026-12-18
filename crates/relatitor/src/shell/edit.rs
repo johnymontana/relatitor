@@ -4,34 +4,79 @@
 pub(super) mod bulk;
 pub(super) mod canvas;
 pub(super) mod convert;
+mod impact;
 pub(super) mod review;
 pub(super) mod validation;
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use gpui::{AppContext as _, Context, Task, actions, div, prelude::*, px};
+use gpui::{AppContext as _, Context, InteractiveElement, Task, actions, div, prelude::*, px};
 use relatitor_core::edit::Stage;
-use relatitor_core::session::SessionError;
-use relatitor_core::shell::{DatabaseId, Mode, OpenState, Scope};
+use relatitor_core::session::{SessionError, Store};
+use relatitor_core::shell::{DatabaseId, Mode, OpenDatabase, OpenState, Scope};
 
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use super::{Shell, StatusMessage};
-use crate::icons::Icon;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::button::Button;
-use crate::ui::pill::PillTone;
+use crate::ui::popover::{Popover, popover_panel};
 
-actions!(database, [ToggleEdit, NextEditProblem]);
+actions!(database, [ToggleEdit, NextEditProblem, PreviousEditProblem]);
 
-pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
+pub(super) fn on_actions<E: InteractiveElement>(
+    this: E,
+    shell: &Shell,
+    cx: &mut Context<Shell>,
+) -> E {
+    let this = this
+        .on_action(cx.listener(|shell, _: &NextEditProblem, _, cx| shell.move_edit_problem(1, cx)))
+        .on_action(
+            cx.listener(|shell, _: &PreviousEditProblem, _, cx| shell.move_edit_problem(-1, cx)),
+        )
+        .on_action(
+            cx.listener(|shell, _: &convert::ConvertDates, _, cx| shell.convert_time_dates(cx)),
+        )
+        .on_action(cx.listener(|shell, _: &ToggleEdit, _, cx| shell.toggle_edit(cx)))
+        .on_action(cx.listener(|shell, _: &bulk::BulkSelection, _, cx| shell.open_bulk(false, cx)))
+        .on_action(cx.listener(|shell, _: &bulk::BulkFilter, _, cx| shell.open_bulk(true, cx)));
+    let this = review::on_actions(this, cx);
+    let this = review::committed::on_actions(this, shell, cx);
+    review::recovery::on_actions(this, shell, cx)
+        .on_action(cx.listener(|s, _: &canvas::CreateGraphNode, w, cx| {
+            s.canvas_action(canvas::Command::Create, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::DrawRelationship, w, cx| {
+            s.canvas_action(canvas::Command::Draw, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::ConnectNodes, w, cx| {
+            s.canvas_action(canvas::Command::Connect, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::EditGraphElement, w, cx| {
+            s.canvas_action(canvas::Command::Edit, w, cx)
+        }))
+        .on_action(cx.listener(|s, _: &canvas::DeleteGraphElements, w, cx| {
+            s.canvas_action(canvas::Command::Delete, w, cx)
+        }))
+}
+
+pub fn register_problem_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
     registry.register(ActionEntry::new::<NextEditProblem>(
         "database.next_edit_problem",
         "Show the next staged edit problem",
         ActionScope::Database,
         MapsTo::AppOnly,
     ))?;
+    registry.register(ActionEntry::new::<PreviousEditProblem>(
+        "database.previous_edit_problem",
+        "Show the previous staged edit problem",
+        ActionScope::Database,
+        MapsTo::AppOnly,
+    ))
+}
+
+pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryError> {
     registry.register(ActionEntry::new::<ToggleEdit>(
         "database.toggle_edit",
         "Enter or leave edit mode",
@@ -58,6 +103,23 @@ struct Lease {
     conversion: Option<convert::Panel>,
 }
 
+pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
+    if shell.route.scope() != Scope::Database || shell.vault_help != shell.workspace().active_id() {
+        shell.vault_help = None;
+    }
+    let Some(db) = shell.route.workspace().active() else {
+        return;
+    };
+    if shell.edits.stage(db.id()).is_none() {
+        return;
+    }
+    let options = shell.ask_guardrails(db.id()).run_options();
+    if let Some(lease) = shell.edits.0.get_mut(&db.id()) {
+        bulk::prepare(lease, db, options, cx);
+        review::prepare(lease, db, options, cx);
+    }
+}
+
 impl EditModes {
     pub(super) fn stage(&self, id: DatabaseId) -> Option<&Stage> {
         self.0.get(&id).map(|lease| &lease.stage)
@@ -67,7 +129,7 @@ impl EditModes {
     pub(super) fn stage_mut(&mut self, id: DatabaseId) -> Option<&mut Stage> {
         self.0
             .get_mut(&id)
-            .filter(|lease| !lease.review.busy)
+            .filter(|lease| !lease.review.busy())
             .map(|lease| &mut lease.stage)
     }
 
@@ -77,26 +139,26 @@ impl EditModes {
 }
 
 impl Shell {
-    pub(super) fn edit_warning(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
-        self.update_status_bar(cx, |bar| {
-            bar.set_message(Some(StatusMessage {
-                text: message.into().into(),
-                icon: Icon::Warning,
-                tone: PillTone::Warning,
-            }));
-        });
+    pub(super) fn edit_warning(
+        &mut self,
+        id: DatabaseId,
+        message: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.session_message(id, StatusMessage::warning(message), cx);
     }
 
     /// Called by Leave, Release and Close. An idle invitation never bypasses
     /// the same check as leaving from the header.
     pub(super) fn can_leave_edit(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
         if self.edits.busy(id) {
-            self.edit_warning("Wait for the current edit to finish.", cx);
+            self.edit_warning(id, "Wait for the current edit to finish.", cx);
             return false;
         }
         if self.edits.stage(id).is_some_and(|stage| !stage.is_empty()) {
             self.activate_database(id, cx);
             self.edit_warning(
+                id,
                 "Commit or discard the staged changes before leaving edit mode.",
                 cx,
             );
@@ -123,9 +185,17 @@ impl Shell {
         let id = db.id();
         if db.mode() == Mode::Remote {
             self.edit_warning(
+                id,
                 "Editing requires a local writer lease. This remote connection is read-only.",
                 cx,
             );
+            return;
+        }
+        // The palette and write proposals share the header's restriction.
+        // Keep this reader in place without starting a writer handoff.
+        if unbootstrapped_vault(db) {
+            self.vault_help = Some(id);
+            self.edit_warning(id, Store::VAULT_READ_ONLY, cx);
             return;
         }
         let entering = db.mode().is_read_only();
@@ -133,16 +203,23 @@ impl Shell {
             return;
         }
         if self.serve.served_read_write(id) {
-            self.edit_warning("Stop read-write serving in Operate before editing.", cx);
+            self.edit_warning(id, "Stop read-write serving in Operate before editing.", cx);
             return;
         }
         if self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
-            self.edit_warning("Wait for Query to finish before changing edit mode.", cx);
+            self.edit_warning(
+                id,
+                "Wait for Query to finish before changing edit mode.",
+                cx,
+            );
             return;
         }
         if !entering && !self.can_leave_edit(id, cx) {
             return;
         }
+        let Some(op) = self.begin_notice(id, cx) else {
+            return;
+        };
         let Some(old) = self.route.workspace_mut().begin_session_change(id) else {
             return;
         };
@@ -179,9 +256,9 @@ impl Shell {
                                 "Another process holds the writer lease. The database remains read-only.".to_owned(),
                             other => format!("Cannot edit this database. It remains read-only. {other}"),
                         };
-                        shell.edit_warning(message, cx);
+                        shell.set_notice(op, Some(StatusMessage::warning(message)), cx);
                     } else {
-                        shell.update_status_bar(cx, |bar| bar.set_message(None));
+                        shell.set_notice(op, None, cx);
                     }
                 }
                 cx.notify();
@@ -237,6 +314,59 @@ impl Shell {
     }
 }
 
+fn unbootstrapped_vault(db: &OpenDatabase) -> bool {
+    db.session()
+        .is_some_and(|session| session.store().unbootstrapped_vault())
+}
+
+fn vault_help(id: DatabaseId, open: bool, cx: &mut Context<Shell>) -> gpui::Div {
+    let weak = cx.weak_entity();
+    let trigger =
+        Button::new("vault-why", "Why read-only?").on_click(cx.listener(move |shell, _, _, cx| {
+            shell.vault_help = (!open).then_some(id);
+            cx.notify();
+        }));
+    let mut help = Popover::new("vault-help", open)
+        .trigger(trigger)
+        .on_dismiss(move |_, cx| {
+            weak.update(cx, |shell, cx| {
+                shell.vault_help = None;
+                cx.notify();
+            })
+            .ok();
+        });
+    if open {
+        let reason = format!(
+            "{} To edit a copy, choose .rl file and Parquet, back up outside the notes folder, then open the new file.",
+            Store::VAULT_READ_ONLY
+        );
+        help = help.content(
+            popover_panel(cx.theme())
+                .w(px(340.))
+                .debug_selector(|| "vault-explanation".into())
+                .child(
+                    div()
+                        .id("vault-reason")
+                        .role(gpui::Role::Status)
+                        .aria_label(reason.clone())
+                        .child(reason),
+                )
+                .child(
+                    Button::new("vault-backup", "Back up and convert…").on_click(cx.listener(
+                        |shell, _, window, cx| {
+                            shell.vault_help = None;
+                            shell.show_back_up(window, cx);
+                        },
+                    )),
+                ),
+        );
+    }
+    div()
+        .flex_none()
+        .debug_selector(|| "vault-why".into())
+        .child(help)
+}
+
 pub(super) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Div> {
     let db = shell.route.workspace().active()?;
     if db.mode() == Mode::Remote {
@@ -247,6 +377,9 @@ pub(super) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Di
                     .on_click(cx.listener(move |s, _, _, cx| s.close_database(id, cx))),
             ),
         );
+    }
+    if unbootstrapped_vault(db) {
+        return Some(vault_help(db.id(), shell.vault_help == Some(db.id()), cx));
     }
     let editing = db.mode() == Mode::Editing;
     let label = if editing { "Leave edit mode" } else { "Edit" };

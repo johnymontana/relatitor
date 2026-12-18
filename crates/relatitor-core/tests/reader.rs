@@ -52,9 +52,16 @@ fn ordered_chunks_unmatched_entities_and_staged_corrections() {
     let (matches, absent) = reader::highlights(second);
     assert!(matches.is_empty());
     assert_eq!(second.name(absent[0]), Some("river"));
+    let summary = second.extraction(None);
+    assert_eq!(summary.mentions, 0);
+    assert!(summary.located.is_empty());
+    assert_eq!(summary.unlocated, ["river (Waterway)"]);
     let c = &source.chunks[2];
     for by in [MatchBy::Position, MatchBy::Text] {
-        assert_eq!(source.anchor(c).locate(&read(), by).unwrap().1.id, c.id);
+        let copy = read();
+        let (_, found) = source.anchor(second).locate(&copy, by).unwrap();
+        assert_eq!(found.extraction(Some(second)), summary);
+        assert_eq!(source.anchor(c).locate(&copy, by).unwrap().1.id, c.id);
     }
     let filter = relatitor_core::explore::filter::Filter {
         equals: Some(relatitor_core::explore::filter::PropertyEquals {
@@ -75,6 +82,13 @@ fn ordered_chunks_unmatched_entities_and_staged_corrections() {
         Some(Change::DeleteRelationship { .. })
     ));
     assert!(reader::unlink(&mut stage, &c.entities[0]).is_err());
+    let changes = reader::Corrections::new(&stage);
+    let mill = c.entities[0].id;
+    let river = c.entities[1].id;
+    assert!(changes.merge_targets(source, mill).is_none());
+    let targets = changes.merge_targets(source, river).unwrap();
+    assert!(!targets.iter().any(|(_, id)| [mill, river].contains(id)));
+    assert!(targets.iter().any(|(_, id)| *id == first.entities[0].id));
     stage.undo();
     reader::rename(&mut stage, &c.entities[0], "Water mill").unwrap();
     assert!(matches!(stage.changes().next(),Some(Change::SetProperty{key,..}) if key=="name"));
@@ -142,7 +156,7 @@ fn chain_order_wins_over_ids_and_entity_relationships_are_kept() {
         .stage(&mut stage)
         .unwrap();
     stage
-        .commit(&editor, true, RunOptions::background())
+        .commit(&editor, true, RunOptions::background(), None, None)
         .wait()
         .unwrap();
     let merged = reader::load(&editor, roles, None, RunOptions::background())

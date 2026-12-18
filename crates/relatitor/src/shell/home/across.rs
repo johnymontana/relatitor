@@ -1,31 +1,81 @@
 //! Fleet Query across (#81). Freeze the list of candidates on entry.
 //! A changed discovery result can neither add a target nor switch its path.
 
+pub(in crate::shell) mod export;
+mod results;
+
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use super::{Shell, Tool, showing};
+use super::{Shell, Tool, showing, table::checkmark};
 use crate::icons::{Icon, icon};
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
-use crate::typography::{HEADING, MONO, SMALL};
+use crate::typography::{HEADING, SMALL};
 use crate::ui::button::{Button, ButtonKind};
 use crate::ui::code_editor::{CodeEditor, EditorEvent};
+use crate::ui::interaction::focus_ring;
+use crate::ui::popover::{Popover, popover_panel};
 use crate::ui::switch::Switch;
+use crate::ui::text_clipboard;
 use crate::ui::text_input::TextInput;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_list::{VirtualList, VirtualListState};
-use crate::ui::virtual_table::{Column, VirtualTable};
-use gpui::{AnyElement, App, Context, Entity, Subscription, Task, actions, div, prelude::*, px};
+use gpui::{
+    AnyElement, App, Context, Entity, Subscription, Task, Toggled, actions, div, prelude::*, px,
+};
 use relatitor_core::fleet::{
     Row,
-    across::{Across, Entry, Progress, parameters},
+    across::{Across, Entry, Progress, Target, parameters},
     table::Table,
 };
-use relatitor_core::result::{Value, table::cell_text};
+use relatitor_core::result::{group_thousands, rows_words};
 use relatitor_core::settings::Guardrails;
 
 actions!(fleet, [RunAcross, StopAcross, GroupAcross]);
+
+fn summary(run: &Across) -> String {
+    let targets = run.stack().targets().len();
+    let databases = if targets == 1 {
+        "database"
+    } else {
+        "databases"
+    };
+    let counts = run.stack().totals();
+    let rows = if (counts.shown as u64) < counts.total {
+        format!(
+            "{} of {} rows shown",
+            group_thousands(counts.shown),
+            super::table::number(Some(counts.total))
+        )
+    } else {
+        rows_words(counts.shown)
+    };
+    let mut parts = vec![
+        format!(
+            "Last run · {} of {targets} {databases} finished",
+            targets - run.pending()
+        ),
+        rows,
+        format!("{} succeeded", counts.succeeded),
+    ];
+    let errors = if counts.failed == 1 {
+        "error"
+    } else {
+        "errors"
+    };
+    for (count, label) in [
+        (counts.failed, errors),
+        (counts.locked, "locked"),
+        (counts.timed_out, "timed out"),
+        (counts.stopped, "stopped"),
+    ] {
+        if count > 0 {
+            parts.push(format!("{count} {label}"));
+        }
+    }
+    parts.join(" · ")
+}
 
 pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     use ActionScope::Fleet;
@@ -50,7 +100,8 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
 }
 
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
-    this.on_action(cx.listener(|s, _: &RunAcross, _, cx| s.run_across(cx)))
+    export::on_actions(this, cx)
+        .on_action(cx.listener(|s, _: &RunAcross, _, cx| s.run_across(cx)))
         .on_action(cx.listener(|s, _: &StopAcross, _, cx| s.stop_across(cx)))
         .on_action(cx.listener(|s, _: &GroupAcross, _, cx| s.group_across(cx)))
 }
@@ -68,6 +119,11 @@ pub(super) struct QueryTab {
     pub grouped: bool,
     pub run: Option<Across>,
     error: Option<String>,
+    /// Target index in the last run, independent of table grouping.
+    detail: Option<usize>,
+    /// Data rows keep their target and row indices across regrouping.
+    selected: BTreeSet<Entry>,
+    export_review: Option<export::ExportReview>,
     poll: Option<Task<()>>,
 }
 
@@ -105,6 +161,9 @@ impl QueryTab {
             run: None,
             results: VirtualListState::fixed(0, px(32.)),
             error: None,
+            detail: None,
+            selected: BTreeSet::new(),
+            export_review: None,
             poll: None,
         }
     }
@@ -151,86 +210,114 @@ impl QueryTab {
         cx.notify();
     }
 
-    fn progress(&self, index: usize) -> Option<&Progress> {
+    fn toggle_group(&mut self, index: usize, cx: &mut Context<Shell>) {
+        if let Some(run) = &mut self.run {
+            run.toggle_group(index);
+            self.sync();
+            cx.notify();
+        }
+    }
+
+    fn toggle_row(&mut self, entry: Entry, cx: &mut Context<Shell>) {
+        if !self.selected.remove(&entry) {
+            self.selected.insert(entry);
+        }
+        cx.notify();
+    }
+
+    fn target(&self, index: usize) -> Option<&Target> {
         let target = self.progress[index]?;
-        Some(&self.run.as_ref()?.stack().targets()[target].progress)
+        Some(&self.run.as_ref()?.stack().targets()[target])
+    }
+
+    fn target_row(
+        &self,
+        i: usize,
+        shell: Entity<Shell>,
+        cx: &App,
+    ) -> (gpui::Stateful<gpui::Div>, String) {
+        let row = &self.rows[i];
+        let theme = cx.theme();
+        let checked = self.checked.contains(&i);
+        let target = self.target(i);
+        let name = target.map_or_else(|| row.context_name(), |t| t.name().to_owned());
+        let progress = target.map(|t| &t.progress);
+        let unavailable = self.unavailable.contains(&i);
+        let label = if unavailable {
+            "Unavailable · select again in Fleet".to_owned()
+        } else {
+            progress.map_or_else(|| row.status_name(), Progress::label)
+        };
+        let problem = unavailable || progress.is_some_and(Progress::problem);
+        let enabled = !self.busy() && !unavailable;
+        let state = if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        };
+        let detail = format!("{name} · {label}\n{}", row.path.display());
+        let ring = focus_ring(theme);
+        let item = div()
+            .id(("fleet-query-target", i))
+            .debug_selector(move || format!("fleet-query-target-{i}"))
+            .role(gpui::Role::CheckBox)
+            .aria_label(name.clone())
+            .aria_toggled(state)
+            .focus_visible(move |s| s.shadow(ring))
+            .size_full()
+            .flex()
+            .gap(px(8.))
+            .items_center()
+            .px(px(8.))
+            .border_b_1()
+            .border_color(theme.line)
+            .when(enabled, |d| d.cursor_pointer())
+            .when(!enabled, |d| {
+                d.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+            })
+            .child(checkmark(state, cx).flex_none())
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .child(name.clone())
+                            .debug_selector(move || format!("across-check-{i}-{name}")),
+                    )
+                    .child(
+                        SMALL
+                            .apply(div())
+                            .truncate()
+                            .text_color(if problem { theme.warn } else { theme.muted })
+                            .child(label),
+                    ),
+            )
+            .on_click(move |_, _, cx| {
+                shell.update(cx, |s, cx| {
+                    if let Some(tab) = s.across_mut() {
+                        tab.toggle(i, cx);
+                    }
+                })
+            });
+        (item, detail)
     }
 
     pub fn render(&self, limits: Guardrails, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let n = self.checked.len();
         let scope = cx.entity().downgrade();
-        let targets = VirtualList::new("fleet-query-targets", &self.targets, move |i, _, cx| {
+        let targets = VirtualList::new("fleet-query-targets", &self.targets, move |i, win, cx| {
             let Some(shell) = scope.upgrade() else {
                 return div().into_any_element();
             };
             let Some(tab) = shell.read(cx).across() else {
                 return div().into_any_element();
             };
-            let row = &tab.rows[i];
-            let theme = cx.theme();
-            let checked = tab.checked.contains(&i);
-            let progress = tab.progress(i);
-            let unavailable = tab.unavailable.contains(&i);
-            let label = if unavailable {
-                "Unavailable · select again in Fleet".to_owned()
-            } else {
-                progress.map_or_else(|| row.status_name(), Progress::label)
-            };
-            let problem = unavailable || progress.is_some_and(Progress::problem);
-            div()
-                .id(("fleet-query-target", i))
-                .debug_selector(move || format!("fleet-query-target-{i}"))
-                .size_full()
-                .flex()
-                .gap(px(8.))
-                .items_center()
-                .px(px(8.))
-                .border_b_1()
-                .border_color(theme.line)
-                .when(!tab.busy() && !unavailable, |d| d.cursor_pointer())
-                .tooltip(Tooltip::text(
-                    format!("{} · {label}", row.path.display()),
-                    None,
-                ))
-                .child(
-                    div()
-                        .size(px(16.))
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(theme.line_strong)
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(checked, |d| {
-                            d.bg(theme.accent)
-                                .border_color(theme.accent)
-                                .text_color(theme.on_accent)
-                                .child(icon(Icon::Check).size(px(12.)))
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(div().truncate().child(row.context_name()))
-                        .child(
-                            SMALL
-                                .apply(div())
-                                .truncate()
-                                .text_color(if problem { theme.warn } else { theme.muted })
-                                .child(label),
-                        ),
-                )
-                .on_click(move |_, _, cx| {
-                    shell.update(cx, |s, cx| {
-                        if let Some(tab) = s.across_mut() {
-                            tab.toggle(i, cx);
-                        }
-                    })
-                })
+            let (item, detail) = tab.target_row(i, shell.clone(), cx);
+            Tooltip::on_focus_and_hover(item, format!("across-check-{i}"), detail, 46., win, cx)
                 .into_any_element()
         });
         let bar = div()
@@ -249,6 +336,9 @@ impl QueryTab {
             )
             .child(HEADING.text("Query across"))
             .child(div().flex_1())
+            .when_some(self.run.as_ref().filter(|_| !self.busy()), |d, run| {
+                d.child(self.export_menu(run, cx))
+            })
             .child(
                 div().debug_selector(|| "across-group".into()).child(
                     Switch::new("across-group", self.grouped)
@@ -272,14 +362,7 @@ impl QueryTab {
                         .on_click(cx.listener(|s, _, _, cx| s.run_across(cx))),
                 ),
             );
-        let summary = self.run.as_ref().map(|run| {
-            let total = run.stack().targets().len();
-            let shown = run.stack().len(false);
-            format!(
-                "Last run · {} of {total} databases finished · {shown} rows",
-                total - run.pending()
-            )
-        });
+        let summary = self.run.as_ref().map(summary);
         let rows = if limits.row_limit == 0 {
             "Show all rows".to_owned()
         } else {
@@ -338,7 +421,14 @@ impl QueryTab {
                                 d.child(div().text_color(theme.warn).child(e.clone()))
                             })
                             .when_some(summary, |d, msg| {
-                                d.child(SMALL.apply(div()).text_color(theme.muted).child(msg))
+                                d.child(
+                                    SMALL
+                                        .apply(div())
+                                        .flex_none()
+                                        .text_color(theme.muted)
+                                        .child(msg.clone())
+                                        .debug_selector(move || msg.clone()),
+                                )
                             })
                             .child(
                                 div()
@@ -353,92 +443,6 @@ impl QueryTab {
                             ),
                     ),
             )
-            .into_any_element()
-    }
-
-    fn table(&self, cx: &mut Context<Shell>) -> AnyElement {
-        let Some(run) = &self.run else {
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted)
-                .child("Choose databases, then run one statement.")
-                .into_any_element();
-        };
-        let stack = run.stack();
-        let columns = stack
-            .columns()
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let width = if Some(i) == stack.status_column() {
-                    330.
-                } else if i == 0 {
-                    220.
-                } else {
-                    168.
-                };
-                Column::new(name.clone(), px(width))
-            })
-            .collect::<Vec<_>>();
-        let scope = cx.entity().downgrade();
-        VirtualTable::new(
-            "across-results",
-            &self.results,
-            columns,
-            move |row, col, _, cx| {
-                if let Some(shell) = scope.upgrade()
-                    && let Some(tab) = shell.read(cx).across()
-                {
-                    return tab.cell(row, col, cx);
-                }
-                div().into_any_element()
-            },
-        )
-        .into_any_element()
-    }
-
-    fn cell(&self, row: usize, col: usize, cx: &App) -> AnyElement {
-        let Some(stack) = self.run.as_ref().map(Across::stack) else {
-            return div().into_any_element();
-        };
-        let Some(entry) = stack.entry(row, self.grouped) else {
-            return div().into_any_element();
-        };
-        let theme = cx.theme();
-        let (text, colour) = match entry {
-            Entry::Group(i) => {
-                let target = &stack.targets()[i];
-                match col {
-                    0 => (target.name().to_owned(), theme.accent_strong),
-                    1 => (target.progress.label(), theme.muted),
-                    _ => return div().into_any_element(),
-                }
-            }
-            Entry::Row { target, .. } => {
-                let Some(value) = stack.cell(entry, col) else {
-                    return div().into_any_element();
-                };
-                let problem = stack.targets()[target].progress.problem();
-                if matches!(value, Value::Null) {
-                    ("null".into(), theme.muted)
-                } else {
-                    (
-                        cell_text(value),
-                        if problem { theme.warn } else { theme.text },
-                    )
-                }
-            }
-        };
-        MONO.apply(div())
-            .id(("across-cell", row * stack.columns().len() + col))
-            .debug_selector(move || format!("across-cell-{row}-{col}"))
-            .text_color(colour)
-            .truncate()
-            .tooltip(Tooltip::text(text.clone(), None))
-            .child(text)
             .into_any_element()
     }
 }
@@ -489,6 +493,9 @@ impl Shell {
                 for (index, &candidate) in tab.checked.iter().enumerate() {
                     tab.progress[candidate] = Some(index);
                 }
+                tab.detail = None;
+                tab.selected.clear();
+                tab.export_review = None;
                 tab.run = Some(run);
                 tab.sync();
                 tab.results.scroll_to(0);
@@ -533,6 +540,7 @@ impl Shell {
     fn group_across(&mut self, cx: &mut Context<Shell>) {
         if let Some(tab) = self.across_mut() {
             tab.grouped = !tab.grouped;
+            tab.detail = None;
             tab.sync();
             cx.notify();
         }

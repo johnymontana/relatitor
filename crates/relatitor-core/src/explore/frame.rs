@@ -18,6 +18,7 @@
 use std::time::SystemTime;
 
 use super::TypeProfile;
+use super::calendar::{chosen_of, range_words};
 use super::conditions::ConditionError;
 use super::dates::{DatePath, DateRead};
 use super::filter::{
@@ -535,18 +536,15 @@ pub fn chips(filter: &Filter) -> Vec<Chip> {
         });
     }
     if let Some(dates) = &filter.dates {
-        let (from, to) = dates.bounds.values();
+        let property = dates.step().map_or_else(
+            || dates.property().to_owned(),
+            |step| format!("{}.{}", step.to, dates.property()),
+        );
+        let days =
+            chosen_of(dates, dates.property()).map_or_else(|| "No days".to_owned(), range_words);
         chips.push(Chip {
             kind: ChipKind::Dates,
-            text: format!(
-                "{} from {} to {}",
-                dates.step().map_or_else(
-                    || dates.property().to_owned(),
-                    |step| format!("{}.{}", step.to, dates.property())
-                ),
-                value_words(&from),
-                value_words(&to)
-            ),
+            text: format!("{property} · {days}"),
         });
     }
     if let Some(text) = &filter.text {

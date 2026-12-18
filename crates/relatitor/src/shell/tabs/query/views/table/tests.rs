@@ -22,10 +22,12 @@ use relatitor_core::result::{
 };
 use relatitor_core::settings::ThemeChoice;
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, Selected, ShellLayout,
+    DatabaseId, DatabaseRef, DatabaseTab, OpenState, Selected, ShellLayout,
 };
 
-use super::export::{ExportFormat, contents, outcome_message, write};
+use crate::shell::export::{ExportFormat, outcome_message};
+
+use super::export::{contents, write};
 use super::*;
 use crate::query_runner::POLL_INTERVAL;
 use crate::shell::tabs::query::ResultView;
@@ -178,6 +180,97 @@ fn people() -> ResultSet {
 }
 
 #[gpui::test]
+fn ranked_neighbours_format_only_the_projected_score(cx: &mut TestAppContext) {
+    use crate::shell::tabs::query::{completion::Presentation, tests::request};
+    use relatitor_core::{
+        explore::scatter,
+        inspect::similar::{SimilarSearch, SimilarSource},
+        query::QueryOutput,
+        result::Map,
+    };
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let score = 0.765_012_345_678_912_3;
+        let rows = result_of(
+            &[
+                ("node", ColumnType::Node),
+                ("raw_score", ColumnType::Float),
+                ("score", ColumnType::Float),
+                ("rank", ColumnType::Integer),
+            ],
+            vec![vec![
+                node(1, "Item", "Sample"),
+                Value::Float(4.32165),
+                Value::Float(score),
+                Value::Integer(1),
+            ]],
+        );
+        let mut result = QueryResult {
+            request: request(RunKind::Run),
+            output: QueryOutput::Rows(rows.clone()),
+            took: Duration::ZERO,
+            snapshot_at: std::time::SystemTime::now(),
+        };
+        let selection = scatter::ranked_neighbours(
+            &[],
+            SimilarSearch {
+                index: "item_embedding".into(),
+                source: SimilarSource::Node(18),
+            },
+            "Item 18".into(),
+        );
+        result.request.statement = scatter::ranked_statement();
+        result.request.params = selection.params;
+        let Value::Map(params) = result.request.params.get_mut("selection").unwrap() else {
+            panic!("the generated selection contains a map");
+        };
+        params.extend(Map::from([
+            ("source".into(), Value::String("Untrusted caption".into())),
+            ("score".into(), Value::String("raw_score".into())),
+        ]));
+        let ordinary = Presentation::of(&result.output, None);
+        assert_eq!(ordinary.view, ResultView::Graph);
+        assert!(ordinary.ranked.is_none());
+
+        let ranked = Presentation::of(&result.output, Some(selection.origin));
+        assert_eq!(ranked.view, ResultView::Table);
+        let roles = ranked.ranked.as_ref().unwrap();
+        assert_eq!(roles.source, "Item 18");
+        assert_eq!(roles.score_column, Some(2));
+        let mut app = cx.new_app();
+        let (_harness, table, _, cx) = show(&mut app, rows);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.simulate_accessibility_activation();
+        table.update(cx, |table, cx| {
+            table.ranked = ranked.ranked;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let scores = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|n| n["aria"]["role"] == "Cell")
+            .filter_map(|n| n["aria"]["label"].as_str())
+            .collect::<Vec<_>>();
+        assert!(scores.contains(&"0.765"));
+        assert!(!scores.contains(&"4.322"));
+
+        click("cell-0-2", Modifiers::none(), cx);
+        cx.dispatch_action(CopySelection);
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx), Some(score.to_string()));
+        table.read_with(cx, |table, _| {
+            for format in [ExportFormat::Csv, ExportFormat::Json] {
+                assert!(contents(format, &table.result, &[0]).contains(&score.to_string()));
+            }
+        });
+    }
+}
+
+#[gpui::test]
 fn nodes_draw_chips_and_a_chip_click_selects_the_node(cx: &mut TestAppContext) {
     let (harness, table, id, cx) = show(cx, people());
     let shell = shell_of(&harness, cx);
@@ -245,7 +338,7 @@ fn copying_a_cell_and_rows_puts_tsv_on_the_clipboard(cx: &mut TestAppContext) {
     cx.dispatch_action(CopySelection);
     cx.run_until_parked();
     assert_eq!(clipboard(cx).as_deref(), Some("Ada\tL"));
-    let message = shell.read_with(cx, |s, _| s.status_bar().message().cloned());
+    let message = shell.read_with(cx, |s, _| s.status_bar().message(s.route()).cloned());
     assert_eq!(
         message.map(|m| m.text.to_string()).as_deref(),
         Some("Copied 1 cell")
@@ -767,10 +860,7 @@ fn a_statement_returning_nodes_fills_the_table_view(cx: &mut TestAppContext) {
         s.run_query(id, RunKind::Run, cx);
     });
     let patience = Instant::now();
-    while !matches!(
-        shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone()),
-        ResultSlot::Ready(_) | ResultSlot::Failed(_)
-    ) {
+    while shell.read_with(cx, |s, cx| s.query.get(id).unwrap().is_busy(cx)) {
         assert!(
             patience.elapsed() < Duration::from_secs(60),
             "the statement ends"

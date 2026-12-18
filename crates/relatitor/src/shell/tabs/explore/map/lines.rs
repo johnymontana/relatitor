@@ -60,7 +60,7 @@ pub const LINE_ENDS_LAYER: &str = "line-ends";
 /// What a lines load ended in.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LinesLoaded {
-    Pairs(LinePairs),
+    Pairs(Box<LinePairs>),
     Failed(String),
 }
 
@@ -263,7 +263,7 @@ fn lines_done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         .runner
         .update(cx, |r, _| (r.state().clone(), r.take_result()));
     let loaded = match (state, result) {
-        (RunState::Finished { .. }, Some(read)) => LinesLoaded::Pairs(read),
+        (RunState::Finished { .. }, Some(read)) => LinesLoaded::Pairs(Box::new(read)),
         (RunState::Failed(err), _) => LinesLoaded::Failed(failure_words(&err)),
         (RunState::TimedOut { limit }, _) => {
             LinesLoaded::Failed(failure_words(&SessionError::TimedOut { limit }))

@@ -48,7 +48,7 @@ fn set(session: &Session, id: i64, key: &str, text: &str) {
         value: Value::String(text.into()),
     });
     stage
-        .commit(session, false, RunOptions::background())
+        .commit(session, false, RunOptions::background(), None, None)
         .wait()
         .unwrap();
 }
@@ -62,6 +62,12 @@ fn local_numbers_belong_to_one_store_element_kind_and_read() {
     let statement = node(&docs, "MATCH (s:Statement) RETURN s LIMIT 1", "Statement");
     let task = review(&coding);
     assert_eq!(id(&statement), id(task.record()));
+    assert_ne!(statement.snapshot_node(), task.record().snapshot_node());
+    let same = node(&docs, "MATCH (s:Statement) RETURN s LIMIT 1", "Statement");
+    assert_eq!(
+        statement.snapshot_node().unwrap(),
+        same.snapshot_node().unwrap()
+    );
     assert_eq!(
         statement.resolve(&coding).wait().unwrap(),
         Err(Issue::Unverifiable)
@@ -80,9 +86,12 @@ fn local_numbers_belong_to_one_store_element_kind_and_read() {
         .origin()
         .record(Owner::RelationshipType(r.rel_type.clone()), link, &[])
         .unwrap();
+    assert_eq!(source.snapshot_node(), None);
     assert_eq!(source.resolve(&docs).wait().unwrap(), Ok(()));
     drop(docs);
     let fresh = open(&stores.docs);
+    let reopened = node(&fresh, "MATCH (s:Statement) RETURN s LIMIT 1", "Statement");
+    assert_ne!(statement.snapshot_node(), reopened.snapshot_node());
     assert_eq!(
         source.resolve(&fresh).wait().unwrap(),
         Err(Issue::Unverifiable)
@@ -180,7 +189,7 @@ fn recheck_compares_status_and_requires_unique_complete_keys_under_the_lease() {
         ]),
     );
     duplicate
-        .commit(&editor, false, RunOptions::background())
+        .commit(&editor, false, RunOptions::background(), None, None)
         .wait()
         .unwrap();
     assert_eq!(
@@ -211,7 +220,7 @@ fn equally_many_notes_with_a_changed_citation_beyond_the_first_page_stop_review(
         );
     }
     stage
-        .commit(&editor, false, RunOptions::background())
+        .commit(&editor, false, RunOptions::background(), None, None)
         .wait()
         .unwrap();
     assert_eq!(task.recheck(&editor).wait().unwrap(), Err(Issue::Changed));
@@ -285,14 +294,14 @@ fn deleting_then_recreating_the_same_key_and_text_does_not_retarget_a_citation()
         detach: true,
     });
     delete
-        .commit(&docs, false, RunOptions::background())
+        .commit(&docs, false, RunOptions::background(), None, None)
         .wait()
         .unwrap();
     assert_eq!(decision.resolve(&docs).wait().unwrap(), Err(Issue::Missing));
 
     let mut copy = Stage::new();
     copy.create_node(original.labels.clone(), original.properties.clone());
-    copy.commit(&docs, false, RunOptions::background())
+    copy.commit(&docs, false, RunOptions::background(), None, None)
         .wait()
         .unwrap();
     assert_eq!(decision.resolve(&docs).wait().unwrap(), Err(Issue::Changed));

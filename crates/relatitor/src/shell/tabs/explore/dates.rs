@@ -35,7 +35,8 @@ use relatitor_core::explore::filter::Filter;
 use relatitor_core::explore::frame::CHECKING;
 use relatitor_core::explore::time::{DayCounts, TimeLensState, TimeProperty, time_properties};
 use relatitor_core::explore::{ProfileState, TypeProfile};
-use relatitor_core::result::Date;
+use relatitor_core::query::param_row;
+use relatitor_core::result::{Date, Value};
 use relatitor_core::session::RunOptions;
 use relatitor_core::settings::Lens;
 use relatitor_core::shell::{DatabaseId, OpenState};
@@ -44,7 +45,7 @@ use super::date_counts::{CountReader, Demand};
 use super::state::ExplorePopover;
 use crate::icons::{Icon, icon};
 use crate::shell::Shell;
-use crate::theme::ActiveTheme;
+use crate::theme::{ActiveTheme, Theme};
 use crate::typography::{CAPTION, MONO, SMALL};
 use crate::ui::date_picker::{DatePicker, DatePickerEvent};
 use crate::ui::section_caption::SectionCaption;
@@ -246,6 +247,21 @@ pub(super) fn date_control(
     }
 }
 
+/// The picker describes the filter. Show Cypher describes the actual query,
+/// which on Time can count a whole year independently of that selection.
+pub(super) fn exclusive_end(to: &Value, theme: &Theme) -> AnyElement {
+    let text = format!("Exclusive end ($to) · {}", param_row("to", to).text);
+    SMALL
+        .apply(div())
+        .id("explore-exclusive-end")
+        .role(gpui::Role::Status)
+        .aria_label(text.clone())
+        .text_color(theme.muted)
+        .child(text.clone())
+        .debug_selector(move || text)
+        .into_any_element()
+}
+
 /// The popover's body: the property, the picker and the summary.
 fn popover_body(
     shell: &Shell,
@@ -296,6 +312,10 @@ fn popover_body(
                         .text_color(theme.muted)
                         .child(CAPTION.text(property.kind_words())),
                 ),
+        )
+        .when_some(
+            frame_filter(shell, id).and_then(|f| f.dates.as_ref()),
+            |this, range| this.child(exclusive_end(&range.to(), &theme)),
         )
         .child(tab.dates.picker.clone())
         .children(failure)
@@ -553,15 +573,17 @@ impl Shell {
     ) -> Result<(), &'static str> {
         let property =
             surface_property(self, id, surface).ok_or("the picker has no date property")?;
-        self.select_date_range(id, &property, chosen, cx)
+        self.select_date_range(id, &property, chosen, None, cx)
     }
 
-    /// The picker and brush both select a half-open range.
+    /// Charts also supply the active day, lost when sorting the endpoints
+    /// into a half-open range. The picker already moved its own cursor.
     pub(super) fn select_date_range(
         &mut self,
         id: DatabaseId,
         property: &TimeProperty,
         chosen: (Date, Date),
+        active: Option<Date>,
         cx: &mut Context<Self>,
     ) -> Result<(), &'static str> {
         if property.is_inferred() {
@@ -571,12 +593,18 @@ impl Shell {
         if !frame.select_dates(property, chosen) {
             return Err("the filter is not on the property's label");
         }
-        // A brush or popover choice may be outside the year now in view.
-        if frame.has_brush()
-            && let Some(tab) = self.explore.get_mut(id)
-        {
-            tab.time.state.year = i32::try_from(chosen.0.year).ok();
-            tab.dates.panel.update(cx, |p, cx| p.move_to(chosen.0, cx));
+        let reveal = active.filter(|_| frame.lens == Lens::Time);
+        let brush = frame.has_brush();
+        if let Some(tab) = self.explore.get_mut(id) {
+            if let Some(day) = reveal {
+                tab.dates
+                    .panel
+                    .update(cx, |p, cx| p.reveal(chosen, day, cx));
+            } else if brush {
+                // A brush or popover choice may be outside the year now in view.
+                tab.time.state.year = i32::try_from(chosen.0.year).ok();
+                tab.dates.panel.update(cx, |p, cx| p.move_to(chosen.0, cx));
+            }
         }
         cx.notify();
         Ok(())

@@ -233,6 +233,8 @@ pub enum SettingsError {
     Io { path: PathBuf, source: io::Error },
     /// The settings store could not be opened or read.
     Engine(SessionError),
+    /// A settings row did not contain the expected value types.
+    Decode(&'static str),
     /// Saving has stopped for this run; the notice says why.
     Unavailable(SettingsNotice),
 }
@@ -243,6 +245,7 @@ impl fmt::Display for SettingsError {
             Self::NoConfigDir => f.write_str("no config folder was found for this user"),
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Engine(err) => write!(f, "the settings store could not be read: {err}"),
+            Self::Decode(field) => write!(f, "the settings store contains invalid {field}"),
             Self::Unavailable(notice) => f.write_str(&notice.message()),
         }
     }
@@ -253,7 +256,7 @@ impl std::error::Error for SettingsError {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Engine(err) => Some(err),
-            Self::NoConfigDir | Self::Unavailable(_) => None,
+            Self::NoConfigDir | Self::Decode(_) | Self::Unavailable(_) => None,
         }
     }
 }

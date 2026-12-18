@@ -122,13 +122,130 @@ impl log::Log for Opens {
 }
 
 #[gpui::test]
-fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
+fn across_sources_keep_names_and_keyboard_paths_when_the_next_selection_changes(
+    cx: &mut TestAppContext,
+) {
+    use crate::shell::tests::press;
+    use relatitor_core::fleet::table::Column;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (_root, _, paths) = create(choice, ["Trials", "Other"]);
+        let _writer = relate::Database::open(paths[1].to_str().unwrap()).unwrap();
+        let mut snapshot = Registry::default().scan(&Sources {
+            recents: paths[..3].to_vec(),
+            ..Default::default()
+        });
+        for (row, name) in
+            snapshot
+                .rows
+                .iter_mut()
+                .zip(["Docs agent", "Coding agent", "Docs agent"])
+        {
+            row.context.correction = Some(name.into());
+        }
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        shell.update(cx, |s, cx| s.fleet.replace(snapshot, cx));
+        cx.run_until_parked();
+        click(cx, "fleet-check-0", false);
+        click(cx, "fleet-query", false);
+        click(cx, "fleet-review-start", false);
+        click(cx, "across-run", false);
+        wait_for_across(
+            cx,
+            "Last run · 3 of 3 databases finished · 2 rows · 2 succeeded · 1 locked",
+        );
+        for selector in [
+            "across-check-0-A · Docs agent",
+            "across-check-1-B · Coding agent",
+            "across-check-2-C · Docs agent",
+            "across-source-0-A · Docs agent",
+            "across-source-1-B · Coding agent",
+            "across-source-2-C · Docs agent",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{choice:?} {selector}");
+        }
+
+        shell.update_in(cx, |s, window, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            let targets = tab.run.as_ref().unwrap().stack().targets();
+            assert!(targets.iter().map(|t| &t.path).eq(&paths[..3]));
+            s.fleet
+                .table
+                .correct_context(&StoreIdentity::new(&paths[0], None), "Renamed");
+            s.fleet.table.sort_by(Column::Path);
+            s.fleet.table.sort_by(Column::Path); // Reverse the Fleet display order.
+            window.focus(&tab.editor.focus_handle(cx), cx);
+            cx.notify();
+        });
+        // Uncheck A for the next run, then group the previous one.
+        press("escape shift-tab shift-tab shift-tab space", cx);
+        assert!(cx.debug_bounds("across-check-0-full-label").is_some());
+        press("shift-tab shift-tab shift-tab space", cx);
+        for selector in [
+            "across-check-0-A · Docs agent",
+            "across-source-0-A · Docs agent",
+            "across-source-1-A · Docs agent",
+            "across-source-2-B · Coding agent",
+            "across-source-3-C · Docs agent",
+            "across-source-4-C · Docs agent",
+        ] {
+            assert!(cx.debug_bounds(selector).is_some(), "{choice:?} {selector}");
+        }
+        shell.update_in(cx, |s, window, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            window.focus(&tab.editor.focus_handle(cx), cx);
+        });
+        press("escape tab tab tab", cx);
+        for selector in [
+            "across-source-0-full-label",
+            "across-source-1-full-label",
+            "across-source-2-full-label",
+            "across-source-3-full-label",
+        ] {
+            let tip = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector}"));
+            assert!(tip.left() >= px(0.) && tip.right() <= px(1280.));
+            assert!(tip.top() >= px(0.) && tip.bottom() <= px(800.));
+            press("tab", cx);
+        }
+        shell.update(cx, |s, cx| {
+            let Some(Tool::QueryAcross(tab)) = &s.fleet.tool else {
+                panic!()
+            };
+            tab.editor
+                .update(cx, |editor, cx| editor.set_text("MATCH (", cx));
+        });
+        click(cx, "across-run", false);
+        wait_for_across(
+            cx,
+            "Last run · 2 of 2 databases finished · 0 rows · 0 succeeded · 1 error · 1 locked",
+        );
+        assert!(
+            cx.debug_bounds("across-source-0-A · Coding agent")
+                .is_some()
+        );
+        assert!(cx.debug_bounds("across-source-1-B · Docs agent").is_some());
+    }
+}
+
+#[gpui::test]
+fn fleet_context_list_ontology_versions_and_selection(cx: &mut TestAppContext) {
+    use super::fleet_accessibility::{active, tab_to_grid, tree};
+    use crate::shell::tests::press;
+
     log::set_logger(&Opens).unwrap();
     let original = log::max_level();
     for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
         let (_root, settings, paths) = create(choice, ["Agent memory", " "]);
         let mut app = cx.clone();
         let (shell, ui) = window(choice, Some(settings.clone()), &mut app);
+        ui.simulate_accessibility_activation();
         check_all(&shell, ui, &paths);
         let checked = shell.read_with(ui, |s, _| {
             let table = &s.fleet.table;
@@ -153,12 +270,36 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
                     ("No ontology".into(), 1)
                 ]
             );
-            assert!(context::details(&rows[0]).contains("v1.2.0 · ID docs-memory · Checked"));
-            assert!(context::details(&rows[1]).contains("v1.3.0 · ID coding-memory · Checked"));
             rows[0].context.checked_at.unwrap()
         });
 
-        click(ui, "fleet-cell-2-1", false);
+        // Both versions fit before selecting either row, even with Preview open.
+        for (selector, cell) in [
+            ("fleet-version-1-v1.2.0", "fleet-cell-1-2"),
+            ("fleet-version-2-v1.3.0", "fleet-cell-2-2"),
+        ] {
+            let version = ui.debug_bounds(selector).unwrap();
+            let cell = ui.debug_bounds(cell).unwrap();
+            assert!(version.size.width > px(0.) && version.right() <= cell.right());
+            assert!(version.top() >= cell.top() && version.bottom() <= cell.bottom());
+            assert!(cell.right() <= px(1280.) && cell.bottom() <= px(800.));
+        }
+        tab_to_grid(ui);
+        press("home", ui);
+        for (path, detail) in paths.iter().zip([
+            "v1.2.0 · ID docs-memory · Checked",
+            "v1.3.0 · ID coding-memory · Checked",
+        ]) {
+            press("down", ui);
+            let accessibility = tree(ui);
+            let description = active(&accessibility)["description"].as_str().unwrap();
+            assert!(description.contains(detail), "{description}");
+            assert!(ui.debug_bounds("fleet-ontology-details").is_some());
+            shell.read_with(ui, |s, _| {
+                assert_eq!(&s.fleet.table.preview().unwrap().path, path);
+                assert!(s.fleet.table.selected().is_empty());
+            });
+        }
         click(ui, "fleet-name", false);
         let corrected = format!("Coding agent · {}", "Exporter".repeat(16));
         ui.simulate_input(&corrected);
@@ -175,7 +316,8 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
         click(ui, "fleet-filter", false);
         ui.simulate_input("Coding agent");
         ui.run_until_parked();
-        click(ui, "fleet-check-0", false);
+        tab_to_grid(ui);
+        press("home space", ui);
         click(ui, "fleet-query", false);
         expect_targets(&shell, ui, &paths[1..2]);
         click(ui, "fleet-review-back", false);
@@ -183,15 +325,23 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
         // Preferences live in settings. A new shell gets the exact check
         // times without another read, including after leaving Fleet.
         settings.flush().unwrap();
-        let mut reopened = cx.clone();
-        let (shell, ui) = window(choice, Some(settings.clone()), &mut reopened);
-        wait_for_list(&shell, ui);
         log::set_max_level(log::LevelFilter::Trace);
         OPENS.set(0);
         drop(Session::open_snapshot(&RelateEngine, &Location::path(&paths[0])).unwrap());
         assert_eq!(OPENS.get(), 1);
+        // A new window reads tags and preferences from settings.rl.
+        // Measure those reads alone to catch any extra store opens.
         OPENS.set(0);
+        Sources::load(&settings).unwrap();
+        settings.fleet_preferences().unwrap();
+        let settings_opens = OPENS.replace(0);
+        let mut reopened = cx.clone();
+        let (shell, ui) = window(choice, Some(settings.clone()), &mut reopened);
+        wait_for_list(&shell, ui);
+        assert_eq!(OPENS.replace(0), settings_opens);
         click(ui, "fleet-group-by-1", false);
+        assert!(ui.debug_bounds("fleet-version-1-v1.2.0").is_some());
+        assert!(ui.debug_bounds("fleet-version-2-v1.3.0").is_some());
         shell.update(ui, |s, cx| {
             s.route.show_settings();
             cx.notify();
@@ -233,7 +383,7 @@ fn fleet_context_list_names_versions_and_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn fleet_context_list_unavailable_stale_and_replaced_targets(cx: &mut TestAppContext) {
+fn fleet_context_list_ontology_versions_after_stale_and_failed_checks(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let (_root, settings, paths) = create(choice, ["Agent memory", " "]);
         let mut app = cx.clone();
@@ -268,6 +418,10 @@ fn fleet_context_list_unavailable_stale_and_replaced_targets(cx: &mut TestAppCon
             assert!(rows[..3].iter().all(|r| r.context.group_name().is_none()));
         });
         ui.run_until_parked();
+        // None of the three former members can advertise a current version.
+        assert!(ui.debug_bounds("fleet-version-1-v1.2.0").is_none());
+        assert!(ui.debug_bounds("fleet-version-3-v1.3.0").is_none());
+        assert!(ui.debug_bounds("fleet-version-5-v1.2.0").is_none());
         click(ui, "fleet-compare", false);
         expect_targets(&shell, ui, &paths[..2]);
         shell.update(ui, |s, cx| {

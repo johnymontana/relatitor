@@ -1,6 +1,6 @@
-//! The Cypher editor: multi-line text with highlighting, line numbers, bracket
-//! matching, auto-indent, comment toggling, find, undo and redo, and the
-//! engine's syntax errors underlined where it reports them (issue #21).
+//! A code editor for Cypher, ontology YAML and JSON. It supports highlighting,
+//! line numbers, bracket matching, auto-indent, comment toggling, find, undo
+//! and redo, and underlines syntax errors at the reported position (#21).
 //!
 //! ```ignore
 //! let editor = cx.new(|cx| CodeEditor::new(cx).with_text("MATCH (n) RETURN n LIMIT 25"));
@@ -16,19 +16,18 @@
 //! It is a GPUI element, not a field in a web page, so copy, paste, undo and
 //! input methods go through GPUI and the platform's input handler, as in
 //! [`text_input`](super::text_input). Every key it binds is in its own key
-//! context, [`CONTEXT`] (ADR-0010). Tab indents while the editor has the focus;
-//! Escape then Tab moves the focus on. Run (Cmd-Enter, Ctrl-Enter off macOS) is
-//! a global command shortcut in the action registry; only the editor handles it,
-//! so it acts only while an editor has the focus. It emits [`EditorEvent::Run`]
-//! and runs nothing itself.
+//! context, [`CONTEXT`] (ADR-0010). Tab indents by default. In a form field
+//! or after Escape, Tab moves the focus on. Run (Cmd-Enter, Ctrl-Enter off
+//! macOS) is a global command shortcut. The focused editor emits
+//! [`EditorEvent::Run`] and runs nothing itself.
 //!
-//! A long line scrolls sideways: the line-number gutter stays where it is, and
-//! only the text moves. Moving the caret keeps it in view, a mainly sideways
+//! Query wraps long lines by default using GPUI’s font metrics. The source
+//! stays unchanged. With wrapping off, a long line scrolls sideways under
+//! a fixed gutter. Moving the caret keeps it in view, a mainly sideways
 //! wheel or trackpad scroll moves the text, and up and down stay with the
 //! editor's vertical scroll (issue #170).
 //!
-//! The highlighting comes from `relatitor_core::cypher::tokenize`, which is for
-//! display only. The editor never builds Cypher; it holds the text.
+//! Highlighting is for display only. The editor never builds Cypher.
 //!
 //! Completion (issue #22) is in [`complete`]: a list under the word being
 //! typed, from a source the owner pushes in with
@@ -42,6 +41,7 @@ mod element;
 mod find;
 mod history;
 mod indent;
+mod layout;
 
 use std::ops::Range;
 use std::time::Instant;
@@ -49,8 +49,8 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, ShapedLine, Subscription, UTF16Selection, Window,
-    actions, div, point, prelude::*, px, size,
+    Pixels, Point, ScrollEvent, ScrollHandle, Subscription, UTF16Selection, Window, actions, div,
+    point, prelude::*, px,
 };
 use relatitor_core::cypher::{ErrorPosition, Token, tokenize};
 
@@ -70,6 +70,7 @@ pub(super) use buffer::Change;
 use buffer::EditorBuffer;
 pub(super) use history::{Edit, UndoStack};
 use indent::LineEdit;
+use layout::Layout;
 
 actions!(
     code_editor,
@@ -223,54 +224,6 @@ pub struct SyntaxError {
     pub message: String,
 }
 
-/// What the last paint laid out, for the pointer and the input method.
-#[derive(Clone)]
-struct Layout {
-    /// The element's bounds in the window.
-    bounds: Bounds<Pixels>,
-    /// Where the text area starts, after the gutter. The text is drawn from
-    /// `text_left - scroll_x`.
-    text_left: Pixels,
-    /// How far the text was scrolled sideways.
-    scroll_x: Pixels,
-    /// The width the text needs: the longest line, with room for the caret.
-    content_width: Pixels,
-    line_height: Pixels,
-    /// Each line as shaped, and the text it was shaped from.
-    lines: Vec<ShapedLine>,
-}
-
-impl Layout {
-    /// Where the text starts in the window, after the sideways scroll.
-    fn text_origin_x(&self) -> Pixels {
-        self.text_left - self.scroll_x
-    }
-
-    /// The furthest the text can scroll sideways.
-    fn max_scroll_x(&self) -> Pixels {
-        max_scroll_x(self.content_width, self.bounds.right() - self.text_left)
-    }
-}
-
-/// The furthest text `content_width` wide can scroll in a text area
-/// `visible_width` wide.
-fn max_scroll_x(content_width: Pixels, visible_width: Pixels) -> Pixels {
-    (content_width - visible_width.max(px(0.))).max(px(0.))
-}
-
-/// The sideways scroll that keeps a caret at `caret_x` (from the start of the
-/// text) in a text area `visible_width` wide, at least `margin` from either
-/// edge, moving as little as it can from `scroll_x`. The caller clamps it.
-fn reveal_x(scroll_x: Pixels, caret_x: Pixels, visible_width: Pixels, margin: Pixels) -> Pixels {
-    if caret_x < scroll_x + margin {
-        caret_x - margin
-    } else if caret_x > scroll_x + visible_width - margin {
-        caret_x - visible_width + margin
-    } else {
-        scroll_x
-    }
-}
-
 /// The find row's state.
 #[derive(Default)]
 struct FindState {
@@ -279,14 +232,78 @@ struct FindState {
     current: Option<usize>,
 }
 
-/// The Cypher editor. See the module documentation.
+/// How a host wants the editor to present its diagnostic messages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticPresentation {
+    InlineSummary,
+    UnderlinesOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TabMode {
+    Indent,
+    TraverseOnce,
+    Traverse,
+}
+
+impl TabMode {
+    fn escape(&mut self) {
+        if *self == Self::Indent {
+            *self = Self::TraverseOnce;
+        }
+    }
+
+    fn clear_once(&mut self) {
+        if *self == Self::TraverseOnce {
+            *self = Self::Indent;
+        }
+    }
+
+    fn should_traverse(&mut self) -> bool {
+        let traverse = *self != Self::Indent;
+        self.clear_once();
+        traverse
+    }
+}
+
+/// The syntax of the source, independent of its place in a form.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Cypher,
+    OntologyYaml,
+    Json,
+}
+
+/// How much space the editor's text area takes before it scrolls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditorHeight {
+    Content,
+    MaxLines(usize),
+    Fixed(Pixels),
+    Fill,
+}
+
+pub fn height_for_lines(lines: usize) -> Pixels {
+    px(lines as f32 * MONO.line_height_px() + 2. * PADDING_Y)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reveal {
+    Caret,
+    Definition,
+}
+
+/// The code editor. See the module documentation.
 pub struct CodeEditor {
     focus_handle: FocusHandle,
     buffer: EditorBuffer,
     history: UndoStack,
     tokens: Vec<Token>,
     syntax_errors: Vec<SyntaxError>,
-    yaml: bool,
+    diagnostic_presentation: DiagnosticPresentation,
+    language: Language,
+    aria_label: &'static str,
+    tab_mode: TabMode,
     find: FindState,
     find_input: Entity<TextInput>,
     layout: Option<Layout>,
@@ -295,13 +312,11 @@ pub struct CodeEditor {
     /// How far the text is scrolled sideways, 0 or more. Kept in range when
     /// the editor is drawn.
     scroll_x: Pixels,
-    /// The caret moved: the next paint scrolls sideways to show it, once the
-    /// lines are shaped.
-    pending_reveal: bool,
-    max_lines: Option<usize>,
+    /// The next prepaint knows the measured row and viewport.
+    pending_reveal: Option<Reveal>,
+    height: EditorHeight,
+    wrap: bool,
     is_selecting: bool,
-    /// Escape was the last key: the next Tab moves the focus on.
-    tab_leaves: bool,
     /// The completion list and its source (issue #22).
     completion: complete::CompletionState,
     _find_events: Subscription,
@@ -324,33 +339,47 @@ impl CodeEditor {
             history: UndoStack::default(),
             tokens: Vec::new(),
             syntax_errors: Vec::new(),
-            yaml: false,
+            diagnostic_presentation: DiagnosticPresentation::InlineSummary,
+            language: Language::Cypher,
+            aria_label: "Cypher editor",
+            tab_mode: TabMode::Indent,
             find: FindState::default(),
             find_input,
             layout: None,
             scroll: ScrollHandle::new(),
             scroll_x: px(0.),
-            pending_reveal: false,
-            max_lines: None,
+            pending_reveal: None,
+            height: EditorHeight::Content,
+            wrap: false,
             is_selecting: false,
-            tab_leaves: false,
             completion: complete::CompletionState::default(),
             _find_events: find_events,
         }
     }
 
-    /// Use YAML highlighting and line comments for the ontology document.
-    pub fn yaml(mut self) -> Self {
-        self.yaml = true;
+    pub fn language(mut self, language: Language) -> Self {
+        self.language = language;
         self.retokenize();
         self
     }
 
+    pub fn aria_label(mut self, label: &'static str) -> Self {
+        self.aria_label = label;
+        self
+    }
+
+    /// Let Tab and Shift-Tab reach the adjacent controls without Escape.
+    pub fn tab_traversal(mut self) -> Self {
+        self.tab_mode = TabMode::Traverse;
+        self
+    }
+
     fn retokenize(&mut self) {
-        self.tokens = if self.yaml {
-            relatitor_core::ontology::yaml::tokenize(self.text())
-        } else {
-            tokenize(self.text())
+        self.tokens = match self.language {
+            Language::OntologyYaml => relatitor_core::ontology::yaml::tokenize(self.text()),
+            // JSON shares the lexer's double-quoted strings, numbers, brackets
+            // and true/false/null literals. The form validates the object.
+            Language::Cypher | Language::Json => tokenize(self.text()),
         };
     }
 
@@ -366,20 +395,7 @@ impl CodeEditor {
     /// Keep the viewport still if the first few lines already fit.
     pub fn reveal_definition(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.reveal(range, cx);
-        let height = self.scroll.bounds().size.height;
-        if height <= px(0.) {
-            return;
-        }
-        let line_height = px(MONO.line_height_px());
-        let line = self.buffer.line_of(self.buffer.cursor());
-        let top = px(PADDING_Y) + line_height * line as f32;
-        let body = (line_height * (self.buffer.line_count() - line).min(5) as f32).min(height);
-        let offset = self.scroll.offset();
-        if top + body > height - offset.y {
-            let above = (height * 0.25).min(height - body);
-            self.scroll
-                .set_offset(point(offset.x, (above - top).min(px(0.))));
-        }
+        self.pending_reveal = Some(Reveal::Definition);
     }
 
     /// Starting text, with nothing to undo.
@@ -391,8 +407,39 @@ impl CodeEditor {
 
     /// Shows at most `lines` lines and scrolls the rest.
     pub fn max_lines(mut self, lines: usize) -> Self {
-        self.max_lines = Some(lines.max(1));
+        self.height = EditorHeight::MaxLines(lines.max(1));
         self
+    }
+
+    /// Start with long lines wrapped to the available width.
+    pub fn soft_wrap(mut self) -> Self {
+        self.wrap = true;
+        self
+    }
+
+    pub fn wraps(&self) -> bool {
+        self.wrap
+    }
+
+    pub fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        self.wrap = !self.wrap;
+        self.layout = None;
+        self.scroll_to_cursor();
+        cx.notify();
+    }
+
+    /// Take all the space allocated by the parent.
+    pub fn fill_height(mut self) -> Self {
+        self.height = EditorHeight::Fill;
+        self
+    }
+
+    pub fn set_height(&mut self, height: EditorHeight, cx: &mut Context<Self>) {
+        if self.height != height {
+            self.height = height;
+            self.scroll_to_cursor();
+            cx.notify();
+        }
     }
 
     /// The text. Line breaks are `\n`.
@@ -442,16 +489,25 @@ impl CodeEditor {
         self.replace(None, text, false, cx);
     }
 
-    /// Shows `error` underlined at its position, or clears it. Any edit clears
-    /// it too, since the position no longer holds.
-    pub fn set_syntax_error(&mut self, error: Option<SyntaxError>, cx: &mut Context<Self>) {
-        self.set_syntax_errors(error.into_iter().collect(), cx);
+    /// Show or clear one located problem. Any edit clears it too.
+    pub fn set_syntax_error(
+        &mut self,
+        error: Option<SyntaxError>,
+        presentation: DiagnosticPresentation,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_syntax_errors(error.into_iter().collect(), presentation, cx);
     }
 
-    /// Underline all located problems in a document. The ontology studio
-    /// supplies its own list, while Query shows the first error here.
-    pub fn set_syntax_errors(&mut self, errors: Vec<SyntaxError>, cx: &mut Context<Self>) {
+    /// Underline all located problems and optionally show the first message.
+    pub fn set_syntax_errors(
+        &mut self,
+        errors: Vec<SyntaxError>,
+        presentation: DiagnosticPresentation,
+        cx: &mut Context<Self>,
+    ) {
         self.syntax_errors = errors;
+        self.diagnostic_presentation = presentation;
         cx.notify();
     }
 
@@ -463,15 +519,7 @@ impl CodeEditor {
     /// The caret's bounds in the window as last drawn, for a popup placed at
     /// the cursor (completion).
     pub fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
-        let layout = self.layout.as_ref()?;
-        let cursor = self.buffer.cursor();
-        let line = self.buffer.line_of(cursor);
-        let shaped = layout.lines.get(line)?;
-        let x = shaped.x_for_index(cursor - self.buffer.line_range(line).start);
-        Some(Bounds::new(
-            point(layout.text_origin_x() + x, line_top(layout, line)),
-            size(px(1.5), layout.line_height),
-        ))
+        self.layout.as_ref()?.caret_bounds(self.buffer.cursor())
     }
 
     /// Whether the find row is open.
@@ -573,6 +621,7 @@ impl CodeEditor {
     /// ([`Self::completion_after_typing`]).
     fn text_changed(&mut self, cx: &mut Context<Self>) {
         self.completion.close();
+        self.layout = None;
         self.retokenize();
         self.syntax_errors.clear();
         if self.find.open {
@@ -591,7 +640,7 @@ impl CodeEditor {
 
     fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history.seal();
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         window.notify_text_selection_changed(&self.focus_handle);
         self.scroll_to_cursor();
         let kept = self.open_completion_word();
@@ -617,12 +666,34 @@ impl CodeEditor {
         self.movement(window, cx, EditorBuffer::right);
     }
 
+    fn vertical(
+        &mut self,
+        direction: isize,
+        select: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (target, goal) = self
+            .layout
+            .as_ref()
+            .and_then(|layout| layout.vertical_target(&self.buffer, direction))
+            .map_or_else(
+                || {
+                    let (target, goal) = self.buffer.logical_vertical_target(direction);
+                    (target, Some(goal))
+                },
+                |target| (target, None),
+            );
+        self.buffer.apply_vertical_target(target, goal, select);
+        self.moved(window, cx);
+    }
+
     fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::up);
+        self.vertical(-1, false, window, cx);
     }
 
     fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::down);
+        self.vertical(1, false, window, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -634,11 +705,11 @@ impl CodeEditor {
     }
 
     fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::select_up);
+        self.vertical(-1, true, window, cx);
     }
 
     fn select_down(&mut self, _: &SelectDown, window: &mut Window, cx: &mut Context<Self>) {
-        self.movement(window, cx, EditorBuffer::select_down);
+        self.vertical(1, true, window, cx);
     }
 
     fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
@@ -662,7 +733,7 @@ impl CodeEditor {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let kept = self.open_completion_word();
         let before = self.buffer.selection();
         if let Some(change) = self.buffer.backspace() {
@@ -673,7 +744,7 @@ impl CodeEditor {
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let kept = self.open_completion_word();
         let before = self.buffer.selection();
         if let Some(change) = self.buffer.delete() {
@@ -684,16 +755,30 @@ impl CodeEditor {
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let text = indent::newline(&self.buffer);
         self.replace(None, &text, false, cx);
         self.edited(window);
     }
 
     fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.tab_leaves) {
-            // Escape, then Tab: let the focus scope move the focus on.
+        self.tab(false, window, cx);
+    }
+
+    fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab(true, window, cx);
+    }
+
+    fn tab(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_mode.should_traverse() {
             cx.propagate();
+            return;
+        }
+        if reverse {
+            if let Some(edit) = indent::outdent(&self.buffer) {
+                self.apply_line_edit(edit, cx);
+                self.edited(window);
+            }
             return;
         }
         if self.buffer.selection().is_empty() {
@@ -705,21 +790,13 @@ impl CodeEditor {
         self.edited(window);
     }
 
-    fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.tab_leaves) {
-            cx.propagate();
-            return;
-        }
-        if let Some(edit) = indent::outdent(&self.buffer) {
-            self.apply_line_edit(edit, cx);
-            self.edited(window);
-        }
-    }
-
     fn toggle_comment(&mut self, _: &ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) =
-            comment::toggle_comment(&self.buffer, if self.yaml { "# " } else { "// " })
-        {
+        let marker = match self.language {
+            Language::Cypher => "// ",
+            Language::OntologyYaml => "# ",
+            Language::Json => return,
+        };
+        if let Some(edit) = comment::toggle_comment(&self.buffer, marker) {
             self.apply_line_edit(edit, cx);
             self.edited(window);
         }
@@ -867,7 +944,7 @@ impl CodeEditor {
         } else {
             // Escape with nothing to close: the next Tab leaves the editor, and
             // Escape goes on to an enclosing popover or dialog.
-            self.tab_leaves = true;
+            self.tab_mode.escape();
             cx.propagate();
         }
     }
@@ -917,21 +994,9 @@ impl CodeEditor {
 
     /// The text offset under `position` (window coordinates), as last drawn.
     fn offset_for_position(&self, position: Point<Pixels>) -> usize {
-        let Some(layout) = self.layout.as_ref() else {
-            return self.buffer.cursor();
-        };
-        let line = line_at(layout, position.y, self.buffer.line_count());
-        let range = self.buffer.line_range(line);
-        // Over the gutter counts as the first column in view.
-        let x = position.x.max(layout.text_left) - layout.text_origin_x();
-        if x <= px(0.) {
-            return range.start;
-        }
-        let index = layout
-            .lines
-            .get(line)
-            .map_or(0, |shaped| shaped.closest_index_for_x(x));
-        (range.start + index).min(range.end)
+        self.layout.as_ref().map_or(self.buffer.cursor(), |layout| {
+            layout.offset_for_position(position, &self.buffer)
+        })
     }
 
     /// A mainly sideways scroll moves the text sideways and goes no further, so
@@ -951,41 +1016,10 @@ impl CodeEditor {
         cx.stop_propagation();
     }
 
-    /// Scrolls so the cursor's line shows, when the editor scrolls at all, and
-    /// asks the next paint to bring the caret into view sideways.
+    /// Reveal both axes once the lines have been measured.
     fn scroll_to_cursor(&mut self) {
-        self.pending_reveal = true;
-        let viewport = self.scroll.bounds();
-        if viewport.size.height <= px(0.) {
-            return;
-        }
-        let line_height = px(MONO.line_height_px());
-        let line = self.buffer.line_of(self.buffer.cursor());
-        let top = px(PADDING_Y) + line_height * line as f32;
-        let bottom = top + line_height;
-        let offset = self.scroll.offset();
-        let scrolled = -offset.y;
-        if top < scrolled {
-            self.scroll.set_offset(point(offset.x, -top));
-        } else if bottom > scrolled + viewport.size.height {
-            self.scroll
-                .set_offset(point(offset.x, -(bottom - viewport.size.height)));
-        }
+        self.pending_reveal = Some(Reveal::Caret);
     }
-}
-
-/// The top of `line` in the window.
-fn line_top(layout: &Layout, line: usize) -> Pixels {
-    layout.bounds.top() + px(PADDING_Y) + layout.line_height * line as f32
-}
-
-/// The line under window `y`, limited to the lines there are.
-fn line_at(layout: &Layout, y: Pixels, line_count: usize) -> usize {
-    let from_top = y - layout.bounds.top() - px(PADDING_Y);
-    if from_top <= px(0.) {
-        return 0;
-    }
-    ((from_top / layout.line_height).floor() as usize).min(line_count.saturating_sub(1))
 }
 
 impl EntityInputHandler for CodeEditor {
@@ -1051,7 +1085,7 @@ impl EntityInputHandler for CodeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let kept = self.open_completion_word();
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
         self.replace(range, new_text, true, cx);
@@ -1067,7 +1101,7 @@ impl EntityInputHandler for CodeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.tab_leaves = false;
+        self.tab_mode.clear_once();
         let range = range_utf16.map(|range| self.buffer.range_from_utf16(&range));
         // The selection is given in UTF-16 relative to the new text.
         let selected = new_selected_range_utf16.map(|selected| {
@@ -1087,19 +1121,9 @@ impl EntityInputHandler for CodeEditor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let layout = self.layout.as_ref()?;
-        let range = self.buffer.range_from_utf16(&range_utf16);
-        let line = self.buffer.line_of(range.start);
-        let line_range = self.buffer.line_range(line);
-        let shaped = layout.lines.get(line)?;
-        let start = shaped.x_for_index(range.start - line_range.start);
-        let end = shaped.x_for_index(range.end.min(line_range.end) - line_range.start);
-        let top = line_top(layout, line);
-        let left = layout.text_origin_x();
-        Some(Bounds::from_corners(
-            point(left + start, top),
-            point(left + end.max(start), top + layout.line_height),
-        ))
+        self.layout
+            .as_ref()?
+            .bounds_for_range(self.buffer.range_from_utf16(&range_utf16))
     }
 
     fn character_index_for_point(
@@ -1123,7 +1147,6 @@ impl Render for CodeEditor {
             // focus goes elsewhere.
             self.completion.close();
         }
-        let line_height = MONO.line_height_px();
         let key_context = if self.completion.is_open() {
             complete::KEY_CONTEXT_COMPLETING
         } else {
@@ -1132,21 +1155,19 @@ impl Render for CodeEditor {
         let text_area = div()
             .id("code-editor-text")
             .role(gpui::Role::MultilineTextInput)
-            .aria_label(if self.yaml {
-                "Ontology YAML"
-            } else {
-                "Cypher editor"
-            })
+            .aria_label(self.aria_label)
             .when(window.is_a11y_active(), |el| {
                 el.aria_value(self.text().to_owned())
             })
-            .when(self.yaml, |area| area.flex_1().min_h_0())
             .key_context(key_context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .w_full()
-            .when_some(self.max_lines, |this, lines| {
-                this.max_h(px(lines as f32 * line_height + 2. * PADDING_Y))
+            .map(|area| match self.height {
+                EditorHeight::Content => area,
+                EditorHeight::MaxLines(lines) => area.max_h(height_for_lines(lines)),
+                EditorHeight::Fixed(height) => area.h(height),
+                EditorHeight::Fill => area.flex_1().min_h_0(),
             })
             .overflow_y_scroll()
             // A sideways delta is the editor's own (`on_scroll`); without this,
@@ -1224,10 +1245,11 @@ impl Render for CodeEditor {
         let error_row = self
             .syntax_errors
             .first()
-            .filter(|_| !self.yaml)
+            .filter(|_| self.diagnostic_presentation == DiagnosticPresentation::InlineSummary)
             .map(|error| {
                 let first = error.message.lines().next().unwrap_or_default();
                 div()
+                    .debug_selector(|| "code-editor-diagnostic".into())
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1246,7 +1268,9 @@ impl Render for CodeEditor {
         MONO.apply(div())
             .flex()
             .flex_col()
-            .when(self.yaml, |area| area.flex_1().min_h_0())
+            .when(self.height == EditorHeight::Fill, |area| {
+                area.flex_1().min_h_0()
+            })
             .w_full()
             .bg(theme.ground)
             .text_color(theme.text)

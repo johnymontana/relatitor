@@ -66,7 +66,7 @@ pub enum DateBounds {
 }
 
 impl DateBounds {
-    /// The same typed endpoints are displayed on the chip and bound by the compiler.
+    /// Typed query parameters. The calendar and chip display the included days.
     pub fn values(&self) -> (Value, Value) {
         match self {
             Self::Dates(a, b) | Self::ZonedDays(a, b) => (Value::Date(*a), Value::Date(*b)),

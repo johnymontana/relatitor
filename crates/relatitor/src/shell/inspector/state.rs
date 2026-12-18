@@ -225,6 +225,13 @@ pub fn page_outcome(run: &RunState, page: Option<Vec<Neighbour>>) -> PageOutcome
     }
 }
 
+/// A form belongs to one editor for its entire lifetime.
+pub(super) enum Editing {
+    Idle,
+    Inline(super::fields::Form),
+    Graph(super::fields::GraphProperty),
+}
+
 /// One database's inspector.
 pub struct InspectorState {
     /// The element read, or none: for several elements, a label or a type
@@ -247,7 +254,7 @@ pub struct InspectorState {
     pub(super) open_values: HashSet<String>,
     /// Property rows of the node or relationship shown, made once per read (#242, #407).
     pub(super) cells: PropertyCells,
-    pub(super) form: Option<super::fields::Form>,
+    pub(super) editing: Editing,
     node: Entity<QueryRunner<Option<NodeDetails>>>,
     relationship: Entity<QueryRunner<Option<RelationshipDetails>>>,
     more: Entity<QueryRunner<Vec<Neighbour>>>,
@@ -434,21 +441,29 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
         ResultSlot::Ready(result) => Some(result.as_ref()),
         _ => None,
     };
-    let element_id = match &selected {
-        Some(Selected::Node(key) | Selected::Relationship(key)) => Some(parse_element_id(key)),
-        _ => None,
-    };
-    let details = match (&selected, element_id) {
-        (_, Some(None)) => Details::NotFound,
-        (Some(Selected::Node(_)), Some(Some(n))) => Details::Loading {
-            node: from_result.and_then(|r| inspect::node_in_result(r, n)),
-            relationship: None,
+    let (details, element_id) = match &selected {
+        Some(Selected::Node(key)) => match parse_element_id(key) {
+            Some(n) => (
+                Details::Loading {
+                    node: from_result.and_then(|r| inspect::node_in_result(r, n)),
+                    relationship: None,
+                },
+                Some(n),
+            ),
+            None => (Details::NotFound, None),
         },
-        (Some(Selected::Relationship(_)), Some(Some(r))) => Details::Loading {
-            node: None,
-            relationship: from_result.and_then(|res| inspect::relationship_in_result(res, r)),
+        Some(Selected::Relationship(key)) => match parse_element_id(key) {
+            Some(r) => (
+                Details::Loading {
+                    node: None,
+                    relationship: from_result
+                        .and_then(|res| inspect::relationship_in_result(res, r)),
+                },
+                Some(r),
+            ),
+            None => (Details::NotFound, None),
         },
-        _ => Details::Nothing,
+        _ => (Details::Nothing, None),
     };
     let mut cells = PropertyCells::default();
     match &details {
@@ -490,7 +505,7 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             many: VirtualListState::fixed(many, px(ROW_HEIGHT)),
             open_values: HashSet::new(),
             cells,
-            form: None,
+            editing: Editing::Idle,
             node: node.clone(),
             relationship: relationship.clone(),
             more,
@@ -503,7 +518,7 @@ fn start(shell: &mut Shell, id: DatabaseId, selected: Option<Selected>, cx: &mut
             _subscriptions: subscriptions,
         },
     );
-    let (Some(session), Some(Some(element))) = (
+    let (Some(session), Some(element)) = (
         shell.route.workspace().get(id).and_then(|db| db.session()),
         element_id,
     ) else {
@@ -798,7 +813,7 @@ impl Shell {
             icon: Icon::Copy,
             tone: PillTone::Neutral,
         };
-        self.update_status_bar(cx, |bar| bar.set_message(Some(message)));
+        self.update_status_bar(cx, |bar| bar.set_global_message(Some(message)));
     }
 
     /// Copy as JSON: the element the inspector shows, in the typed form.

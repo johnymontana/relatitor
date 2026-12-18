@@ -379,11 +379,15 @@ fn a_pinned_result_stays_unchanged_and_closing_it_frees_it(cx: &mut TestAppConte
 
     pin(&shell, id, cx);
     assert_eq!(pin_count(&shell, id, cx), 1);
-    let (pin_id, held, table) = shell.read_with(cx, |s, _| {
+    let (pin_id, held, table) = shell.read_with(cx, |s, cx| {
         let history = &s.query.get(id).unwrap().history;
         let pin = &history.pins[0];
         assert_eq!(history.shown_pin, Some(pin.id), "the pin shows");
-        (pin.id, Arc::downgrade(&pin.result), pin.table.downgrade())
+        (
+            pin.id,
+            Arc::downgrade(pin.result(cx)),
+            pin.table.downgrade(),
+        )
     });
     // Moved, not copied: the main view is empty.
     assert_eq!(
@@ -402,12 +406,12 @@ fn a_pinned_result_stays_unchanged_and_closing_it_frees_it(cx: &mut TestAppConte
         Params::new(),
         cx,
     );
-    shell.read_with(cx, |s, _| {
+    shell.read_with(cx, |s, cx| {
         let history = &s.query.get(id).unwrap().history;
         let pin = &history.pins[0];
-        assert_eq!(*pin.result, rows);
-        assert!(Arc::ptr_eq(&pin.result, &held.upgrade().unwrap()));
-        assert_eq!(pin.statement, "UNWIND range(1, 3) AS n RETURN n");
+        assert_eq!(**pin.result(cx), rows);
+        assert!(Arc::ptr_eq(pin.result(cx), &held.upgrade().unwrap()));
+        assert_eq!(pin.request.statement, "UNWIND range(1, 3) AS n RETURN n");
         assert_eq!(history.shown_pin, None, "the new result shows");
     });
     redraw(&shell, cx);
@@ -463,15 +467,46 @@ fn a_sixth_pin_closes_the_oldest_and_a_plan_cannot_be_pinned(cx: &mut TestAppCon
         "no notice while there is room"
     );
 
+    // Refusing an empty slot or a plan must not evict an older pin.
+    pin(&shell, id, cx);
+    assert_eq!(pin_count(&shell, id, cx), MAX_PINS);
+    shell.update(cx, |s, cx| s.run_query(id, RunKind::Explain, cx));
+    settle(cx, |cx| {
+        shell.read_with(cx, |s, cx| !s.query.get(id).unwrap().is_busy(cx))
+    });
+    pin(&shell, id, cx);
+    shell.read_with(cx, |s, _| {
+        let pins = &s.query.get(id).unwrap().history.pins;
+        assert_eq!(pins.len(), MAX_PINS);
+        assert_eq!(pins[0].id, oldest);
+        let slot = s.workspace().get(id).unwrap().result();
+        assert!(matches!(slot, ResultSlot::Ready(result) if matches!(result.output, QueryOutput::Plan(_))));
+    });
+
     // With five pinned, the Pin button is still live: a click on it pins the
     // sixth.
     run(&shell, id, "RETURN 'sixth' AS n", Params::new(), cx);
+    run(&shell, id, "CREATE (:Blocked)", Params::new(), cx);
     redraw(&shell, cx);
     let at = five_pins_are_readable(&shell, id, cx);
     cx.simulate_click(at.center(), Modifiers::none());
     cx.run_until_parked();
 
     assert_eq!(pin_count(&shell, id, cx), MAX_PINS, "still five pinned");
+    shell.read_with(cx, |s, cx| {
+        let db = s.workspace().get(id).unwrap();
+        let tab = s.query.get(id).unwrap();
+        assert_eq!(
+            db.query_failure().unwrap().request.statement,
+            "CREATE (:Blocked)"
+        );
+        assert!(
+            super::super::messages::diagnostic(db, tab, cx)
+                .unwrap()
+                .text
+                .contains("read-only")
+        );
+    });
     shell.read_with(cx, |s, _| {
         let history = &s.query.get(id).unwrap().history;
         assert!(
@@ -479,9 +514,13 @@ fn a_sixth_pin_closes_the_oldest_and_a_plan_cannot_be_pinned(cx: &mut TestAppCon
             "the oldest pin is closed"
         );
         let newest = history.pins.last().unwrap();
-        assert_eq!(newest.statement, "RETURN 'sixth' AS n");
+        assert_eq!(newest.request.statement, "RETURN 'sixth' AS n");
         assert_eq!(history.shown_pin, Some(newest.id), "the new pin shows");
-        let statements: Vec<&str> = history.pins.iter().map(|p| p.statement.as_str()).collect();
+        let statements: Vec<&str> = history
+            .pins
+            .iter()
+            .map(|p| p.request.statement.as_str())
+            .collect();
         assert_eq!(
             statements,
             [

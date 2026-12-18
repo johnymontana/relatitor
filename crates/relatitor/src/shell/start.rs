@@ -506,11 +506,9 @@ async fn run_statement(
     };
     until(this, cx, |shell, _, cx| {
         let idle = shell.query.get(id).is_none_or(|tab| !tab.is_busy(cx));
-        let has_result = shell
-            .route
-            .workspace()
-            .get(id)
-            .is_none_or(|db| !matches!(db.result(), ResultSlot::Empty));
+        let has_result = shell.route.workspace().get(id).is_none_or(|db| {
+            db.query_failure().is_some() || !matches!(db.result(), ResultSlot::Empty)
+        });
         idle && has_result
     })
     .await

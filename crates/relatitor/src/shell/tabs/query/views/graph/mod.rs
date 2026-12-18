@@ -113,6 +113,8 @@ pub const ZOOM_STEP: f64 = 1.25;
 pub struct GraphView {
     /// The legend of the graph showing.
     legend: Legend,
+    /// Changes to graph counts before applying visibility filters.
+    pending_counts: String,
     /// Each node's full caption, by id, for the search.
     captions: HashMap<String, String>,
     /// The search field, made once.
@@ -152,6 +154,11 @@ pub struct GraphView {
 }
 
 impl GraphView {
+    /// The full caption of a node in the Query graph, including hidden nodes.
+    pub(in crate::shell) fn node_caption(&self, id: &str) -> Option<&str> {
+        self.captions.get(id).map(String::as_str)
+    }
+
     pub fn legend(&self) -> &Legend {
         &self.legend
     }
@@ -215,7 +222,6 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         // Pin moves the rows out of the main view. Retire its graph and
         // exploration too, just as for a replacement result with no nodes.
         ResultSlot::Empty => result::Graph::default(),
-        ResultSlot::Failed(_) => return,
     };
     let Some(tab) = shell.query.get(id) else {
         return;
@@ -238,6 +244,9 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let full_counts = (model.nodes().len(), model.relationships().len());
     let model = visible(&model, exploration);
     let search = view.search.clone();
+    // A new result retires the editor even if the same ids remain visible.
+    shell.close_property_target(id);
+    shell.close_query_popup(id, cx);
     // The selection keeps only what the graph as drawn still shows (issue
     // #320); for the same elements that is all of it.
     // Empty also means a replacement statement has only been loaded.
@@ -281,6 +290,7 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         view.full_counts = full_counts;
         view.base = Some(base);
         view.canvas_revision = None;
+        view.pending_counts.clear();
         if !same {
             view.exploration = kept;
             view.pending = None;
@@ -671,19 +681,23 @@ fn count(n: usize, one: &str, many: &str) -> String {
     )
 }
 
+/// An empty Query graph still needs its canvas to create the first node.
+pub(in crate::shell) fn eligible(shell: &Shell, id: DatabaseId, model: &GraphModel) -> bool {
+    !model.nodes().is_empty() || shell.edits.stage(id).is_some()
+}
+
 pub fn render(
     shell: &Shell,
     id: DatabaseId,
     _window: &mut Window,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let has_nodes = shell.edits.stage(id).is_some()
-        || shell
-            .route
-            .workspace()
-            .get(id)
-            .and_then(|db| db.graph(DatabaseTab::Query))
-            .is_some_and(|m| !m.nodes().is_empty())
+    let show_tools = shell
+        .route
+        .workspace()
+        .get(id)
+        .and_then(|db| db.graph(DatabaseTab::Query))
+        .is_some_and(|model| eligible(shell, id, model))
         || shell
             .query
             .get(id)
@@ -725,7 +739,7 @@ pub fn render(
             shell.set_graph_layout(id, Layout::Hierarchical, cx)
         }))
         .on_action(cx.listener(move |shell, _: &Relayout, _, cx| shell.relayout_graph(id, cx)))
-        .when(has_nodes, |this| {
+        .when(show_tools, |this| {
             this.child(graph_tools(shell, id, DatabaseTab::Query, cx))
                 .children(explore::notice_row(shell, id, cx))
                 .child(legend::legend_row(shell, id, cx))
@@ -809,33 +823,4 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
         Database,
         AppOnly,
     ))
-}
-
-impl GraphView {
-    /// Include expanded nodes when applying the same vector restrictions as the inspector.
-    pub(in crate::shell) fn canvas_property(
-        &self,
-        target: &relatitor_core::graph::bridge::Target,
-        key: &str,
-    ) -> Option<&relatitor_core::result::Value> {
-        use relatitor_core::graph::bridge::Target;
-        [Some(self.exploration.added()), self.base.as_ref()]
-            .into_iter()
-            .flatten()
-            .find_map(|graph| match target {
-                Target::Node { id } => {
-                    let id = id.parse::<i64>().ok()?;
-                    graph.nodes.iter().find(|n| n.id == id)?.properties.get(key)
-                }
-                Target::Relationship { id } => {
-                    let id = id.parse::<i64>().ok()?;
-                    graph
-                        .relationships
-                        .iter()
-                        .find(|n| n.id == id)?
-                        .properties
-                        .get(key)
-                }
-            })
-    }
 }

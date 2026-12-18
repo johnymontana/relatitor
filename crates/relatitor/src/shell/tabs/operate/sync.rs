@@ -15,7 +15,7 @@ use relatitor_core::{
     cli::SystemCli,
     operate::sync::{Connection, Login, Pull, PullPlan, PushPlan, PushReport},
     settings::{SecretKey, SecretValue},
-    shell::{DatabaseId, DatabaseTab, Mode},
+    shell::DatabaseId,
 };
 use std::{collections::HashMap, path::PathBuf};
 
@@ -50,6 +50,17 @@ enum State {
     Pushed(PushReport),
     Removing(Connection),
 }
+
+impl Panel {
+    pub(super) fn navigation_status(&self) -> Option<&'static str> {
+        match self.state {
+            State::Busy(_) => Some("Running"),
+            State::Push(_) | State::Pull(_) | State::Removing(_) => Some("Review"),
+            _ => None,
+        }
+    }
+}
+
 fn field(value: &str, placeholder: &str, cx: &mut Context<Shell>) -> Entity<TextInput> {
     let hint = placeholder.to_owned();
     cx.new(|cx| TextInput::new(cx).text_value(value).placeholder(hint))
@@ -91,16 +102,7 @@ pub(super) fn ensure(s: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 }
 impl Shell {
     pub(crate) fn show_sync(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.workspace().active_id() else {
-            return;
-        };
-        self.select_tab(DatabaseTab::Operate, cx);
-        if self.route().mode() == Mode::Remote {
-            return;
-        }
-        ensure(self, id, cx);
-        self.operate.scroll.requested_panel.set(Some("sync-panel"));
-        cx.notify();
+        self.show_operate_section(super::Section::Sync, cx);
     }
 }
 fn summary(c: &Connection) -> String {

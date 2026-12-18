@@ -16,13 +16,28 @@ use super::{
 use crate::{
     engine::StoreMetadata,
     ontology::{self, Document},
-    session::{CancelToken, RunOptions, SessionError, StoreForm},
+    session::{CancelToken, RunOptions, Session, SessionError, StoreForm},
     settings::StoreIdentity,
+    store::{FileId, handle_id},
 };
 
 fn trimmed(text: &str) -> Option<String> {
     let text = text.trim();
     (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// Label a source in captured target order. Query across can include more
+/// than 26 databases, so continue after Z with AA, AB, and so on.
+pub fn source_label(mut index: usize, name: &str) -> String {
+    let mut letters = String::new();
+    loop {
+        letters.insert(0, char::from(b'A' + (index % 26) as u8));
+        if index < 26 {
+            break;
+        }
+        index = index / 26 - 1;
+    }
+    format!("{letters} · {name}")
 }
 
 impl Row {
@@ -60,6 +75,18 @@ impl Row {
         self.path == earlier.path
             && self.context.same_file(&earlier.context)
             && self.context.arrived <= earlier.context.arrived
+    }
+
+    /// The editor's retained handle pins the original file even if another
+    /// store has since appeared at this path.
+    pub fn matches_writer(&self, session: &Session) -> bool {
+        self.status == Status::WriterActive
+            && session.is_editor()
+            && self.context.file_id.is_some_and(|file| {
+                session
+                    .original_file()
+                    .is_some_and(|h| handle_id(&h) == file)
+            })
     }
 
     /// Blocking, read-only observation of this selected store. Preserve the
@@ -130,9 +157,14 @@ impl Row {
             && self.context.writer_seen.is_none_or(|seen| seen >= start)
     }
 
+    pub(super) fn complete_observation(&self) -> bool {
+        self.context.file_id.is_some() && self.status != Status::Unknown
+    }
+
     /// Consent covers the same file, checkpoint and writer interval.
     pub fn same_observation(&self, earlier: &Row) -> bool {
-        self.same_store(earlier)
+        self.complete_observation()
+            && self.same_store(earlier)
             && self.context.stamp == earlier.context.stamp
             && self.status == earlier.status
             && !self.saw_writer_since(earlier)
@@ -162,23 +194,14 @@ impl Row {
     }
 }
 
-/// Version and id are per store. Only a current, trimmed name is a group key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OntologyName {
-    pub name: Option<String>,
-    pub id: Option<String>,
-    pub version: Option<String>,
-}
+pub use crate::ontology::DocumentMetadata as OntologyName;
 
-impl From<&Document> for OntologyName {
-    fn from(document: &Document) -> Self {
-        let model = document.model();
-        Self {
-            name: trimmed(&model.name),
-            id: trimmed(&model.id),
-            version: trimmed(&model.version),
-        }
-    }
+/// Fleet shows the version beside its group name, where one was declared.
+pub fn version_label(document: &OntologyName) -> String {
+    document
+        .version
+        .as_ref()
+        .map_or_else(|| "No version".into(), |version| format!("v{version}"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,7 +258,7 @@ pub struct Context {
     pub last: Option<OntologyName>,
     pub checked_at: Option<SystemTime>,
     pub attempted_at: Option<SystemTime>,
-    file_id: Option<(u64, u64)>,
+    file_id: Option<FileId>,
     stamp: u64,
     writer_seen: Option<SystemTime>,
     #[serde(skip)]
@@ -281,7 +304,7 @@ impl Context {
             facts.commit_ts.hash(&mut hash);
         }
         Self {
-            file_id: stamp.file_id,
+            file_id: Some(stamp.fingerprint.file_id()),
             stamp: hash.finish(),
             writer_seen,
             arrived,
@@ -302,6 +325,15 @@ impl Context {
             _ if self.state == State::Busy => self.invalidate(),
             _ => {}
         }
+    }
+
+    /// A previous check can supply dated details, never current membership.
+    pub fn has_stale_hint(&self) -> bool {
+        self.checked_at.is_some()
+            && !matches!(
+                self.state,
+                State::Named | State::NoOntology | State::Unnamed
+            )
     }
 
     pub fn group_name(&self) -> Option<&str> {
@@ -462,7 +494,7 @@ impl OntologyCheck {
 
 fn parse(yaml: String) -> Result<OntologyName, SessionError> {
     Document::parse(yaml)
-        .map(|doc| OntologyName::from(&doc))
+        .map(|doc| doc.metadata())
         .map_err(|_| SessionError::Engine {
             message: "The stored ontology is invalid.".into(),
         })
@@ -510,6 +542,43 @@ fn selected_bundle() -> Row {
 }
 
 #[test]
+fn source_letters_continue_after_z() {
+    for (index, letters) in [(0, "A"), (25, "Z"), (26, "AA"), (701, "ZZ"), (702, "AAA")] {
+        assert_eq!(source_label(index, "Docs"), format!("{letters} · Docs"));
+    }
+}
+
+#[test]
+fn ontology_versions_distinguish_missing_documents_versions_and_stale_checks() {
+    let mut context = Context::default();
+    assert!(!context.has_stale_hint());
+    let at = SystemTime::UNIX_EPOCH;
+    context.confirmed(None, at);
+    assert_eq!(context.group_label(), "No ontology");
+    assert!(!context.has_stale_hint());
+    let mut doc = OntologyName {
+        name: Some(" Agent Memory ".into()),
+        id: None,
+        version: None,
+    };
+    assert_eq!(version_label(&doc), "No version");
+    for version in ["1.2.0", "1.3.0"] {
+        doc.version = Some(version.into());
+        context.confirmed(Some(doc.clone()), at);
+        assert_eq!(version_label(&doc), format!("v{version}"));
+        assert_eq!(context.group_name(), Some("Agent Memory"));
+        assert!(!context.has_stale_hint());
+    }
+    context.invalidate();
+    assert!(context.has_stale_hint());
+    assert_eq!(context.group_name(), None);
+    context.status(&Status::WriterActive);
+    assert!(context.has_stale_hint());
+    context.status(&Status::Unknown);
+    assert!(context.has_stale_hint());
+}
+
+#[test]
 fn only_a_known_earlier_writer_is_ignored_during_search() {
     let mut row = selected_bundle();
     let start = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
@@ -524,6 +593,46 @@ fn only_a_known_earlier_writer_is_ignored_during_search() {
 }
 
 #[test]
+fn writer_identity_requires_a_verified_editor() {
+    use crate::engine::RelateEngine;
+    use crate::shell::{DatabaseRef, Workspace, open_session};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exporter.rl");
+    drop(relate::Database::open(path.to_str().unwrap()).unwrap());
+    let mut workspace = Workspace::new();
+    let db = DatabaseRef::from_path(&path);
+    let id = workspace.begin_open(db.clone());
+    let reader = open_session(&RelateEngine, &db).unwrap();
+    assert!(workspace.finish_open(id, Ok(reader)).is_none());
+    let mut row = Registry::default()
+        .scan(&Sources {
+            recents: vec![path],
+            ..Default::default()
+        })
+        .rows
+        .pop()
+        .unwrap();
+    row.status = Status::WriterActive;
+    assert!(
+        !row.matches_writer(workspace.get(id).unwrap().session().unwrap()),
+        "reader"
+    );
+    let editor = workspace
+        .begin_session_change(id)
+        .unwrap()
+        .enter_edit()
+        .unwrap();
+    assert!(workspace.finish_open(id, Ok(editor)).is_none());
+    assert!(row.matches_writer(workspace.get(id).unwrap().session().unwrap()));
+    row.status = Status::Unknown;
+    assert!(!row.matches_writer(workspace.get(id).unwrap().session().unwrap()));
+    row.status = Status::WriterActive;
+    row.context.file_id = None;
+    assert!(!row.matches_writer(workspace.get(id).unwrap().session().unwrap()));
+}
+
+#[test]
 fn locked_bundle_without_file_identity_is_busy() {
     let selected = selected_bundle();
     let mut locked = selected.clone();
@@ -533,4 +642,5 @@ fn locked_bundle_without_file_identity_is_busy() {
     let busy = selected.clone().unavailable(error);
     assert_eq!(busy.status, Status::WriterActive);
     assert!(!busy.same_store(&selected));
+    assert!(!busy.same_observation(&busy));
 }

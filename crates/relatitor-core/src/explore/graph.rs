@@ -74,6 +74,7 @@ pub fn node_by_id(id: i64) -> CompiledFilter {
     CompiledFilter {
         statement: NODE_BY_ID.to_owned(),
         params,
+        exclusive_date_end: None,
         second_step: None,
     }
 }

@@ -33,6 +33,7 @@ mod about;
 mod chrome;
 mod database_menu;
 mod edit;
+mod export;
 #[cfg(test)]
 #[path = "../../../relatitor-core/tests/support/fleet.rs"]
 mod fleet_test;
@@ -47,6 +48,7 @@ mod palette;
 mod panel;
 mod preferences;
 mod provider_settings;
+mod quit;
 mod registry;
 mod remote;
 mod shortcuts;
@@ -73,8 +75,9 @@ use relatitor_core::graph::GraphModel;
 use relatitor_core::session::Session;
 use relatitor_core::settings::{Guardrails, SettingsStore};
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, Mode, OpenState, Rect, RightPanel, Route,
-    SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels, open_session_with_limits,
+    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, Mode, OpenDatabase, OpenState, Rect,
+    RightPanel, Route, SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels,
+    open_session_with_limits,
 };
 
 use crate::theme::ActiveTheme;
@@ -212,6 +215,10 @@ pub struct Shell {
     images: images::Images,
     ask: tabs::ask::AskTabs,
     edits: edit::EditModes,
+    vault_help: Option<DatabaseId>,
+    /// A commit outlives the Query result and the writer lease.
+    receipts: std::collections::HashMap<DatabaseId, edit::review::committed::Receipt>,
+    quit: Option<quit::Dialog>,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
     /// The status bar along the bottom (ADR-0049).
@@ -253,6 +260,14 @@ impl Shell {
             cx,
         );
 
+        // Veto native destruction so the shell and its leases remain alive
+        // through the decision, including the normal on_app_quit cleanup.
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell
+                .update(cx, |s, cx| s.request_quit(window, cx))
+                .is_err()
+        });
         let owner = window.window_handle();
         let subscriptions = vec![
             // GPUI routes bound keys to their action before key-down listeners.
@@ -302,6 +317,9 @@ impl Shell {
             images: images::Images::new(store.as_ref()),
             ask: Default::default(),
             edits: edit::EditModes::default(),
+            vault_help: None,
+            receipts: Default::default(),
+            quit: None,
             persist: Persist {
                 store,
                 pending: None,
@@ -309,7 +327,7 @@ impl Shell {
             _subscriptions: subscriptions,
             status: status_bar::StatusBar::new(),
             recents: Vec::new(),
-            fleet: home::Fleet::new(cx),
+            fleet: home::Fleet::new(window, cx),
             library: tabs::query::sidebar::library::LibraryState::default(),
             query: tabs::QueryTabs::new(),
             inspector: inspector::InspectorStates::new(),
@@ -386,25 +404,24 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let (session, remembered) = opening.await;
             let mut result = Some(session);
-            let unwanted = this
-                .update(cx, |this, cx| {
-                    cx.notify();
-                    let result = result.take().expect("taken once");
-                    this.snapshot_starts.remove(&id);
-                    let unwanted = this.route.workspace_mut().finish_open(id, result);
-                    let opened = this.route.workspace().get(id).map(|db| db.state());
-                    if opened == Some(&OpenState::Open) {
-                        this.record_recent(path);
-                        if let Some(remembered) = remembered {
-                            this.query.remember(id, remembered);
-                        }
+            let handoff = this.update(cx, |this, cx| {
+                cx.notify();
+                let result = result.take()?;
+                this.snapshot_starts.remove(&id);
+                let unwanted = this.route.workspace_mut().finish_open(id, result);
+                let opened = this.route.workspace().get(id).map(|db| db.state());
+                if opened == Some(&OpenState::Open) {
+                    this.record_recent(path);
+                    if let Some(remembered) = remembered {
+                        this.query.remember(id, remembered);
                     }
-                    unwanted
-                })
-                .ok()
-                .flatten()
-                // The shell is gone: nobody wants the session.
-                .or_else(|| result.take().and_then(Result::ok));
+                }
+                unwanted
+            });
+            let unwanted = match handoff {
+                Ok(unwanted) => unwanted,
+                Err(_) => result.and_then(Result::ok),
+            };
             if let Some(session) = unwanted {
                 // Dropping a session waits for its thread: not on the UI thread.
                 cx.background_spawn(async move { drop::<Session>(session) })
@@ -472,7 +489,9 @@ impl Shell {
             return;
         }
         self.snapshot_starts.remove(&id);
+        self.status.drop_for(id);
         self.edits.drop_for(id);
+        self.receipts.remove(&id);
         self.query.drop_for(id);
         self.ask.drop_for(id);
         self.surfaces.drop_for(id);
@@ -510,6 +529,7 @@ impl Shell {
     /// databases (issue #166) and the command palette use it.
     pub fn activate_database(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         if self.route.workspace_mut().activate(id) {
+            self.invalidate_correction();
             self.route.show_database();
             cx.notify();
         }
@@ -554,29 +574,32 @@ impl Shell {
         }
     }
 
-    /// Makes, or reloads, the graph surface of the database showing when the tab
-    /// showing draws a graph with nodes (`OpenDatabase::draws_graph`: on the
-    /// Explore tab only its Graph lens does), before the tab is drawn.
-    fn prepare_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route.scope() != Scope::Database {
-            return;
+    /// The model this tab can put on the shared surface, both when
+    /// preparing the page and when mounting it in the current frame.
+    fn eligible_graph<'a>(&self, db: &'a OpenDatabase) -> Option<&'a GraphModel> {
+        if self.route.scope() != Scope::Database
+            || db.state() != &OpenState::Open
+            || !db.draws_graph()
+        {
+            return None;
         }
+        let model = db.graph(db.tab())?;
+        let eligible = match db.tab() {
+            DatabaseTab::Query => tabs::query::views::graph::eligible(self, db.id(), model),
+            DatabaseTab::Ask => self.ask.showing_graph(db.id()) && !model.nodes().is_empty(),
+            _ => !model.nodes().is_empty(),
+        };
+        eligible.then_some(model)
+    }
+
+    fn prepare_surface(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(db) = self.route.workspace().active() else {
             return;
         };
-        if !db.draws_graph() || (db.tab() == DatabaseTab::Ask && !self.ask.showing_graph(db.id())) {
-            return;
-        }
-        let tab = db.tab();
-        let Some(model) = db.graph(tab) else {
+        let Some(model) = self.eligible_graph(db) else {
             return;
         };
-        if db.state() != &OpenState::Open
-            || (model.nodes().is_empty()
-                && !(tab == DatabaseTab::Query && self.edits.stage(db.id()).is_some()))
-        {
-            return;
-        }
+        let tab = db.tab();
         let layout = if tab == DatabaseTab::Query {
             self.graph_layout(db.id())
         } else {
@@ -611,7 +634,7 @@ impl Shell {
         let was_settings = self.route.scope() == Scope::Settings;
         change(&mut self.route);
         if was_settings && self.route.scope() != Scope::Settings {
-            self.prepare_provider(cx);
+            self.prepare_ask_provider(cx);
         }
         cx.notify();
     }
@@ -730,16 +753,17 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         // Which graph surfaces this frame draws; the rest are told after the
         // frame is built (`end_frame` below).
-        self.surfaces.begin_frame();
+        self.surfaces.begin_frame(self.quit.is_some());
         tabs::prepare_overview(self, window, cx);
         tabs::prepare_schema(self, window, cx);
+        tabs::prepare_operate(self, window, cx);
         preferences::prepare(self, cx);
         tabs::ask::prepare(self, cx);
-        self.prepare_provider(cx);
+        self.prepare_ask_provider(cx);
         self.prepare_remote();
         self.prepare_images(cx);
         edit::validation::prepare(self, cx);
-        edit::review::prepare(self);
+        edit::prepare(self, cx);
         style::prepare(self, cx);
         let (sidebar, right) = self.panel_widths(f32::from(window.viewport_size().width));
 
@@ -796,38 +820,21 @@ impl Render for Shell {
         self.surfaces.end_frame(cx);
         let graph_popup = self.popup_layer(cx);
 
-        ui::focus_scope(
+        let workspace = ui::focus_scope(
             BODY.apply(div())
                 .id("shell")
                 .track_focus(&self.focus_handle),
         )
         .capture_any_mouse_down(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
         .on_scroll(cx.listener(|shell, _, _, cx| shell.edit_activity(cx)))
-        .on_action(
-            cx.listener(|shell, _: &edit::NextEditProblem, _, cx| shell.next_edit_problem(cx)),
-        )
-        .on_action(
-            cx.listener(|shell, _: &edit::convert::ConvertDates, _, cx| {
-                shell.convert_time_dates(cx)
-            }),
-        )
-        .on_action(cx.listener(|shell, _: &edit::ToggleEdit, _, cx| shell.toggle_edit(cx)))
-        .on_action(
-            cx.listener(|shell, _: &edit::bulk::BulkSelection, _, cx| shell.open_bulk(false, cx)),
-        )
-        .on_action(
-            cx.listener(|shell, _: &edit::bulk::BulkFilter, _, cx| shell.open_bulk(true, cx)),
-        )
+        .map(|this| edit::on_actions(this, self, cx))
         .on_action(
             cx.listener(|this, _: &ShowOverview, _, cx| this.select_tab(DatabaseTab::Overview, cx)),
         )
         .on_action(
             cx.listener(|this, _: &ShowQuery, _, cx| this.select_tab(DatabaseTab::Query, cx)),
         )
-        .on_action(cx.listener(|this, _: &tabs::ask::NewQuestion, _, cx| this.new_question(cx)))
-        .on_action(cx.listener(|this, _: &tabs::ask::StopAsk, _, cx| this.stop_ask(cx)))
-        .on_action(cx.listener(|this, _: &tabs::ask::SendQuestion, _, cx| this.send_question(cx)))
-        .on_action(cx.listener(|this, _: &tabs::ask::ReviewWrite, _, cx| this.review_ask_write(cx)))
+        .map(|this| tabs::ask::on_actions(this, cx))
         .on_action(cx.listener(|this, _: &ShowAsk, _, cx| this.select_tab(DatabaseTab::Ask, cx)))
         .on_action(
             cx.listener(|this, _: &ShowExplore, _, cx| this.select_tab(DatabaseTab::Explore, cx)),
@@ -893,21 +900,6 @@ impl Render for Shell {
             }),
         )
         .map(|this| home::on_actions(this, cx))
-        .map(|this| edit::review::on_actions(this, cx))
-        .on_action(cx.listener(|s, _: &edit::canvas::CreateGraphNode, w, cx| {
-            s.canvas_action("graph.create", w, cx)
-        }))
-        .on_action(cx.listener(|s, _: &edit::canvas::DrawRelationship, w, cx| {
-            s.canvas_action("graph.draw", w, cx)
-        }))
-        .on_action(cx.listener(|s, _: &edit::canvas::EditGraphElement, w, cx| {
-            s.canvas_action("graph.edit", w, cx)
-        }))
-        .on_action(
-            cx.listener(|s, _: &edit::canvas::DeleteGraphElements, w, cx| {
-                s.canvas_action("graph.delete", w, cx)
-            }),
-        )
         .map(|this| palette::on_actions(this, cx))
         .child(chrome::title_bar(palette::search(self, cx), &theme))
         // Folders and `.rl` files dropped anywhere on the window open (issue #17).
@@ -929,7 +921,13 @@ impl Render for Shell {
             }),
         )
         .children(graph_popup)
-        .child(self.status.render(cx))
+        .child(self.status.render(&self.route, cx));
+
+        // The dialog is a sibling, outside the workspace's action handlers.
+        div()
+            .size_full()
+            .child(workspace)
+            .children(self.quit_dialog(cx))
     }
 }
 

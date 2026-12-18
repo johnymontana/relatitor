@@ -277,6 +277,18 @@ impl DatePicker {
         cx.notify();
     }
 
+    /// Reveal an explicit chart selection without taking focus or emitting
+    /// a second choice. The owner still needs to know about a new month.
+    pub fn reveal(&mut self, chosen: (Date, Date), active: Date, cx: &mut Context<Self>) {
+        self.apply(
+            |s| {
+                s.reveal(chosen, active);
+                None
+            },
+            cx,
+        );
+    }
+
     /// Puts the cursor on `day` and shows its month, telling the owner when
     /// the month changed.
     pub fn move_to(&mut self, day: Date, cx: &mut Context<Self>) {

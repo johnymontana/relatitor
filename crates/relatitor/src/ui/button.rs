@@ -114,10 +114,12 @@ pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 pub struct Button {
     id: ElementId,
     label: SharedString,
+    aria_label: Option<SharedString>,
     kind: ButtonKind,
     icon: Option<Icon>,
     disabled: bool,
     preview: Option<Interaction>,
+    focus: Option<gpui::FocusHandle>,
     on_click: Option<ClickHandler>,
 }
 
@@ -127,10 +129,12 @@ impl Button {
         Self {
             id: id.into(),
             label: label.into(),
+            aria_label: None,
             kind: ButtonKind::Default,
             icon: None,
             disabled: false,
             preview: None,
+            focus: None,
             on_click: None,
         }
     }
@@ -140,8 +144,20 @@ impl Button {
         Self::new(id, label).kind(ButtonKind::IconOnly).icon(icon)
     }
 
+    /// Include context for controls whose visible label is repeated, e.g. a table cell.
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+
     pub fn kind(mut self, kind: ButtonKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Let a dialog place keyboard focus on a particular button.
+    pub fn track_focus(mut self, handle: &gpui::FocusHandle) -> Self {
+        self.focus = Some(handle.clone().tab_stop(true));
         self
     }
 
@@ -179,8 +195,9 @@ impl RenderOnce for Button {
         let icon_only = kind == ButtonKind::IconOnly;
         let element = BODY
             .apply(div().id(self.id))
+            .when_some(self.focus, |el, focus| el.track_focus(&focus))
             .role(gpui::Role::Button)
-            .aria_label(self.label.clone())
+            .aria_label(self.aria_label.unwrap_or_else(|| self.label.clone()))
             .when(self.disabled, |el| {
                 el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
             })

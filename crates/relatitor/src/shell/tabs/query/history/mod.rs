@@ -12,7 +12,7 @@
 //!
 //! Pins. One result at a time shows in the main view. Pin moves the current
 //! rows into a [`Pin`] of their own: a whole `ResultSet` behind an `Arc`, its
-//! statement, when it was pinned and the snapshot it is of. Pinned tabs sit
+//! request, when it was pinned and the snapshot it is of. Pinned tabs sit
 //! in a row of their own under the result tabs (`pins.rs`, issue #310); a new statement does not touch them, and
 //! closing one drops its result. At most [`MAX_PINS`](relatitor_core::query::history::MAX_PINS) at once: one more closes
 //! the oldest and says so (issue #280). A pin reads as a table only.
@@ -198,21 +198,27 @@ pub fn load(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     .detach();
 }
 
-/// Records a statement that ended in database `id`'s history, newest first,
-/// and in the settings store. Parameter values are kept only when the app
-/// setting allows it. The new result shows: a pin showing gives way to it.
-pub fn record(
-    shell: &mut Shell,
-    id: DatabaseId,
+pub(super) fn entry(
+    shell: &Shell,
     outcome: Result<&QueryResult, &QueryFailure>,
-    cx: &mut Context<Shell>,
-) {
-    let store = shell.persist.store.clone();
-    let keep_values = store
+    completed_at: SystemTime,
+) -> HistoryEntry {
+    let keep_values = shell
+        .persist
+        .store
         .as_ref()
         .is_some_and(|store| store.load_app().history_stores_values);
-    let entry = entry_for(outcome, SystemTime::now(), keep_values);
-    if let Some(store) = &store
+    entry_for(outcome, completed_at, keep_values)
+}
+
+/// Record the completed statement in memory and in the settings store.
+pub(super) fn record(
+    shell: &mut Shell,
+    id: DatabaseId,
+    entry: HistoryEntry,
+    cx: &mut Context<Shell>,
+) {
+    if let Some(store) = &shell.persist.store
         && let Some(db) = shell.route.workspace().get(id)
     {
         // Queued: the store writes on its own thread.
@@ -223,7 +229,6 @@ pub fn record(
     };
     tab.history.entries.insert(0, entry);
     tab.history.entries.truncate(MAX_HISTORY_PER_DATABASE);
-    tab.history.shown_pin = None;
     shell.refresh_history_rows(id, cx);
 }
 

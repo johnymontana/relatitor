@@ -149,6 +149,11 @@ pub type Resize = Rc<dyn Fn(usize, Pixels, &mut Window, &mut App)>;
 /// Whether a row is selected.
 pub type RowSelected = Rc<dyn Fn(usize) -> bool>;
 
+type FullWidthRow = Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>>;
+
+type AccessibleRow = Rc<dyn Fn(usize, &App) -> (SharedString, SharedString)>;
+type StyleRow = Rc<dyn Fn(usize, Div, &mut Window, &mut App) -> Div>;
+
 /// A virtualized table. See the module documentation for an example.
 #[derive(IntoElement)]
 pub struct VirtualTable {
@@ -156,9 +161,12 @@ pub struct VirtualTable {
     state: VirtualListState,
     columns: Rc<[Column]>,
     render_cell: RenderCell,
+    full_width_row: Option<FullWidthRow>,
     focus: Option<FocusHandle>,
     selected: Option<usize>,
     rows_selected: Option<RowSelected>,
+    accessible_rows: Option<(SharedString, AccessibleRow)>,
+    style_row: Option<StyleRow>,
     sorted: Option<(usize, SortDirection)>,
     on_header_click: Option<HeaderClick>,
     on_resize: Option<Resize>,
@@ -177,9 +185,12 @@ impl VirtualTable {
             state: state.clone(),
             columns: columns.into(),
             render_cell: Rc::new(render_cell),
+            full_width_row: None,
             focus: None,
             selected: None,
             rows_selected: None,
+            accessible_rows: None,
+            style_row: None,
             sorted: None,
             on_header_click: None,
             on_resize: None,
@@ -202,6 +213,36 @@ impl VirtualTable {
     /// several rows. Asked for the rows in view only.
     pub fn rows_selected(mut self, selected: impl Fn(usize) -> bool + 'static) -> Self {
         self.rows_selected = Some(Rc::new(selected));
+        self
+    }
+
+    /// Let section headings span the table. Returning None builds the
+    /// usual cells for this row instead.
+    pub fn full_width_rows(
+        mut self,
+        row: impl Fn(usize, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+    ) -> Self {
+        self.full_width_row = Some(Rc::new(row));
+        self
+    }
+
+    /// Label the grid and let the owner identify each rendered row by its
+    /// data, even when the virtual list reuses a visible index.
+    pub fn accessible_rows(
+        mut self,
+        label: impl Into<SharedString>,
+        row: impl Fn(usize, &App) -> (SharedString, SharedString) + 'static,
+    ) -> Self {
+        self.accessible_rows = Some((label.into(), Rc::new(row)));
+        self
+    }
+
+    /// Customize the appearance of a rendered data row.
+    pub fn style_rows(
+        mut self,
+        style: impl Fn(usize, Div, &mut Window, &mut App) -> Div + 'static,
+    ) -> Self {
+        self.style_row = Some(Rc::new(style));
         self
     }
 
@@ -455,28 +496,48 @@ impl RenderOnce for VirtualTable {
         let render_cell = self.render_cell;
         let selected = self.selected;
         let rows_selected = self.rows_selected;
+        let (label, accessible_row) = self.accessible_rows.unzip();
+        let style_row = self.style_row;
         let (line, wash) = (theme.line, theme.select_wash);
         let render_row: RenderRow = Rc::new(move |row, window, cx| {
-            div()
-                .flex()
-                .w_full()
-                .when(fixed, |this| this.h_full())
-                .items_center()
-                .border_b_1()
-                .border_color(line)
-                .when(
-                    selected == Some(row) || rows_selected.as_ref().is_some_and(|f| f(row)),
-                    |this| this.bg(wash),
-                )
-                .children(
-                    columns
-                        .iter()
-                        .enumerate()
-                        .map(|(col, column)| cell(column).child(render_cell(row, col, window, cx))),
-                )
-                .into_any_element()
+            if let Some(render) = &self.full_width_row
+                && let Some(heading) = render(row, window, cx)
+            {
+                return heading;
+            }
+            let body =
+                div()
+                    .flex()
+                    .w_full()
+                    .when(fixed, |this| this.h_full())
+                    .items_center()
+                    .border_b_1()
+                    .border_color(line)
+                    .when(
+                        selected == Some(row) || rows_selected.as_ref().is_some_and(|f| f(row)),
+                        |this| this.bg(wash),
+                    )
+                    .children(columns.iter().enumerate().map(|(col, column)| {
+                        cell(column).child(render_cell(row, col, window, cx))
+                    }));
+            let body = match &style_row {
+                Some(style) => style(row, body, window, cx),
+                None => body,
+            };
+            if let Some(accessible_row) = &accessible_row {
+                let (id, label) = accessible_row(row, cx);
+                body.id(id.clone())
+                    .accessibility_id(id)
+                    .role(gpui::Role::Row)
+                    .aria_row_index(row)
+                    .aria_label(label)
+                    .into_any_element()
+            } else {
+                body.into_any_element()
+            }
         });
-        let rows = VirtualList::from_rc("rows", &self.state, render_row);
+        let rows = VirtualList::from_rc("rows", &self.state, render_row)
+            .when_some(label, |rows, label| rows.grid(label));
         let rows = match &self.focus {
             Some(focus) => rows.track_focus(focus),
             None => rows,
@@ -600,7 +661,10 @@ mod tests {
                     cells.borrow_mut().push((row, col));
                     div().into_any_element()
                 })
-                .selected(Some(3)),
+                .selected(Some(3))
+                .accessible_rows("Cases", |i, _| {
+                    (format!("case-{i}").into(), format!("Case {i}").into())
+                }),
             )
         }
     }
@@ -643,5 +707,46 @@ mod tests {
         let rows: BTreeSet<usize> = take(&harness, cx).iter().map(|(row, _)| *row).collect();
         assert_eq!(rows.first(), Some(&70_000));
         assert_eq!(rows.len(), last + 1);
+    }
+    #[gpui::test]
+    fn virtualized_accessible_rows_keep_identity_and_report_index(cx: &mut TestAppContext) {
+        for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let mut app = cx.new_app();
+            app.update(|cx| theme::init_for_tests(choice, cx));
+            let (harness, cx) = app.add_window_view(|_, _| Harness {
+                state: VirtualListState::fixed(500, px(20.)),
+                cells: Rc::default(),
+            });
+            cx.simulate_accessibility_activation();
+            let row = |cx: &mut gpui::VisualTestContext, index: usize| {
+                cx.run_until_parked();
+                let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| node["aria"]["label"] == format!("Case {index}"))
+                    .cloned()
+            };
+            let initial = row(cx, 3).unwrap();
+            assert_eq!(initial["aria"]["role"], "Row");
+            assert_eq!(initial["aria"]["row_index"], 3);
+            assert!(initial["element_id"].is_string());
+            let scroll = |cx: &mut gpui::VisualTestContext, index| {
+                harness.update(cx, |h, cx| {
+                    h.state.scroll_to(index);
+                    cx.notify();
+                });
+            };
+            scroll(cx, 250);
+            assert!(row(cx, 3).is_none());
+            let later = row(cx, 250).unwrap();
+            assert_eq!(later["aria"]["row_index"], 250);
+            assert_ne!(later["element_id"], initial["element_id"]);
+
+            scroll(cx, 0);
+            assert_eq!(row(cx, 3).unwrap()["element_id"], initial["element_id"]);
+        }
     }
 }

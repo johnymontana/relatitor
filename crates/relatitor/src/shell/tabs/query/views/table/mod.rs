@@ -48,15 +48,16 @@ use gpui::{
     WeakEntity, Window, actions, div, prelude::*, px,
 };
 use relatitor_core::graph::style::slot_map;
-use relatitor_core::query::{QueryResult, ResultSummary, RunKind, truncation_note};
+use relatitor_core::query::{QueryResult, RunKind, truncation_note_for_rows};
 use relatitor_core::result::table::{
-    SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order, to_tsv,
-    tsv_header,
+    RankedTable, SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order,
+    to_tsv, tsv_header,
 };
-use relatitor_core::result::{ColumnType, ResultSet, Value, group_thousands};
+use relatitor_core::result::{ColumnType, ResultSet, Value, rows_words};
 use relatitor_core::shell::{DatabaseId, ResultSlot, Selected};
 
 use crate::icons::{Icon, icon};
+use crate::shell::export::ExportFormat;
 use crate::shell::{
     ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell, StatusMessage, keys,
 };
@@ -67,8 +68,6 @@ use crate::ui::empty_state::EmptyState;
 use crate::ui::pill::PillTone;
 use crate::ui::virtual_list::VirtualListState;
 use crate::ui::virtual_table::{Column, VirtualTable};
-
-pub use export::ExportFormat;
 
 actions!(
     result_table,
@@ -138,7 +137,8 @@ pub enum TableSelection {
 
 /// A result's rows as a virtualized table. See the module documentation.
 pub struct ResultTable {
-    result: Arc<ResultSet>,
+    pub(in crate::shell::tabs::query) result: Arc<ResultSet>,
+    ranked: Option<RankedTable>,
     database: DatabaseId,
     shell: WeakEntity<Shell>,
     list: VirtualListState,
@@ -168,6 +168,7 @@ impl ResultTable {
         let count = rows.rows.len();
         Self {
             list: VirtualListState::fixed(count, px(ROW_HEIGHT)),
+            ranked: None,
             sort: None,
             order: Rc::new((0..count).collect()),
             positions: (0..count).collect(),
@@ -447,7 +448,7 @@ impl ResultTable {
     fn tell(&self, message: StatusMessage, cx: &mut App) {
         self.shell
             .update(cx, |shell, cx| {
-                shell.update_status_bar(cx, |bar| bar.set_message(Some(message)))
+                shell.update_status_bar(cx, |bar| bar.set_global_message(Some(message)))
             })
             .ok();
     }
@@ -474,20 +475,11 @@ impl ResultTable {
     }
 }
 
-/// `1 row`, `3 rows`.
-pub(in crate::shell::tabs) fn rows_words(n: usize) -> String {
-    format!(
-        "{} {}",
-        group_thousands(n),
-        if n == 1 { "row" } else { "rows" }
-    )
-}
-
 /// The line above the table when the row limit cut the result: "Show first
 /// 1,000 rows · showing the first 1,000 of 52,310. Copy and export include the
 /// 1,000 rows kept, not all 52,310." `None` when every row was kept.
 pub fn truncation_line(result: &ResultSet) -> Option<String> {
-    let note = truncation_note(&ResultSummary::of(result))?;
+    let note = truncation_note_for_rows(result.rows.len(), result.total_rows, result.truncated)?;
     let mut line = format!("Show first {} · {note}.", rows_words(result.rows.len()));
     if let Some(copy) = copy_note(result) {
         line.push(' ');
@@ -516,6 +508,7 @@ impl Render for ResultTable {
         });
         let context = Rc::new(cells::CellContext {
             result: self.result.clone(),
+            score_column: self.ranked.as_ref().and_then(|ranked| ranked.score_column),
             order: self.order.clone(),
             slots: self.slots.clone(),
             expanded: self.expanded.clone(),
@@ -564,6 +557,25 @@ impl Render for ResultTable {
             .gap(px(8.))
             .px(px(12.))
             .py(px(6.))
+            .when_some(
+                self.ranked.as_ref().map(|ranked| ranked.source.clone()),
+                |bar, source| {
+                    bar.child(
+                        SMALL
+                            .apply(div())
+                            .id("neighbour-source")
+                            .role(gpui::Role::Status)
+                            .debug_selector(|| "neighbour-source".into())
+                            .aria_label(source.clone())
+                            .flex_1()
+                            .min_w(px(200.))
+                            .truncate()
+                            .text_color(theme.muted)
+                            .tooltip(crate::ui::tooltip::Tooltip::text(source.clone(), None))
+                            .child(source),
+                    )
+                },
+            )
             .when_some(note, |bar, note| {
                 bar.child(
                     div()
@@ -666,17 +678,29 @@ pub struct TableView {
 
 /// Database `id` has a new result in `db.result()`: a table for its rows, or
 /// none.
-pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let rows = shell
+pub fn on_result(
+    shell: &mut Shell,
+    id: DatabaseId,
+    ranked: Option<RankedTable>,
+    cx: &mut Context<Shell>,
+) {
+    let result = shell
         .route
         .workspace()
         .get(id)
         .and_then(|db| match db.result() {
-            ResultSlot::Ready(result) => result.output.rows().cloned(),
+            ResultSlot::Ready(result) => Some(result),
             _ => None,
         });
     let weak = cx.entity().downgrade();
-    let table = rows.map(|rows| cx.new(|cx| ResultTable::new(Arc::new(rows), id, weak, cx)));
+    let table = result.and_then(|result| {
+        let rows = Arc::new(result.output.rows()?.clone());
+        Some(cx.new(|cx| {
+            let mut table = ResultTable::new(rows, id, weak, cx);
+            table.ranked = ranked;
+            table
+        }))
+    });
     if let Some(tab) = shell.query.get_mut(id) {
         tab.views.table.table = table;
     }

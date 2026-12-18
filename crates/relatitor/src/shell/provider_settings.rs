@@ -1,11 +1,13 @@
 //! Provider setup (#57). Keychain calls and the explicit Test request run off
 //! the GPUI thread. A stored credential never comes back to the UI.
-use gpui::{AppContext as _, Context, Entity, actions, div, prelude::*, px};
-use relatitor_core::provider::{list_models, valid_model_id};
+use gpui::{AppContext as _, Context, Entity, Focusable, Window, actions, div, prelude::*, px};
+use relatitor_core::provider::{
+    AskReadiness, CredentialLookup, ask_readiness, list_models, selected_model, valid_model_id,
+};
 use relatitor_core::settings::{
     ModelChoice, ModelProvider, SecretKey, SecretValue, Secrets, SettingsStore,
 };
-use relatitor_core::shell::{OpenState, PreferencesState, Route, Scope};
+use relatitor_core::shell::{DatabaseId, OpenState, PreferencesState, Route, Scope};
 
 use super::Shell;
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
@@ -37,18 +39,69 @@ pub(super) struct ProviderSettings {
     provider: ModelProvider,
     key: Entity<TextInput>,
     model: Entity<TextInput>,
-    saved: Option<bool>,
-    busy: bool,
-    status: String,
+    lookup: CredentialLookup,
+    checked_for: Option<DatabaseId>,
+    notice: Option<String>,
     models: Vec<String>,
     picking: bool,
 }
 
 impl ProviderSettings {
+    pub(super) fn readiness<'a>(
+        &self,
+        id: DatabaseId,
+        model: Option<&'a ModelChoice>,
+    ) -> AskReadiness<'a> {
+        let lookup = if self.checked_for == Some(id) {
+            self.lookup
+        } else {
+            CredentialLookup::Unchecked
+        };
+        ask_readiness(lookup, model)
+    }
+
+    pub(super) fn choice(&self, store: Option<&SettingsStore>) -> Option<ModelChoice> {
+        selected_model(self.provider, store?.load_app().model)
+    }
+
+    fn entry(&self) -> (usize, &'static str) {
+        provider_entry(&PROVIDERS, self.provider)
+    }
+
+    pub(super) fn name(&self) -> &'static str {
+        self.entry().1
+    }
+
+    fn busy(&self) -> bool {
+        self.lookup == CredentialLookup::Pending
+    }
+
+    fn status(&self) -> &str {
+        self.notice.as_deref().unwrap_or(match self.lookup {
+            CredentialLookup::Unchecked => "",
+            CredentialLookup::Pending => "Checking for a saved key…",
+            CredentialLookup::Present => "Key saved. Test the connection to list models.",
+            CredentialLookup::Missing => "Add an API key to use AI features.",
+            CredentialLookup::Unavailable(error) => error,
+        })
+    }
+
+    fn update_key_placeholder(&self, cx: &mut Context<Shell>) {
+        let text = if self.lookup == CredentialLookup::Present {
+            "••••••••  Saved"
+        } else {
+            "Enter API key"
+        };
+        self.key
+            .update(cx, |field, cx| field.set_placeholder(text, cx));
+    }
+
     pub fn new(store: Option<&SettingsStore>, cx: &mut Context<Shell>) -> Self {
         let choice = store.and_then(|store| store.load_app().model);
-        let provider = choice.as_ref().map_or(PROVIDERS[0].0, |c| c.provider);
-        let name = choice.map_or_else(String::new, |c| c.model);
+        let provider = choice
+            .as_ref()
+            .map_or(ModelProvider::OpenAi, |c| c.provider);
+        let name = selected_model(provider, choice).map_or_else(String::new, |c| c.model);
         let key = cx.new(|cx| {
             TextInput::new(cx)
                 .api_key()
@@ -68,13 +121,30 @@ impl ProviderSettings {
             provider,
             key,
             model,
-            saved: None,
-            busy: false,
-            status: String::new(),
+            lookup: CredentialLookup::Unchecked,
+            checked_for: None,
+            notice: None,
             models: Vec::new(),
             picking: false,
         }
     }
+}
+
+fn provider_entry(
+    providers: &[(ModelProvider, &'static str)],
+    provider: ModelProvider,
+) -> (usize, &'static str) {
+    providers
+        .iter()
+        .enumerate()
+        .find_map(|(index, (id, name))| (*id == provider).then_some((index, *name)))
+        .expect("supported model provider")
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ProviderFocus {
+    Key,
+    Model,
 }
 
 enum Operation {
@@ -102,7 +172,7 @@ impl Operation {
                 let Some(key) = secrets.get(account).map_err(|_| KEYCHAIN_ERROR)? else {
                     return Ok(Outcome::Missing);
                 };
-                list_models(provider, &key).map(Outcome::Models)
+                Ok(Outcome::Models(list_models(provider, &key)))
             }
             Self::Remove => {
                 secrets.delete(account).map_err(|_| KEYCHAIN_ERROR)?;
@@ -115,7 +185,7 @@ impl Operation {
 enum Outcome {
     Present,
     Missing,
-    Models(Vec<String>),
+    Models(Result<Vec<String>, &'static str>),
 }
 
 impl Shell {
@@ -126,33 +196,53 @@ impl Shell {
             .scroll_to_top_of_item(super::pages::MODEL_ITEM);
     }
 
-    pub(super) fn prepare_provider(&mut self, cx: &mut Context<Self>) {
-        let state = &self.provider;
-        if self.route.scope() == Scope::Settings {
-            if state.saved.is_none() && !state.busy && state.status.is_empty() {
-                self.key_operation(Operation::Check, cx);
-            }
-        } else if !state.key.read(cx).text().is_empty() {
+    pub(super) fn prepare_provider(&mut self, target: Option<DatabaseId>, cx: &mut Context<Self>) {
+        let settings = self.route.scope() == Scope::Settings;
+        let state = &mut self.provider;
+        if !settings && !state.key.read(cx).text().is_empty() {
             state.key.update(cx, |input, cx| input.set_text("", cx));
         }
+        // An in-flight operation finishes before we check a different target.
+        if !settings && target.is_none() {
+            state.checked_for = None;
+        }
+        if !state.busy()
+            && ((target.is_some() && target != state.checked_for)
+                || (settings && state.lookup == CredentialLookup::Unchecked))
+        {
+            state.checked_for = target;
+            self.retry_provider_key(cx);
+        }
+    }
+
+    pub(super) fn retry_provider_key(&mut self, cx: &mut Context<Self>) {
+        self.key_operation(Operation::Check, cx);
+    }
+
+    pub(super) fn focus_provider_field(
+        &self,
+        focus: ProviderFocus,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let input = match focus {
+            ProviderFocus::Key => &self.provider.key,
+            ProviderFocus::Model => &self.provider.model,
+        };
+        window.focus(&input.focus_handle(cx), cx);
     }
 
     fn select_provider(&mut self, provider: ModelProvider, cx: &mut Context<Self>) {
         let state = &mut self.provider;
-        if provider == state.provider || state.busy {
+        if provider == state.provider || state.busy() {
             return;
         }
         state.provider = provider;
-        state.saved = None;
         state.models.clear();
         state.picking = false;
         state.key.update(cx, |input, cx| input.set_text("", cx));
-        let name = self
-            .persist
-            .store
-            .as_ref()
-            .and_then(|s| s.load_app().model)
-            .filter(|c| c.provider == provider)
+        let name = state
+            .choice(self.persist.store.as_ref())
             .map_or_else(String::new, |c| c.model);
         state
             .model
@@ -163,7 +253,7 @@ impl Shell {
     fn save_key(&mut self, cx: &mut Context<Self>) {
         let key = self.provider.key.read(cx).text().trim();
         if key.is_empty() || !key.bytes().all(|c| c.is_ascii_graphic()) {
-            self.provider.status = "Enter a key without spaces.".into();
+            self.provider.notice = Some("Enter a key without spaces.".into());
             cx.notify();
             return;
         }
@@ -176,58 +266,49 @@ impl Shell {
 
     fn key_operation(&mut self, op: Operation, cx: &mut Context<Self>) {
         let state = &mut self.provider;
-        if state.busy {
+        if state.busy() {
             return;
         }
+        state.notice = None;
+        state.picking = false;
+        state.models.clear();
         let Some(service) = cx.try_global::<AppSecrets>().cloned() else {
-            state.status = "No secret store is available.".into();
+            state.lookup = CredentialLookup::Unavailable("No secret store is available.");
+            state.update_key_placeholder(cx);
             cx.notify();
             return;
         };
         let provider = state.provider;
-        state.busy = true;
-        state.picking = false;
-        state.models.clear();
-        state.status = match &op {
-            Operation::Test => "Requesting model list…",
-            Operation::Save(_) => "Saving key…",
-            Operation::Check => "Checking for a saved key…",
-            Operation::Remove => "Removing key…",
-        }
-        .into();
+        state.lookup = CredentialLookup::Pending;
+        state.notice = match &op {
+            Operation::Check => None,
+            Operation::Test => Some("Requesting model list…".into()),
+            Operation::Save(_) => Some("Saving key…".into()),
+            Operation::Remove => Some("Removing key…".into()),
+        };
         let job = cx.background_spawn(async move { op.run(&*service.secrets, provider) });
         cx.spawn(async move |this, cx| {
             let outcome = job.await;
             this.update(cx, |shell, cx| {
                 let state = &mut shell.provider;
-                state.busy = false;
-                state.status = match outcome {
-                    Ok(Outcome::Missing) => {
-                        state.saved = Some(false);
-                        "Add an API key to use AI features.".into()
+                state.notice = None;
+                state.lookup = match outcome {
+                    Ok(Outcome::Missing) => CredentialLookup::Missing,
+                    Ok(Outcome::Present) => CredentialLookup::Present,
+                    Ok(Outcome::Models(result)) => {
+                        state.notice = Some(match result {
+                            Ok(ids) => {
+                                state.models = ids;
+                                state.picking = !state.models.is_empty();
+                                format!("Connected. {} models available.", state.models.len())
+                            }
+                            Err(error) => error.into(),
+                        });
+                        CredentialLookup::Present
                     }
-                    Ok(Outcome::Present) => {
-                        state.saved = Some(true);
-                        "Key saved. Test the connection to list models.".into()
-                    }
-                    Ok(Outcome::Models(ids)) => {
-                        state.saved = Some(true);
-                        state.models = ids;
-                        state.picking = !state.models.is_empty();
-                        format!("Connected. {} models available.", state.models.len())
-                    }
-                    Err(error) => error.into(),
+                    Err(error) => CredentialLookup::Unavailable(error),
                 };
-                state.key.update(cx, |field, cx| {
-                    field.set_placeholder(
-                        if state.saved == Some(true) {
-                            "••••••••  Saved"
-                        } else {
-                            "Enter API key"
-                        },
-                        cx,
-                    );
-                });
+                state.update_key_placeholder(cx);
                 cx.notify();
             })
             .ok();
@@ -240,7 +321,7 @@ impl Shell {
         let state = &mut self.provider;
         let name = state.model.read(cx).text().trim();
         if !valid_model_id(name) {
-            state.status = "Enter a model ID without spaces.".into();
+            state.notice = Some("Enter a model ID without spaces.".into());
         } else if let Some(store) = &self.persist.store {
             let choice = ModelChoice {
                 provider: state.provider,
@@ -248,7 +329,7 @@ impl Shell {
             };
             store.update_app(|app| app.model = Some(choice));
             state.picking = false;
-            state.status = "Model selected.".into();
+            state.notice = Some("Model selected.".into());
         }
         cx.notify();
     }
@@ -292,22 +373,17 @@ pub(super) fn sharing(shell: &Shell, cx: &mut Context<Shell>) -> gpui::Div {
     )
 }
 
-pub(super) fn setup_button(cx: &mut Context<Shell>) -> Button {
-    Button::new("model-settings", "AI settings")
-        .on_click(cx.listener(|s, _, _, cx| s.show_model_settings(cx)))
-}
-
 pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElement + use<> {
     let muted = cx.theme().muted;
     let state = &shell.provider;
     let has_draft = !state.key.read(cx).text().is_empty();
-    let saved = state.saved == Some(true);
+    let saved = state.lookup == CredentialLookup::Present;
     let switch = PROVIDERS
         .iter()
         .fold(SegmentedControl::new("providers"), |control, (_, label)| {
-            control.option(Segment::new(*label).disabled(state.busy))
+            control.option(Segment::new(*label).disabled(state.busy()))
         })
-        .selected(usize::from(state.provider == ModelProvider::Anthropic))
+        .selected(state.entry().0)
         .on_select(
             cx.listener(|s, index: &usize, _, cx| s.select_provider(PROVIDERS[*index].0, cx)),
         );
@@ -317,23 +393,12 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
     } else {
         "Keys are stored in the system keychain."
     };
-    let choice = shell
-        .persist
-        .store
-        .as_ref()
-        .and_then(|s| s.load_app().model);
-    let current = choice.map_or_else(
+    let current = state.choice(shell.persist.store.as_ref()).map_or_else(
         || "No model selected".to_string(),
-        |choice| {
-            let provider = if choice.provider == ModelProvider::OpenAi {
-                "OpenAI"
-            } else {
-                "Anthropic"
-            };
-            format!("Using {provider} · {}", choice.model)
-        },
+        |choice| format!("Using {} · {}", state.name(), choice.model),
     );
-    let can_retry = state.saved.is_none() && !state.busy && cx.try_global::<AppSecrets>().is_some();
+    let can_retry = matches!(state.lookup, CredentialLookup::Unavailable(_))
+        && cx.try_global::<AppSecrets>().is_some();
     let disclosure = "Test requests model names only. Ask sends your question with the schema or ontology and index details.";
     div()
         .flex()
@@ -351,23 +416,28 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
         .child(
             row()
                 .child(div().w(px(80.)).child("API key"))
-                .child(div().w(px(256.)).child(state.key.clone()))
+                .child(
+                    div()
+                        .debug_selector(|| "provider-key".into())
+                        .w(px(256.))
+                        .child(state.key.clone()),
+                )
                 .child(
                     Button::new(
                         "save-provider-key",
                         if saved { "Replace key" } else { "Save key" },
                     )
-                    .disabled(state.busy || !has_draft)
+                    .disabled(state.busy() || !has_draft)
                     .on_click(cx.listener(|s, _, _, cx| s.save_key(cx))),
                 )
                 .child(
                     Button::new("test-provider", "Test")
-                        .disabled(state.busy || has_draft || !saved)
+                        .disabled(state.busy() || has_draft || !saved)
                         .on_click(cx.listener(|s, _, _, cx| s.key_operation(Operation::Test, cx))),
                 )
                 .child(
                     Button::new("remove-provider-key", "Remove key")
-                        .disabled(state.busy || has_draft || !saved)
+                        .disabled(state.busy() || has_draft || !saved)
                         .on_click(
                             cx.listener(|s, _, _, cx| s.key_operation(Operation::Remove, cx)),
                         ),
@@ -379,20 +449,24 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
                     SMALL
                         .apply(div())
                         .text_color(muted)
-                        .child(format!("{tip} {}", state.status)),
+                        .child(format!("{tip} {}", state.status())),
                 )
                 .when(can_retry, |row| {
                     row.child(
-                        Button::new("retry-keychain", "Retry").on_click(
-                            cx.listener(|s, _, _, cx| s.key_operation(Operation::Check, cx)),
-                        ),
+                        Button::new("retry-keychain", "Retry")
+                            .on_click(cx.listener(|s, _, _, cx| s.retry_provider_key(cx))),
                     )
                 }),
         )
         .child(
             row()
                 .child(div().w(px(80.)).child("Model"))
-                .child(div().w(px(256.)).child(state.model.clone()))
+                .child(
+                    div()
+                        .debug_selector(|| "provider-model".into())
+                        .w(px(256.))
+                        .child(state.model.clone()),
+                )
                 .when(!state.models.is_empty(), |r| {
                     r.child(
                         Button::new(
@@ -413,12 +487,19 @@ pub(super) fn section(shell: &Shell, cx: &mut Context<Shell>) -> impl IntoElemen
                     Button::new("save-model", "Use model")
                         .kind(ButtonKind::Primary)
                         .disabled(
-                            state.busy
+                            state.busy()
                                 || !shell.has_settings_store()
                                 || state.model.read(cx).text().trim().is_empty(),
                         )
                         .on_click(cx.listener(|s, _, _, cx| s.save_model(cx))),
-                ),
+                )
+                .when(shell.can_return_to_ask(), |r| {
+                    r.child(Button::new("ask-back", "Back to Ask").on_click(cx.listener(
+                        |s, _, window, cx| {
+                            s.return_to_ask(window, cx);
+                        },
+                    )))
+                }),
         )
         .when(state.picking, |this| this.child(model_list(state, cx)))
         .child(SMALL.apply(div()).text_color(muted).child(disclosure))
@@ -473,6 +554,17 @@ mod tests {
     use relatitor_core::shell::ShellLayout;
 
     #[test]
+    fn provider_entry_keeps_label_and_picker_index_together_after_reorder() {
+        let mut providers = PROVIDERS;
+        providers.reverse();
+        for (provider, label) in PROVIDERS {
+            let (index, name) = provider_entry(&providers, provider);
+            assert_eq!(name, label);
+            assert_eq!(providers[index], (provider, label));
+        }
+    }
+
+    #[test]
     fn testing_a_missing_key_never_contacts_the_provider() {
         let secrets = MemorySecrets::new();
         assert!(matches!(
@@ -499,14 +591,25 @@ mod tests {
         view.update(cx, |s, cx| s.show_model_settings(cx));
         cx.run_until_parked();
         view.update(cx, |s, cx| {
-            assert_eq!(s.provider.saved, None);
-            assert!(!s.provider.status.is_empty());
+            assert!(matches!(
+                s.provider.lookup,
+                CredentialLookup::Unavailable(_)
+            ));
+            assert!(!s.provider.status().is_empty());
             cx.set_global(AppSecrets::memory());
-            s.key_operation(Operation::Check, cx);
+            // Changing the presentation does not turn an attempted check into an unchecked key.
+            s.provider.notice = Some(String::new());
+            s.prepare_ask_provider(cx);
+            assert!(matches!(
+                s.provider.lookup,
+                CredentialLookup::Unavailable(_)
+            ));
+            s.retry_provider_key(cx);
+            assert_eq!(s.provider.lookup, CredentialLookup::Pending);
         });
         cx.run_until_parked();
         view.update(cx, |s, cx| {
-            assert_eq!(s.provider.saved, Some(false));
+            assert_eq!(s.provider.lookup, CredentialLookup::Missing);
             s.provider
                 .key
                 .update(cx, |field, cx| field.set_text("sk-draft", cx));
@@ -545,7 +648,7 @@ mod tests {
         cx.run_until_parked();
         const FAKE: &str = "sk-test-private-key-never-written";
         view.update(cx, |s, cx| {
-            assert_eq!(s.provider.saved, Some(false));
+            assert_eq!(s.provider.lookup, CredentialLookup::Missing);
             s.provider
                 .key
                 .update(cx, |field, cx| field.set_text(FAKE, cx));
@@ -556,8 +659,8 @@ mod tests {
         let account = SecretKey::ApiKey(ModelProvider::OpenAi);
         assert!(secrets.get(account).unwrap().is_some());
         view.update(cx, |s, cx| {
-            assert_eq!(s.provider.saved, Some(true));
-            assert!(!s.provider.status.contains(FAKE));
+            assert_eq!(s.provider.lookup, CredentialLookup::Present);
+            assert!(!s.provider.status().contains(FAKE));
             s.provider
                 .model
                 .update(cx, |field, cx| field.set_text("my-model", cx));
@@ -566,7 +669,7 @@ mod tests {
         });
         cx.run_until_parked();
         view.update(cx, |s, cx| {
-            assert_eq!(s.provider.saved, Some(false));
+            assert_eq!(s.provider.lookup, CredentialLookup::Missing);
             assert_eq!(s.provider.model.read(cx).text(), "");
             s.select_provider(ModelProvider::OpenAi, cx);
         });

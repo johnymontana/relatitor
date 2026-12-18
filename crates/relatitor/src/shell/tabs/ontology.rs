@@ -28,7 +28,9 @@ use crate::shell::{
     Shell,
     registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError},
 };
-use crate::ui::code_editor::{CodeEditor, EditorEvent, SyntaxError};
+use crate::ui::code_editor::{
+    CodeEditor, DiagnosticPresentation, EditorEvent, Language, SyntaxError,
+};
 
 const TAB: DatabaseTab = DatabaseTab::Ontology;
 
@@ -56,6 +58,11 @@ pub fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
     Ok(())
 }
 
+struct InvalidStored {
+    source: String,
+    problems: Vec<Problem>,
+}
+
 #[derive(Default)]
 pub struct OntologyTabs(HashMap<DatabaseId, Slot>, drift::Reports);
 
@@ -71,6 +78,7 @@ enum Slot {
     Loading(Option<AfterRead>),
     Panel(history::Panel),
     Failed(String),
+    InvalidStored(InvalidStored),
     Empty,
     Sharing,
     Drafting(draft::Drafting),
@@ -129,7 +137,9 @@ impl Studio {
     ) -> Self {
         let editor = cx.new(|cx| {
             CodeEditor::new(cx)
-                .yaml()
+                .language(Language::OntologyYaml)
+                .aria_label("Ontology YAML")
+                .fill_height()
                 .with_text(draft.document().source())
         });
         editor.update(cx, |editor, cx| editor.reveal(0..0, cx));
@@ -184,18 +194,11 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
     let read = ontology::get(session, RunOptions::background());
     shell.ontology.0.insert(id, Slot::Loading(None));
     let pending = cx.background_spawn(async move {
-        read.wait()
-            .map_err(|err| err.to_string())?
-            .map(|text| {
-                Draft::parse(text).map_err(|problems| {
-                    problems
-                        .into_iter()
-                        .map(|p| p.message)
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
+        read.wait().map_err(|err| err.to_string()).map(|current| {
+            current.map(|source| {
+                Draft::parse(source.clone()).map_err(|problems| InvalidStored { source, problems })
             })
-            .transpose()
+        })
     });
     cx.spawn(async move |this, cx| {
         let result = pending.await;
@@ -207,7 +210,8 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
             let slot = match result {
                 Err(error) => Slot::Failed(error),
                 Ok(None) => Slot::Empty,
-                Ok(Some(draft)) => {
+                Ok(Some(Err(invalid))) => Slot::InvalidStored(invalid),
+                Ok(Some(Ok(draft))) => {
                     let original = Some(draft.document().source().to_owned());
                     Slot::Ready(Box::new(Studio::new(id, original, draft, cx)))
                 }
@@ -294,9 +298,13 @@ impl Shell {
                             })
                             .collect();
                         studio.problems = problems;
-                        studio
-                            .editor
-                            .update(cx, |editor, cx| editor.set_syntax_errors(errors, cx));
+                        studio.editor.update(cx, |editor, cx| {
+                            editor.set_syntax_errors(
+                                errors,
+                                DiagnosticPresentation::UnderlinesOnly,
+                                cx,
+                            )
+                        });
                     }
                 }
                 cx.notify();

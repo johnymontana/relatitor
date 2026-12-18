@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::catalog::{
     Catalog, CatalogSource, CatalogState, Count, LabelEntry, Mark, PropertyEntry,
 };
@@ -417,11 +417,17 @@ fn a_profile_shows_the_text_date_and_can_be_stopped(cx: &mut TestAppContext) {
     redraw(&shell, cx);
 
     // Hold the session, so the next profile waits; Stop ends it.
+    cx.simulate_resize(size(px(1280.), px(800.)));
+    shell.update(cx, |s, cx| {
+        s.set_panel_width(crate::shell::Side::Right, INSPECTOR.max, cx)
+    });
+    redraw(&shell, cx);
     let code = row_of(&shell, id, "Event", "code", cx);
     let blocker = block(&shell, id, cx);
     click(sel(format!("schema-profile-{code}")), cx);
     redraw(&shell, cx);
-    assert!(drawn(sel(format!("schema-stop-{code}")), cx), "Stop shows");
+    let stop = cx.debug_bounds(sel(format!("schema-stop-{code}"))).unwrap();
+    assert!(stop.right() <= cx.debug_bounds("right-panel").unwrap().left());
     assert!(shell.read_with(cx, |s, cx| {
         s.schema.get(id).unwrap().runner.read(cx).is_busy()
     }));
@@ -574,57 +580,107 @@ fn a_zoned_profile_reads_on_the_devices_clock(cx: &mut TestAppContext) {
     }
 }
 
-#[test]
-fn the_profile_column_takes_the_room_left() {
-    use super::table::{COLUMNS, PROFILE_MIN_WIDTH, column_widths};
-    /// The most the Profile button takes before a profile, with its word: an
-    /// estimate with a margin. The gpui test checks the drawn bounds too.
-    const PROFILE_BUTTON_ROOM: f32 = 100.;
-    use crate::ui::virtual_table::CELL_PADDING;
-    let fixed: f32 = COLUMNS[..5].iter().map(|(_, w)| w).sum();
-    assert_eq!(COLUMNS[5].1, PROFILE_MIN_WIDTH);
+#[gpui::test]
+fn schema_width_fits_ontology_and_wraps_long_cells(cx: &mut TestAppContext) {
+    use crate::shell::tests::press;
+    use crate::typography::{MONO, SMALL};
 
-    let widths = column_widths(940.);
-    assert_eq!(widths.iter().sum::<f32>(), 940.);
-    assert!(widths[5] >= PROFILE_MIN_WIDTH);
-    for (each, (_, width)) in widths[..5].iter().zip(COLUMNS) {
-        assert_eq!(*each, width, "the first five keep their widths");
+    let Some((_dir, path)) = copy_of("ontology.rl") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, &mut app);
+        cx.simulate_accessibility_activation();
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_on(&shell, &path, DatabaseTab::Schema, cx);
+        settle(&shell, cx, "the rows", listed(id));
+        redraw(&shell, cx);
+
+        let table = cx.debug_bounds("schema-table").unwrap();
+        let inspector = cx.debug_bounds("right-panel").unwrap();
+        assert!(table.right() <= inspector.left());
+        let rows = shell.read_with(cx, |s, _| s.schema.get(id).unwrap().rows().to_vec());
+        assert_eq!(rows.len(), 11);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        for (i, row) in rows.iter().enumerate() {
+            let types = cx.debug_bounds(sel(format!("schema-types-{i}"))).unwrap();
+            let button = cx.debug_bounds(sel(format!("schema-profile-{i}"))).unwrap();
+            assert!(button.right() <= inspector.left() && button.bottom() <= table.bottom());
+            assert!(row.types[0].ends_with(" NOT NULL"));
+            assert!(tree.contains(&format!(
+                "{}.{}, {}, mandatory yes",
+                row.owner.display(),
+                row.property,
+                row.types[0]
+            )));
+            assert!(
+                types.size.height < px(2. * SMALL.line_height_px()),
+                "{row:?} {types:?}"
+            );
+        }
+
+        let property = cx.debug_bounds("schema-property-0").unwrap();
+        let types = cx.debug_bounds("schema-types-0").unwrap();
+        shell.update(cx, |s, cx| {
+            s.set_panel_width(crate::shell::Side::Right, INSPECTOR.max, cx)
+        });
+        redraw(&shell, cx);
+        assert!(cx.debug_bounds("schema-property-0").unwrap().size.width < property.size.width);
+        assert!(cx.debug_bounds("schema-types-0").unwrap().size.width < types.size.width);
+        let panel = cx.debug_bounds("right-panel").unwrap();
+        assert!(cx.debug_bounds("schema-profile-0").unwrap().right() <= panel.left());
+
+        // The search field precedes the list, then the first row's Profile.
+        click("schema-search", cx);
+        press("tab tab enter", cx);
+        settle(&shell, cx, "the profile", |s, _| s.schema_profile_ended(id));
+        redraw(&shell, cx);
+        assert!(drawn("schema-disclosure-0", cx));
+        assert!(cx.debug_bounds("schema-disclosure-0").unwrap().right() <= panel.left());
+        click("schema-disclosure-0", cx);
+
+        // A single long identifier and a type union wrap in the row.
+        let mut catalog = wide_catalog(2);
+        let first = &mut catalog.labels[0].properties[0];
+        first.name = "veryLongPropertyNameWithoutSpaces".repeat(2);
+        first.types = vec![
+            "BOOLEAN NOT NULL".into(),
+            "INTEGER NOT NULL".into(),
+            "LIST<STRING NOT NULL> NOT NULL".into(),
+            "STRING NOT NULL".into(),
+        ];
+        first.mandatory = Some(false);
+        let full = format!(
+            ":Wide.{}, {}, mandatory no",
+            first.name,
+            first.types.join(", ")
+        );
+        shell.update(cx, |s, cx| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .set_catalog(CatalogState::Loaded(Box::new(catalog)));
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains(&full));
+        let name = cx.debug_bounds("schema-property-0").unwrap();
+        let union = cx.debug_bounds("schema-types-0").unwrap();
+        let next = cx.debug_bounds("schema-property-1").unwrap();
+        assert!(
+            name.size.height >= px(4. * MONO.line_height_px()),
+            "{name:?}"
+        );
+        assert!(
+            union.size.height >= px(4. * SMALL.line_height_px()),
+            "{union:?}"
+        );
+        assert!(name.bottom() < next.top() && union.bottom() < next.top());
+        assert!(cx.debug_bounds("schema-profile-0").unwrap().right() <= panel.left());
     }
-
-    // Too little room: Profile keeps its least, and the table scrolls.
-    assert_eq!(column_widths(600.)[5], PROFILE_MIN_WIDTH);
-    assert_eq!(column_widths(0.)[5], PROFILE_MIN_WIDTH);
-    assert_eq!(
-        column_widths(fixed + PROFILE_MIN_WIDTH)[5],
-        PROFILE_MIN_WIDTH
-    );
-
-    // More room, a wider Profile column, and the total still fits.
-    let mut last = 0.;
-    for available in [1000., 1200., 1600., 2400.] {
-        let widths = column_widths(available);
-        assert!(widths[5] > last, "{available}: {widths:?}");
-        assert_eq!(widths.iter().sum::<f32>(), available);
-        last = widths[5];
-    }
-
-    // A 1280 window with the inspector at its default width (the Schema tab
-    // has no sidebar): the Profile button is in view without scrolling (#230).
-    let available = 1280. - RAIL_WIDTH - INSPECTOR.default;
-    let widths = column_widths(available);
-    let left: f32 = widths[..5].iter().sum();
-    assert!(
-        left + CELL_PADDING + PROFILE_BUTTON_ROOM <= available,
-        "the button ends at {} in {available}",
-        left + CELL_PADDING + PROFILE_BUTTON_ROOM
-    );
-    assert!(
-        widths.iter().sum::<f32>() <= available,
-        "no sideways scroll"
-    );
-    // At its least the column fits the initial button or four icon actions
-    // (profile, open, convert, details) and the gaps between them.
-    const { assert!(PROFILE_MIN_WIDTH - 2. * CELL_PADDING >= 4. * 26. + 3. * 10.) };
 }
 
 /// A catalog with one label of `n` properties.
@@ -761,12 +817,34 @@ fn every_header_title_fits_its_column() {
     use crate::typography::CAPTION;
     use crate::ui::virtual_table::CELL_PADDING;
     const SLACK: f32 = 12.;
-    for (title, width) in super::table::COLUMNS {
+    let widths = super::table::schema_widths(0.);
+    // Four post-profile icon actions fit in Profile, with their gaps.
+    assert!(widths[5] - 2. * CELL_PADDING >= 4. * 26. + 3. * 10.);
+    for ((_, title, _, _), width) in super::table::COLUMNS.into_iter().zip(widths) {
         let text = title.chars().count() as f32 * CAPTION.size * (0.6 + CAPTION.tracking);
         assert!(
             text + 2. * CELL_PADDING + SLACK <= width,
             "{title}: {text} px of text in a {width} px column"
         );
+    }
+}
+
+#[test]
+fn schema_widths_share_spare_space_and_keep_action_minimums() {
+    use super::table::{COLUMNS, schema_widths};
+    use relatitor_core::shell::{DEFAULT_WINDOW, MIN_CENTRE_WIDTH};
+
+    let minimum = COLUMNS.map(|(_, _, width, _)| width);
+    assert_eq!(schema_widths(MIN_CENTRE_WIDTH), minimum);
+    for inspector in [INSPECTOR.max, INSPECTOR.default, INSPECTOR.min, 0.] {
+        let available = DEFAULT_WINDOW.0 - RAIL_WIDTH - inspector;
+        let widths = schema_widths(available);
+        assert!((widths.iter().sum::<f32>() - available).abs() < 1e-3);
+        let share = (available - minimum.iter().sum::<f32>()) / 3.;
+        for ((width, minimum), (_, _, _, stretch)) in widths.into_iter().zip(minimum).zip(COLUMNS) {
+            let expected = if stretch { minimum + share } else { minimum };
+            assert!((width - expected).abs() < 1e-3);
+        }
     }
 }
 
@@ -911,6 +989,129 @@ fn open_in_query_loads_the_first_profile_statement_without_running(cx: &mut Test
         assert!(idle && empty, "{choice:?}: nothing ran");
         redraw(&shell, cx);
         assert!(drawn("query-editor", cx) && drawn("query-params", cx));
+        let editor = shell.read_with(cx, |s, cx| s.query.get(id).unwrap().editor.focus_handle(cx));
+        assert!(cx.update(|window, _| editor.is_focused(window)));
+    }
+}
+
+#[gpui::test]
+fn a_stale_profile_handoff_keeps_schema_focus_and_the_existing_query(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+        settle(&shell, cx, "the rows", listed(id));
+        let at = profiled(&shell, id, "Event", "reported", cx);
+        shell.update(cx, |s, cx| {
+            s.open_in_query(id, "RETURN 42".into(), Params::new(), cx);
+            s.select_tab(DatabaseTab::Schema, cx);
+        });
+        redraw(&shell, cx);
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let tab = s.schema.get_mut(id).unwrap();
+                let focus = tab.search.focus_handle(cx);
+                window.focus(&focus, cx);
+                let previous = tab.rows.clone();
+                // A later catalog can reuse the old numeric position.
+                tab.rows = std::rc::Rc::new(super::state::Rows {
+                    rows: previous.rows.clone(),
+                    counts: previous.counts.clone(),
+                });
+                assert!(tab.profiles.contains_key(&at));
+                super::state::open_profile_in_query(s, id, at, &previous, window, cx);
+                assert!(focus.is_focused(window));
+                assert_eq!(s.route().tab(), DatabaseTab::Schema);
+                assert_eq!(s.query.get(id).unwrap().editor.read(cx).text(), "RETURN 42");
+            })
+        });
+    }
+}
+
+#[gpui::test]
+fn query_wrap_reviews_the_whole_person_profile_before_run(cx: &mut TestAppContext) {
+    use crate::shell::{keys, tests::press};
+    use gpui::Focusable;
+    use relatitor_core::{catalog::profile_statements, shell::ResultSlot};
+    let Some((_dir, path)) = copy_of("ontology.rl") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_on(&shell, &path, DatabaseTab::Schema, cx);
+        settle(&shell, cx, "the rows", listed(id));
+        let at = profiled(&shell, id, "Person", "age", cx);
+        let (statement, params) = shell.read_with(cx, |s, _| {
+            profile_statements(&s.schema.get(id).unwrap().rows()[at]).remove(0)
+        });
+        click(sel(format!("schema-open-query-{at}")), cx);
+        assert!(drawn("sidebar", cx) && drawn("right-panel", cx));
+        assert!(drawn("query-params-panel", cx) && drawn("query-wrap", cx));
+        let editor = shell.read_with(cx, |s, cx| {
+            let tab = s.query.get(id).unwrap();
+            assert_eq!(tab.params.rows().len(), 2);
+            assert_eq!(s.workspace().get(id).unwrap().result(), &ResultSlot::Empty);
+            assert!(!tab.is_busy(cx));
+            assert_eq!(tab.editor.read(cx).cursor(), 0);
+            assert_eq!(tab.editor.read(cx).text(), statement);
+            tab.editor.clone()
+        });
+        let bounds = |cx: &mut VisualTestContext| cx.debug_bounds("query-editor").unwrap();
+        let compact = bounds(cx);
+        let expand = keys("cmd-shift-e", "ctrl-shift-e");
+        let wrap = keys("cmd-shift-l", "ctrl-shift-l");
+        press(expand, cx);
+        assert!(bounds(cx).size.height > compact.size.height);
+        press(expand, cx);
+        assert_eq!(bounds(cx).size.height, compact.size.height);
+        assert!(cx.update(|window, cx| editor.focus_handle(cx).is_focused(window)));
+        press("end", cx);
+        let caret = editor.read_with(cx, |e, _| {
+            assert_eq!(e.cursor(), statement.len());
+            assert_eq!(e.scroll_x(), px(0.));
+            e.cursor_bounds().unwrap()
+        });
+        assert!(
+            compact.contains(&caret.bottom_right()),
+            "{compact:?} {caret:?}"
+        );
+        press(wrap, cx);
+        assert!(bounds(cx).size.height < compact.size.height);
+        assert!(editor.read_with(cx, |e, _| e.scroll_x()) > px(0.));
+        press(wrap, cx);
+        press(keys("cmd-a cmd-c", "ctrl-a ctrl-c"), cx);
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(copied, statement);
+        press(expand, cx);
+        press(keys("cmd-enter", "ctrl-enter"), cx);
+        settle(&shell, cx, "the profile result", |s, cx| {
+            !s.query.get(id).unwrap().is_busy(cx)
+        });
+        shell.read_with(cx, |s, _| {
+            let ResultSlot::Ready(result) = s.workspace().get(id).unwrap().result() else {
+                panic!("no profile result")
+            };
+            assert_eq!(result.request.statement, statement);
+            assert_eq!(result.request.params, params);
+            assert_eq!(result.output.rows().unwrap().rows.len(), 1);
+        });
+        redraw(&shell, cx);
+        let result = cx.debug_bounds("cell-0-0").expect("profile result");
+        let query = cx.debug_bounds("query-tab").unwrap();
+        assert!(result.bottom() < query.bottom(), "{result:?} {query:?}");
+        shell.update(cx, |s, cx| {
+            s.set_panel_width(crate::shell::Side::Right, 220., cx);
+            s.route.toggle_ask();
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        let ask = cx.debug_bounds("ask-body").expect("narrow Ask rail");
+        assert!(ask.size.width <= px(220.) && bounds(cx).right() <= ask.left());
+        assert!(drawn("cell-0-0", cx));
     }
 }
 

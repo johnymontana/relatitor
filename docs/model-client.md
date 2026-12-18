@@ -15,6 +15,20 @@ The desktop app uses the provider key configured in Settings → AI provider. Th
 
 Questions and search text can contain data you type yourself. Review them before sending. The desktop app never uses a checkout’s `.env` to configure a provider. The [live tests](#optional-live-openai-check) below use a separate in-memory secret store.
 
+## Corrections for a failed Query
+
+**Explain in Ask** prepares an editable copy of the failed attempt. The app masks literals and leaves out comments. It can omit a statement with ambiguous syntax. The diagnostic gives the failure type and location when available. Check any text you add yourself.
+
+**Review context** shows the provider, database, edited question, instructions, schema or ontology and indexes. This request excludes earlier questions, sample values, parameter values and result rows even if sharing is enabled for ordinary Ask. **Suggest fix** sends the reviewed request once. A failed check requires another review before sending again. The comparison with the current editor stays on this device.
+
+## Review the next Ask request
+
+After selecting a model and typing a question, choose **Review context** in Ask. You can inspect the request without an API key. The preview reads the selected database, keeps the draft in memory and makes no provider call. Expand a section to read the outgoing text. Keyboard users can move between sections with Tab, open a section with Return, then Tab into its text and use Page Up or Page Down.
+
+**Thread** includes previous questions and eligible statements. A statement generated using samples or answer rows stays out of later requests. The two sharing switches rebuild the preview independently. The database context has a 16 KiB limit. The counts and truncation notice describe what fits.
+
+**Ask** or **Follow up** sends the reviewed content while the preview is open. **Close preview** keeps the question and drops the local copy. A later send builds a fresh request. A proposed write still requires review and a separate commit.
+
 ## Setting up Fleet context search
 
 Choose **Evidence mapping** on a database’s results to compare the stored ontology with the observed text fields and directed relationships. Review the proposed claim or observation, choose a different text field, or remove the last link and choose another source and its wording. **Confirm and save** stores these roles in local settings for that database. It leaves the agent’s ontology and records unchanged. Reuse checks the fields, direction, endpoints and stored document again. A changed mapping opens for correction. **Browse without mapping** keeps the saved roles for later and treats nearby records as context.
@@ -43,11 +57,31 @@ One call has a 90 s deadline and an 8 MiB response budget. HTTP 429 before strea
 
 Ordinary tests use recorded responses, including split UTF-8, refusal, authentication, rate limiting and cancellation. They need no key or network.
 
-The [Ask tour](tour.md#ask) uses recorded Cypher proposals. Relate checks the queries and computes the rows locally. The [ontology example](tour.md#ontology) uses **Start from the schema**. Neither walkthrough requires a live provider call.
+The 0.3.1 tour used live OpenAI responses for [Ask](tour.md#ask) and [Search by meaning](tour.md#search-by-meaning). Relate checked and ran the Cypher and searched the vector index locally. The [books query](tour.md#query) and [stored ontology example](tour.md#ontology) work without a provider.
 
 ```sh
 cargo test --locked -p relatitor-core --lib model::
 ```
+
+### Ask composer on macOS
+
+Build the [web bundle and fixtures](../AGENTS.md#commands) first. Use a copy of the synthetic database with fresh settings and in-memory secrets. Leave the model unconfigured for the native input pass.
+
+```sh
+check_dir="$(mktemp -d)" || exit 1
+cp fixtures/out/basic.rl "$check_dir/basic.rl"
+RELATITOR_SETTINGS_DIR="$check_dir/settings" RELATITOR_SECRETS=memory \
+  cargo run --locked -p relatitor -- --theme light "$check_dir/basic.rl"
+```
+
+Repeat at 1280 × 800 in both themes, changing `light` to `dark` for the second run.
+
+1. Open Ask with ⌘3. Type “Which people work in the same office as Alice, excluding interns hired before 2020? List their names and start dates.” Change a sharing switch and select the last word using Shift and the arrow keys.
+2. Press ⌘2 and click Ask in the rail. Check that the question wraps, the selection and switch remain, and the send shortcut appears below. Tab to **Expand to tab** and press Return. Type to replace the selection in the focused draft.
+3. Paste several copies of a multiline Cypher statement. Check that the field stops growing after six lines. Scroll with the trackpad and move the caret with Up and Down. Return should add a line. Repeat in the rail.
+4. With Pinyin or Japanese input active, confirm a candidate with Return. Check its position and that no question starts. Test a dead key such as Option-E followed by E on a US keyboard.
+
+Run `RELATITOR_REQUIRE_FIXTURES=1 cargo test --locked -p relatitor --bin relatitor ask_composer` for the configured case. It uses a recorded provider to check that ⌘Return during composition sends nothing and one press after composition sends exactly once.
 
 ### Optional live OpenAI check
 

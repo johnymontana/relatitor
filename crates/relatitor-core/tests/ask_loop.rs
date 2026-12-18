@@ -50,6 +50,14 @@ fn client(replies: &[&str]) -> Arc<RecordedClient> {
     })))
 }
 
+fn wait_for_preview(mut poll: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !poll() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn finish(session: &Session, turn: &mut Turn) -> Answer {
     let start = Instant::now();
     loop {
@@ -525,4 +533,213 @@ fn repeated_title_substitution_stops_at_the_repair_limit_without_running() {
     assert_eq!(answer.trace.attempts.len(), MAX_ATTEMPTS);
     assert!(answer.trace.attempts.iter().all(|a| a.explain.is_none()));
     assert!(answer.trace.run_time.is_none());
+}
+
+#[test]
+fn preview_identity_uses_effective_guardrails_and_sharing() {
+    use relatitor_core::ask::PreviewChange::*;
+    use relatitor_core::session::{DEFAULT_TIMEOUT, Namespace};
+
+    let Some(session) = open("typed") else { return };
+    let mut q = question("Count");
+    q.options.timeout = None;
+    let mut options = q.options;
+    let mut sharing = q.switches;
+    let preview = Conversation::default().preview(&session, q);
+    let change = |options, sharing| preview.change(&session, "Count", "recorded", sharing, options);
+    options.timeout = Some(Duration::ZERO);
+    options.namespace = Namespace::System;
+    options.safe_mode = Some(true);
+    assert_eq!(change(options, sharing), Unchanged);
+    options.timeout = Some(DEFAULT_TIMEOUT + Duration::from_secs(1));
+    assert_eq!(change(options, sharing), Context);
+    options.timeout = Some(DEFAULT_TIMEOUT);
+    let mut limited = options;
+    limited.row_limit = Some(3);
+    assert_eq!(change(limited, sharing), Context);
+    sharing.result_rows = true;
+    assert_eq!(change(options, sharing), Context);
+    assert_eq!(
+        preview.change(&session, "Changed", "recorded", sharing, options),
+        Draft
+    );
+    assert_eq!(
+        preview.change(&session, "Count", "other", sharing, options),
+        Draft
+    );
+    let empty = Conversation::default().preview(&session, question(" \n "));
+    assert!(matches!(
+        empty.request(),
+        Some(Err(AskError::EmptyQuestion))
+    ));
+}
+
+#[test]
+fn ask_preview_matches_recorded_initial_follow_up_and_truncated_prompts() {
+    use relatitor_core::ask::{ContextSource, DEFAULT_CONTEXT_BYTES, Request};
+
+    let (Some(session), Some(other)) = (open("typed"), open("ontology")) else {
+        return;
+    };
+    let send = |db: &Session,
+                thread: &Conversation,
+                question: Question,
+                reply: &str,
+                check: &dyn Fn(&Request<'_>)| {
+        let recorded = client(&[reply]);
+        let mut preview = thread.preview(db, question);
+        wait_for_preview(|| preview.poll());
+        let request = preview.request().unwrap().unwrap();
+        check(&request);
+        let expected = request.prompt();
+        assert!(recorded.take_requests().is_empty());
+        let answer = finish(db, &mut preview.start(recorded.clone()));
+        assert!(answer.outcome.is_ok());
+        let requests = recorded.take_requests();
+        assert!(matches!(&requests[..], [RecordedRequest::Prompt(actual)] if *actual == expected));
+        answer.conversation
+    };
+
+    let first = send(
+        &session,
+        &Conversation::default(),
+        question("List places"),
+        PLACE,
+        &|r| {
+            assert_eq!(r.question, "List places");
+            assert_eq!(r.thread, "[]");
+            assert_eq!(r.context.source(), ContextSource::Schema);
+            let parts = r.context.sections();
+            assert!(parts.graph.iter().any(|line| line.contains("HELD_IN")));
+            assert!(parts.indexes[0].contains("place_location"));
+            assert!(parts.samples.is_empty() && parts.rows.is_empty());
+        },
+    );
+    for sample_values in [false, true] {
+        for result_rows in [false, true] {
+            let mut q = question("Count them");
+            q.switches = AiDataSwitches {
+                sample_values,
+                result_rows,
+            };
+            send(&session, &first, q, COUNT, &|r| {
+                assert_eq!(r.exchanges, 1);
+                assert!(r.thread.contains("List places") && r.thread.contains("MATCH (n:Place)"));
+                let parts = r.context.sections();
+                assert_eq!(!parts.samples.is_empty(), sample_values);
+                assert_eq!(!parts.rows.is_empty(), result_rows);
+                assert_eq!(r.context.as_str().contains("example.org"), sample_values);
+                assert_eq!(r.context.as_str().contains("\"row\":"), result_rows);
+                assert!(!r.context.as_str().contains("company_name"));
+            });
+        }
+    }
+    let mut other_question = question("Another database");
+    other_question.switches.result_rows = true;
+    send(
+        &other,
+        &first,
+        other_question,
+        r#"{"statement":"RETURN $n","params":{"n":1}}"#,
+        &|r| {
+            assert_eq!(r.thread, "[]");
+            assert_eq!(r.context.source(), ContextSource::Ontology);
+            let parts = r.context.sections();
+            assert!(parts.graph[0].contains("relatitor-basic"));
+            assert!(
+                parts
+                    .indexes
+                    .iter()
+                    .any(|line| line.contains("company_name"))
+            );
+            assert!(parts.rows.is_empty());
+            assert!(!r.context.as_str().contains("place_location"));
+        },
+    );
+    let oversized = serde_json::json!({
+        "statement": "RETURN $value",
+        "params": {"value": "x".repeat(DEFAULT_CONTEXT_BYTES)}
+    })
+    .to_string();
+    let mut with_samples = question("Long answer");
+    with_samples.switches.sample_values = true;
+    let previous = send(&session, &first, with_samples, &oversized, &|_| {});
+    let mut follow_up = question("Count");
+    follow_up.switches.result_rows = true;
+    send(&session, &previous, follow_up, COUNT, &|r| {
+        assert!(r.context.truncated());
+        assert!(r.context.as_str().len() <= DEFAULT_CONTEXT_BYTES);
+        assert!(r.context.sections().rows.is_empty());
+        assert!(r.thread.contains("Long answer"));
+        assert!(!r.thread.contains("RETURN $value"));
+        assert!(!r.context.as_str().contains("example.org"));
+    });
+}
+
+#[test]
+fn explain_failure_isolated_review_stops_at_the_first_draft_or_plan() {
+    use relatitor_core::ask::CorrectionPreview;
+
+    let Some(session) = open("typed") else { return };
+    let mut q = question("Prior question");
+    q.switches = AiDataSwitches {
+        sample_values: true,
+        result_rows: true,
+    };
+    let prior = ask(&session, &client(&[PLACE]), &Conversation::default(), q);
+    assert!(matches!(prior.outcome, Ok(Outcome::Rows(_))));
+    let follow_up = || {
+        let mut q = question("Fix this statement");
+        q.switches = AiDataSwitches {
+            sample_values: true,
+            result_rows: true,
+        };
+        q
+    };
+    let inspect = |thread: &Conversation| {
+        let mut ordinary = thread.preview(&session, follow_up());
+        wait_for_preview(|| ordinary.poll());
+        let request = ordinary.request().unwrap().unwrap();
+        (
+            request.exchanges,
+            request.context.samples(),
+            request.context.rows(),
+        )
+    };
+    let shared = inspect(&prior.conversation);
+    assert!(shared.0 == 1 && shared.1 > 0 && shared.2 > 0);
+
+    for reply in ["invalid output", MISS, COUNT, CREATE] {
+        let recorded = client(&[reply, COUNT]);
+        let mut review = CorrectionPreview::new(&session, follow_up());
+        for _ in 0..2 {
+            review = *review.check(recorded.clone()).err().expect("still pending");
+            assert!(review.preview().request().is_none());
+            assert!(recorded.take_requests().is_empty());
+        }
+        wait_for_preview(|| review.poll());
+        assert!(review.poll());
+        let request = review.preview().request().unwrap().unwrap();
+        assert_eq!(request.thread, "[]");
+        assert_eq!(request.context.samples(), 0);
+        assert_eq!(request.context.rows(), 0);
+        let expected = request.prompt();
+        assert!(recorded.take_requests().is_empty());
+        let Ok(mut turn) = review.check(recorded.clone()) else {
+            panic!("preview ready")
+        };
+        let answer = finish(&session, &mut turn);
+        assert!(
+            matches!(&recorded.take_requests()[..], [RecordedRequest::Prompt(actual)] if *actual == expected)
+        );
+        assert_eq!(answer.trace.attempts.len(), 1);
+        assert!(answer.trace.run_time.is_none());
+        match reply {
+            COUNT => assert!(matches!(answer.outcome, Ok(Outcome::Suggestion))),
+            CREATE => assert!(matches!(answer.outcome, Ok(Outcome::NeedsApproval))),
+            _ => assert!(matches!(answer.outcome, Err(AskError::SuggestionRejected))),
+        }
+        assert_eq!(inspect(&answer.conversation).0, 0);
+    }
+    assert_eq!(inspect(&prior.conversation), shared);
 }

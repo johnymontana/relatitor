@@ -29,7 +29,7 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing Finder opening
 
-The bundle built from this checkout registers `.rl` files as **Relate Database**. The published 0.3.0 alpha predates this change. Use **Open…** or drop files on its window. Folder stores and Markdown vaults still open those ways in both builds.
+The bundle built from this checkout registers `.rl` files as **Relate Database**. The published 0.3.0 and 0.3.1 alphas predate this change. Use **Open…** or drop files on its window. Folder stores and Markdown vaults still open those ways in both builds.
 
 Run `bash packaging/macos/test-bundle.sh` on macOS to check the rendered plist and the launch and cleanup logic with a stub executable. The release check starts the binary directly. Test Finder delivery separately with the installed bundle.
 

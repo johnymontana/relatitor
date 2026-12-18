@@ -6,7 +6,8 @@ use gpui::{AppContext as _, Context, Div, div, prelude::*, px};
 use relatitor_core::{
     edit::ChangeResult,
     fleet::references::Citation,
-    result::Value,
+    graph::result_view::truncate_caption,
+    result::{Value, table::cell_text},
     shell::{DatabaseRef, Selected},
 };
 
@@ -14,15 +15,34 @@ pub(super) struct Evidence {
     citation: Citation,
     source: RecordRef,
     task: i64,
+    pub(super) heading: String,
 }
 
 impl Evidence {
     pub(super) fn new(preview: &Preview, source: RecordRef) -> Option<Box<Self>> {
-        let Value::Node(task) = preview.draft().task.value() else {
+        let draft = preview.draft();
+        let Value::Node(task) = draft.task.value() else {
             return None;
         };
+        let key = draft
+            .task
+            .key()
+            .get("id")
+            .map(cell_text)
+            .filter(|key| !key.trim().is_empty())
+            .map(|key| format!(" {}", truncate_caption(&key, 32)))
+            .unwrap_or_default();
+        let heading = format!(
+            "Fleet clarification · {} citing {} · {}{key} #{}",
+            truncate_caption(&preview.mapping().link.to, 32),
+            truncate_caption(draft.citation.reference(), 64),
+            truncate_caption(draft.task.owner().name(), 32),
+            task.id
+        )
+        .replace(['\n', '\r'], " ");
         Some(Box::new(Self {
-            citation: preview.draft().citation.clone(),
+            heading,
+            citation: draft.citation.clone(),
             source,
             task: task.id,
         }))
@@ -47,6 +67,26 @@ pub(super) struct Receipt {
 }
 
 impl Shell {
+    pub(super) fn inspect_committed(
+        &mut self,
+        id: DatabaseId,
+        selected: Selected,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace().active_id() != Some(id) {
+            return;
+        }
+        if self.route.ask_open() {
+            self.route.toggle_ask();
+        }
+        // Ontology and some Explore lenses own their own
+        // inspectors. Overview always shows the data inspector.
+        self.select_tab(super::DatabaseTab::Overview, cx);
+        self.layout.inspector.collapsed = false;
+        self.route.select(Some(selected));
+        cx.notify();
+    }
+
     pub(super) fn check_receipt_source(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         let Some(receipt) = self
             .edits
@@ -111,18 +151,7 @@ impl Receipt {
         ] {
             actions = actions.child(div().debug_selector(move || selector.into()).child(
                 Button::new(selector, label).on_click(cx.listener(move |s, _, _, cx| {
-                    if s.workspace().active_id() != Some(id) {
-                        return;
-                    }
-                    if s.route.ask_open() {
-                        s.route.toggle_ask();
-                    }
-                    // Ontology and some Explore lenses own their own
-                    // inspectors. Overview always shows the data inspector.
-                    s.select_tab(super::DatabaseTab::Overview, cx);
-                    s.layout.inspector.collapsed = false;
-                    s.route.select(Some(selected.clone()));
-                    cx.notify();
+                    s.inspect_committed(id, selected.clone(), cx);
                 })),
             ));
         }

@@ -27,11 +27,15 @@ pub use embedded::BrowserEngine;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod literal;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod mask;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod ontology;
 #[cfg(test)]
 pub(crate) mod recording;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod remote;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod seed;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use embedded::{RelateEngine, store_metadata};

@@ -1,6 +1,7 @@
 //! Search selected Fleet contexts. A preview never starts a reader.
 //! Results belong to the frozen run and outlive setup and graph navigation.
 pub(in crate::shell) mod clarification;
+pub(in crate::shell) mod fields;
 #[cfg(test)]
 #[path = "tests/fleet_context_search_ui.rs"]
 mod fleet_context_search_ui;
@@ -26,7 +27,9 @@ use gpui::{
 use relatitor_core::{
     fleet::{
         Row, Status,
-        context_search::{self, Database, Hit, Proposal, Reason, Report, Run, State, Target},
+        context_search::{
+            self, Database, Hit, MeaningSearch, Proposal, Reason, Report, Run, State, Target,
+        },
         evidence::{Link, Mapping, Outcome, Record},
         meaning,
         references::{Issue, RecordRef},
@@ -90,28 +93,33 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
 
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     this.on_action(cx.listener(|s, _: &SearchContexts, _, cx| s.fleet.search_contexts(cx)))
-        .on_action(
-            cx.listener(|s, _: &SearchLocal, _, cx| s.check_search(SearchRequest::Local, cx)),
-        )
-        .on_action(
-            cx.listener(|s, _: &ReviewMeaning, _, cx| s.check_search(SearchRequest::Review, cx)),
-        )
+        .on_action(cx.listener(|s, _: &SearchLocal, _, cx| s.search_locally(cx)))
+        .on_action(cx.listener(|s, _: &fields::SearchFields, _, cx| s.search_selected_fields(cx)))
+        .on_action(cx.listener(|s, _: &ReviewMeaning, _, cx| s.review_meaning(cx)))
         .on_action(cx.listener(|s, _: &Clarify, _, cx| s.start_clarification(cx)))
+        .on_action(cx.listener(|s, _: &clarification::UseSelection, _, cx| s.use_selection(cx)))
+        .on_action(cx.listener(|s, _: &clarification::RestoreSource, _, cx| s.restore_source(cx)))
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
 }
 
 const REVIEW_AGAIN: &str = "Search changed. Review again before sending.";
+const MAPPING_WARNING: &str = "Could not read saved mappings. Review generic results.";
 
-enum SearchRequest {
-    Local,
-    Review,
-    Send(Proposal),
+enum Check {
+    Local(CancelToken),
+    Meaning(CancelToken, MeaningSearch),
 }
 
-enum SearchOutcome {
-    Local(Vec<Target>),
-    Disclosure(Proposal),
-    Send(Run),
+enum SearchJob<W, F> {
+    Local {
+        work: W,
+        finish: F,
+    },
+    Meaning {
+        search: MeaningSearch,
+        work: W,
+        finish: F,
+    },
 }
 
 enum Page {
@@ -130,27 +138,30 @@ pub(super) struct Investigation {
     _input: Subscription,
     overrides: HashMap<StoreIdentity, Option<Mapping>>,
     page: Page,
+    fields: Option<fields::Picker>,
     run: Option<Run>,
     text: String,
     list: VirtualListState,
-    entries: Vec<(usize, Option<usize>)>,
+    results_id: Arc<()>,
+    entries: Vec<(usize, usize)>,
+    coverage_list: VirtualListState,
+    expanded_coverage: Vec<usize>,
+    inspect_focus: Option<(Pick, gpui::FocusHandle)>,
     selected: Vec<Pick>,
+    expanded_origins: Vec<Pick>,
     citation: Option<Pick>,
     task: Option<Pick>,
     graph: Option<DatabaseId>,
     notice: Option<String>,
     stale: bool,
     unavailable: HashMap<usize, Status>,
-    job: Option<CancelToken>,
-    pending_send: Option<Proposal>,
+    job: Option<Check>,
     poll: Option<Task<()>>,
 }
 
 impl Drop for Investigation {
     fn drop(&mut self) {
-        if let Some(token) = &self.job {
-            token.cancel();
-        }
+        self.cancel_check();
     }
 }
 
@@ -186,14 +197,18 @@ impl Fleet {
             let input = cx.subscribe(&query, |s, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed)
                     && let Some(tab) = s.fleet.investigation_mut()
-                    && tab.pending_send.is_some()
                 {
-                    tab.cancel_check();
-                    tab.notice = Some(REVIEW_AGAIN.into());
+                    tab.fields = None;
+                    if tab.run.as_ref().is_some_and(Run::searching_fields) {
+                        tab.stop();
+                    }
+                    if tab.meaning_check().is_some() || matches!(tab.page, Page::Consent(_)) {
+                        tab.withdraw_consent();
+                    }
                     cx.notify();
                 }
                 if matches!(event, InputEvent::Submitted) {
-                    s.check_search(SearchRequest::Local, cx);
+                    s.search_locally(cx);
                 }
             });
             let secrets = cx
@@ -207,11 +222,17 @@ impl Fleet {
                 _input: input,
                 overrides: HashMap::new(),
                 page: Page::Results,
+                fields: None,
                 run: None,
                 text: String::new(),
+                results_id: Arc::new(()),
                 entries: vec![],
+                coverage_list: VirtualListState::measured(0),
+                expanded_coverage: vec![],
+                inspect_focus: None,
                 list: VirtualListState::measured(0),
                 selected: vec![],
+                expanded_origins: vec![],
                 citation: None,
                 task: None,
                 graph: None,
@@ -219,7 +240,6 @@ impl Fleet {
                 stale: false,
                 unavailable: HashMap::new(),
                 job: None,
-                pending_send: None,
                 poll: None,
             })));
         }
@@ -228,7 +248,7 @@ impl Fleet {
 
     // A watcher update can remove a checked store or replace its file.
     // Never attach a late result or a previous approval to its replacement.
-    pub(super) fn check_investigation_selection(&mut self, from_watcher: bool) {
+    pub(super) fn check_investigation_selection(&mut self, from_watcher: bool, cx: &App) {
         let Some(Tool::Investigation(tab)) = &mut self.tool else {
             return;
         };
@@ -245,6 +265,9 @@ impl Fleet {
             let lost = !self.table.selected().contains(&old.path)
                 || !current.is_some_and(|row| row.same_store(old));
             if lost {
+                if tab.fields.as_ref().is_some_and(|picker| picker.db == i) {
+                    tab.fields = None;
+                }
                 // A returned path requires fresh selection, even if the
                 // original file came back before the worker finished.
                 tab.unavailable.insert(
@@ -274,20 +297,15 @@ impl Fleet {
             return;
         }
 
-        // The table can predate a worker's refresh. Compare file facts only
-        // on watcher delivery, but check selection on every callback.
-        let approval = match &tab.page {
-            Page::Consent(p) => Some(p),
-            _ => tab.pending_send.as_ref(),
-        };
-        if approval.is_some_and(|p| {
-            !tab.unavailable.is_empty()
-                || self.table.selected().len() != p.targets().len()
-                || (from_watcher && !p.matches(&self.table.targets()))
-        }) {
-            tab.cancel_check();
-            tab.page = Page::Results;
-            tab.notice = Some(REVIEW_AGAIN.into());
+        if let Some(search) = tab.meaning_check() {
+            if !tab.eligible(search, &self.table.targets(), from_watcher, cx) {
+                tab.withdraw_consent();
+            }
+        } else if from_watcher
+            && let Page::Consent(p) = &tab.page
+            && (!tab.unavailable.is_empty() || !p.matches(&self.table.targets()))
+        {
+            tab.withdraw_consent();
         }
     }
 }
@@ -297,11 +315,30 @@ impl Investigation {
         self.job.is_some() || self.run.as_ref().is_some_and(|run| run.pending() > 0)
     }
 
+    fn meaning_check(&self) -> Option<&MeaningSearch> {
+        match self.job.as_ref()? {
+            Check::Local(_) => None,
+            Check::Meaning(_, search) => Some(search),
+        }
+    }
+
+    fn eligible(&self, search: &MeaningSearch, selected: &[Row], watcher: bool, cx: &App) -> bool {
+        self.unavailable.is_empty()
+            && search.targets.len() == self.rows.len()
+            && search.eligible(self.query.read(cx).text(), selected, watcher)
+            && search.eligible(self.query.read(cx).text(), &self.rows, false)
+    }
+
     fn cancel_check(&mut self) {
-        self.pending_send = None;
-        if let Some(token) = self.job.take() {
+        if let Some(Check::Local(token) | Check::Meaning(token, _)) = self.job.take() {
             token.cancel();
         }
+    }
+
+    fn withdraw_consent(&mut self) {
+        self.cancel_check();
+        self.page = Page::Results;
+        self.notice = Some(REVIEW_AGAIN.into());
     }
 
     fn stop(&mut self) {
@@ -315,6 +352,7 @@ impl Investigation {
     }
 
     pub(super) fn leave(&mut self) {
+        self.fields = None;
         if self.busy() {
             self.stop();
         }
@@ -332,12 +370,20 @@ impl Investigation {
             }
         };
         self.selected.clear();
+        self.expanded_origins.clear();
         self.citation = None;
         self.task = None;
         self.graph = None;
+        self.inspect_focus = None;
+        self.expanded_coverage.clear();
+        self.coverage_list = VirtualListState::measured(run.databases().len());
         self.text = text;
         self.run = Some(run);
         self.sync();
+        self.poll_results(None, cx);
+    }
+
+    fn poll_results(&mut self, focus: Option<usize>, cx: &mut Context<Shell>) {
         self.poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -354,6 +400,9 @@ impl Investigation {
                         && run.poll()
                     {
                         tab.sync();
+                        if let Some(db) = focus {
+                            tab.scroll_to_matches(db);
+                        }
                         cx.notify();
                     }
                     tab.busy()
@@ -365,14 +414,20 @@ impl Investigation {
         }));
     }
 
+    fn scroll_to_matches(&self, db: usize) {
+        if let Ok(at) = self.entries.binary_search(&(db, 0)) {
+            self.list.scroll_to(at);
+        }
+    }
+
     fn sync(&mut self) {
         let Some(run) = &self.run else { return };
+        self.results_id = Arc::new(());
         self.entries.clear();
         for (db, result) in run.databases().iter().enumerate() {
-            self.entries.push((db, None));
             if let Some(report) = &result.report {
                 self.entries
-                    .extend((0..report.hits.len()).map(|hit| (db, Some(hit))));
+                    .extend((0..report.hits.len()).map(|hit| (db, hit)));
             }
         }
         self.list = VirtualListState::measured(self.entries.len());
@@ -389,168 +444,97 @@ impl Shell {
         }
     }
 
-    fn check_search(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
+    fn search_input(&mut self, cx: &mut Context<Self>) -> Option<(&Investigation, String)> {
         if !showing(&self.route) {
-            return;
+            return None;
         }
-        self.fleet.check_investigation_selection(false);
-        let Some(Tool::Investigation(tab)) = &mut self.fleet.tool else {
-            return;
-        };
+        let tab = self.fleet.investigation_mut()?;
         if tab.stale || !matches!(tab.page, Page::Results) {
-            return;
-        }
-        if !matches!(request, SearchRequest::Local)
-            && (!tab.unavailable.is_empty() || self.fleet.table.selected().len() != tab.rows.len())
-        {
-            tab.notice = Some(
-                "Select the databases again in Fleet before reviewing search by meaning.".into(),
-            );
-            cx.notify();
-            return;
+            return None;
         }
         let text = tab.query.read(cx).text().to_owned();
         if text.trim().is_empty() {
             tab.notice = Some("Enter search text.".into());
             cx.notify();
+            return None;
+        }
+        Some((tab, text))
+    }
+
+    fn search_locally(&mut self, cx: &mut Context<Self>) {
+        let Some((tab, text)) = self.search_input(cx) else {
             return;
-        }
-        if tab.busy() {
-            tab.stop();
-        }
-        tab.notice = None;
-        // Review the same checked files with the watcher's latest history.
-        // Keep the original rows and completed results frozen.
-        let selected = match &request {
-            SearchRequest::Local => tab.rows.clone(),
-            SearchRequest::Review => self.fleet.table.targets(),
-            SearchRequest::Send(p) => {
-                tab.pending_send = Some(p.clone());
-                Vec::new()
-            }
+        };
+        let selected = tab.rows.clone();
+        let overrides = tab.overrides.clone();
+        let settings = self.persist.store.clone();
+        let path = settings.as_ref().map(|s| s.store_path());
+        self.schedule_search(
+            SearchJob::Local {
+                work: move |_| context_search::refresh(selected, settings.as_ref(), &overrides),
+                finish: move |tab: &mut Investigation,
+                              (mut targets, failed): (Vec<Target>, bool),
+                              cx: &mut Context<Self>| {
+                    if failed {
+                        tab.notice = Some(MAPPING_WARNING.into());
+                    }
+                    // A returned path still needs a new selection.
+                    for (&i, status) in &tab.unavailable {
+                        targets[i] = Target::from(tab.rows[i].clone());
+                        targets[i].row.status = status.clone();
+                    }
+                    tab.start(Run::start(targets, path.as_deref(), &text), text, cx);
+                },
+            },
+            cx,
+        );
+    }
+
+    fn review_meaning(&mut self, cx: &mut Context<Self>) {
+        let Some((tab, text)) = self.search_input(cx) else {
+            return;
         };
         let overrides = tab.overrides.clone();
-        let token = CancelToken::new();
-        tab.job = Some(token.clone());
+        let selected = self.fleet.table.targets();
         let settings = self.persist.store.clone();
         let secrets = cx
             .try_global::<AppSecrets>()
             .cloned()
             .unwrap_or_else(AppSecrets::memory);
-        let stop = token.clone();
-        let query = text.clone();
-        let client = tab.client.clone();
-        let read = async move {
-            match request {
-                SearchRequest::Send(p) => {
-                    let run = p
-                        .submit(
-                            settings.as_ref().map(|s| s.store_path()).as_deref(),
-                            client,
-                            stop,
-                        )
-                        .map_err(|_| REVIEW_AGAIN.to_owned())?;
-                    Ok((SearchOutcome::Send(run), false))
-                }
-                SearchRequest::Local => {
-                    let (targets, failed) =
-                        context_search::refresh(selected, settings.as_ref(), &overrides);
-                    Ok((SearchOutcome::Local(targets), failed))
-                }
-                SearchRequest::Review => {
+        self.schedule_search(
+            SearchJob::Meaning {
+                search: MeaningSearch {
+                    text: text.clone(),
+                    targets: selected.clone(),
+                },
+                work: move |stop| {
                     let (targets, failed) =
                         context_search::refresh(selected, settings.as_ref(), &overrides);
                     let rows = targets.iter().map(|t| t.row.clone()).collect::<Vec<_>>();
                     let plan =
                         meaning::check(&rows, settings.as_ref(), secrets.secrets.as_ref(), &stop);
-                    Ok((
-                        SearchOutcome::Disclosure(Proposal::new(targets, &query, plan)?),
-                        failed,
-                    ))
-                }
-            }
-        };
-        cx.spawn(async move |this, cx| {
-            if token.is_cancelled() {
-                return;
-            }
-            let result = cx.background_spawn(read).await;
-            this.update(cx, |s, cx| {
-                s.fleet.check_investigation_selection(false);
-                let settings = s.persist.store.as_ref().map(|store| store.store_path());
-                if token.is_cancelled() || !showing(&s.route) {
-                    return;
-                }
-                let Some(Tool::Investigation(tab)) = &mut s.fleet.tool else {
-                    return;
-                };
-                tab.job = None;
-                tab.pending_send = None;
-                if tab.stale || !matches!(tab.page, Page::Results) {
-                    return;
-                }
-                let (outcome, failed) = match result {
-                    Ok(data) => data,
-                    Err(message) => {
-                        tab.notice = Some(message);
-                        cx.notify();
-                        return;
-                    }
-                };
-                if failed {
-                    tab.notice =
-                        Some("Could not read saved mappings. Review generic results.".into());
-                }
-                if !matches!(outcome, SearchOutcome::Local(_))
-                    && (!tab.unavailable.is_empty()
-                        || s.fleet.table.selected().len() != tab.rows.len()
-                        || text != tab.query.read(cx).text())
-                {
-                    tab.notice = Some(REVIEW_AGAIN.into());
-                    cx.notify();
-                    return;
-                }
-                match outcome {
-                    SearchOutcome::Disclosure(p) => {
-                        // A writer may have come and gone while preparing the disclosure.
-                        if s.fleet
-                            .table
-                            .targets()
-                            .iter()
-                            .zip(p.targets())
-                            .any(|(row, target)| row.saw_writer_since(&target.row))
-                        {
-                            tab.notice = Some(REVIEW_AGAIN.into());
-                        } else {
-                            tab.page = Page::Consent(p);
+                    (Proposal::new(targets, &text, plan), failed)
+                },
+                finish: |tab: &mut Investigation,
+                         (proposal, failed): (Result<Proposal, String>, bool),
+                         _: &mut Context<Self>| match proposal {
+                    Ok(p) => {
+                        if failed {
+                            tab.notice = Some(MAPPING_WARNING.into());
                         }
+                        tab.page = Page::Consent(p);
                     }
-                    SearchOutcome::Send(run) => {
-                        tab.start(Ok(run), text, cx);
-                    }
-                    SearchOutcome::Local(mut targets) => {
-                        // A returned path still needs a new selection.
-                        for (&i, status) in &tab.unavailable {
-                            targets[i] = Target::from(tab.rows[i].clone());
-                            targets[i].row.status = status.clone();
-                        }
-                        let run = Run::start(targets, settings.as_deref(), &text);
-                        tab.start(run, text, cx);
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
+                    Err(error) => tab.notice = Some(error),
+                },
+            },
+            cx,
+        );
     }
 
     fn approve_meaning(&mut self, cx: &mut Context<Self>) {
         if !showing(&self.route) {
             return;
         }
-        self.fleet.check_investigation_selection(false);
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };
@@ -560,12 +544,91 @@ impl Shell {
         if tab.stale || proposal.plan().models().is_empty() {
             return;
         }
-        if proposal.text() != tab.query.read(cx).text() {
-            tab.notice = Some("The text changed. Review the new search before sending.".into());
-            tab.page = Page::Results;
-        } else if let Page::Consent(p) = std::mem::replace(&mut tab.page, Page::Results) {
-            self.check_search(SearchRequest::Send(p), cx);
+        let Page::Consent(proposal) = std::mem::replace(&mut tab.page, Page::Results) else {
+            return;
+        };
+        let text = proposal.text().to_owned();
+        let targets = proposal.targets().iter().map(|t| t.row.clone()).collect();
+        let path = self.persist.store.as_ref().map(|s| s.store_path());
+        self.schedule_search(
+            SearchJob::Meaning {
+                search: MeaningSearch {
+                    text: text.clone(),
+                    targets,
+                },
+                work: move |stop| proposal.verify(path.as_deref(), stop),
+                finish: move |tab: &mut Investigation,
+                              verified: Result<context_search::VerifiedSearch, String>,
+                              cx: &mut Context<Self>| match verified {
+                    Ok(approved) => tab.start(approved.submit(tab.client.clone()), text, cx),
+                    Err(_) => tab.withdraw_consent(),
+                },
+            },
+            cx,
+        );
+    }
+
+    fn schedule_search<T: Send + 'static>(
+        &mut self,
+        job: SearchJob<
+            impl FnOnce(CancelToken) -> T + Send + 'static,
+            impl FnOnce(&mut Investigation, T, &mut Context<Self>) + 'static,
+        >,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.fleet.table.targets();
+        let Some(tab) = self.fleet.investigation_mut() else {
+            return;
+        };
+        let token = CancelToken::new();
+        let (check, work, finish) = match job {
+            SearchJob::Local { work, finish } => (Check::Local(token.clone()), work, finish),
+            SearchJob::Meaning {
+                search,
+                work,
+                finish,
+            } => {
+                if !tab.eligible(&search, &selected, false, cx) {
+                    tab.notice = Some(REVIEW_AGAIN.into());
+                    cx.notify();
+                    return;
+                }
+                (Check::Meaning(token.clone(), search), work, finish)
+            }
+        };
+        if tab.busy() {
+            tab.stop();
         }
+        tab.fields = None;
+        tab.notice = None;
+        tab.job = Some(check);
+        self.fleet.check_investigation_selection(false, cx);
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            if token.is_cancelled() {
+                return;
+            }
+            let stop = token.clone();
+            let result = cx.background_spawn(async move { work(stop) }).await;
+            this.update(cx, |s, cx| {
+                if token.is_cancelled() || !showing(&s.route) {
+                    return;
+                }
+                s.fleet.check_investigation_selection(false, cx);
+                cx.notify();
+                let Some(tab) = s.fleet.investigation_mut() else {
+                    return;
+                };
+                if token.is_cancelled() {
+                    return;
+                }
+                tab.job = None;
+                if !tab.stale && matches!(tab.page, Page::Results) {
+                    finish(tab, result, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 }

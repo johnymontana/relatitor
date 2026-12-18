@@ -83,14 +83,15 @@ fn under_review(
     {
         return Err("Vaults and folders without a checkpoint are excluded.".into());
     }
-    Ok(Stamp::read(
+    Stamp::read(
         path,
         if path.is_file() {
             Kind::Bundle
         } else {
             Kind::Directory
         },
-    ))
+    )
+    .map_err(|err| err.to_string())
 }
 
 /// Blocking. Run the entire preview off the UI thread. Never add newly

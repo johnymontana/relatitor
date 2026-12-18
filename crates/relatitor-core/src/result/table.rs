@@ -31,6 +31,12 @@ use super::value::{Map, Node, Path, Point, Relationship, Value, Vector, VectorCo
 use super::zoned::{Tz, readable_datetime_in};
 use crate::graph::{LABEL_SLOTS, LabelSlots};
 
+/// Display metadata for ranked rows. Copy and export use the original values.
+pub struct RankedTable {
+    pub source: String,
+    pub score_column: Option<usize>,
+}
+
 /// Which way a sorted column runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SortDirection {
@@ -418,7 +424,7 @@ fn write_datetime(out: &mut String, dt: &DateTime) {
 
 /// A cell for TSV: a tab, a newline and a carriage return inside it written
 /// as `\t`, `\n` and `\r`, so that each row stays one line.
-fn tsv_cell(text: &str) -> String {
+pub(crate) fn tsv_cell(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -468,7 +474,7 @@ pub fn tsv_header(result: &ResultSet, columns: Option<&[usize]>) -> String {
 /// One CSV field as the CLI writes it: a tab as `\t`, a `'` before a field
 /// that a spreadsheet would read as a formula, and quotes when the field holds
 /// a comma, a quote or a line break.
-fn csv_field(text: &str) -> String {
+pub(crate) fn csv_field(text: &str) -> String {
     let mut field = text.replace('\t', "\\t");
     if field.starts_with(['=', '+', '-', '@', '\r']) {
         field.insert(0, '\'');

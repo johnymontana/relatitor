@@ -4,7 +4,7 @@
 
 mod snapshot;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{
     Arc,
@@ -29,7 +29,7 @@ use crate::{
     settings::{SettingsStore, StoreIdentity},
 };
 
-/// Max text statements per store. Confirmed roles and explicit fields
+/// Max text statements per store per request. Confirmed roles and explicit fields
 /// come first, followed by fulltext indexes or generic fallback scans.
 pub const MAX_TEXT_READS: usize = crate::search::FALLBACK_LABELS;
 
@@ -180,15 +180,60 @@ pub struct Report {
     /// Observed string fields outside successful text reads, including
     /// fields omitted by the fallback and the statement cap.
     pub omitted: Vec<Field>,
+    /// Node vector indexes declared in this snapshot. This says nothing about readiness.
+    pub vector_indexes: usize,
     pub meaning: Result<Vec<meaning::Index>, meaning::Issue>,
     /// Suggestions for review only. A search never assigns roles on its own.
     pub mapping: Result<Arc<evidence::Report>, String>,
     pub mapping_issue: Option<String>,
+    /// Keep subsequent reads on the roles used for these results, even if
+    /// the user has since reviewed a mapping for the next search.
+    applied_mapping: Option<Mapping>,
+    /// Limits other than omitted fields survive a successful follow-up.
+    limited: bool,
     /// A limit was reached or a requested method was unavailable.
     pub partial: bool,
 }
 
 impl Report {
+    fn update_coverage(&mut self) {
+        self.omitted.retain(|field| {
+            !self
+                .text
+                .iter()
+                .any(|r| r.matches.is_ok() && snapshot::covers(&r.source, field))
+        });
+        self.partial = self.limited
+            || !self.omitted.is_empty()
+            || self.text.is_empty()
+            || self
+                .text
+                .iter()
+                .any(|read| read.matches.is_err() || read.capped);
+    }
+
+    /// Never reorder earlier hits. Selection and citation positions refer
+    /// to them. Across snapshots the whole record must agree, not just its id.
+    fn extend_fields(&mut self, more: Report) {
+        for hit in more.hits {
+            if let Some(old) = self
+                .hits
+                .iter_mut()
+                .find(|old| old.trace.hit.node == hit.trace.hit.node)
+            {
+                old.reasons.extend(hit.reasons);
+            } else {
+                self.hits.push(hit);
+            }
+        }
+        for read in more.text {
+            self.text.retain(|old| old.source != read.source);
+            self.text.push(read);
+        }
+        self.limited |= more.limited;
+        self.update_coverage();
+    }
+
     fn state(&self) -> State {
         let searched = self.text.iter().any(|r| r.matches.is_ok())
             || self
@@ -219,8 +264,25 @@ pub enum State {
     Complete,
 }
 
+impl From<SessionError> for State {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Locked { .. } => State::Busy,
+            SessionError::Cancelled => State::Stopped,
+            error => State::Failed(error.to_string()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Scope {
+    Initial,
+    SelectedFields,
+}
+
 #[derive(Debug)]
 pub struct Database {
+    pub scope: Scope,
     pub row: Row,
     pub state: State,
     pub report: Option<Report>,
@@ -228,16 +290,69 @@ pub struct Database {
 
 pub struct Run {
     started_at: SystemTime,
+    text: String,
     databases: Vec<Database>,
-    pending: usize,
-    cancel: CancelToken,
     stage: Stage,
 }
 
+struct Preparation {
+    readers: mpsc::Receiver<std::io::Result<Reads<Report>>>,
+    cancel: Option<CancelToken>,
+}
+
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        if let Some(token) = self.cancel.take() {
+            token.cancel();
+        }
+    }
+}
+
 enum Stage {
-    Preparing(mpsc::Receiver<std::io::Result<Reads<Report>>>),
-    Reading(Reads<Report>),
+    Preparing {
+        preparation: Preparation,
+        pending: BTreeSet<usize>,
+    },
+    Reading {
+        pool: Reads<Report>,
+        pending: BTreeSet<usize>,
+    },
+    Extending {
+        index: usize,
+        pool: Reads<Report>,
+    },
     Finished,
+}
+
+/// The displayed selection may predate a worker refresh. A watcher
+/// delivery also has to match the refreshed checkpoint and writer state.
+pub struct MeaningSearch {
+    pub text: String,
+    pub targets: Vec<Row>,
+}
+
+fn matches_targets<'a>(
+    expected: impl ExactSizeIterator<Item = &'a Row>,
+    selected: &[Row],
+    watcher: bool,
+) -> bool {
+    expected.len() == selected.len()
+        && selected.iter().zip(expected).all(|(row, earlier)| {
+            if watcher {
+                row.same_observation(earlier)
+            } else {
+                row.complete_observation()
+                    && earlier.complete_observation()
+                    && row.same_store(earlier)
+                    && !row.saw_writer_since(earlier)
+            }
+        })
+}
+
+impl MeaningSearch {
+    pub fn eligible(&self, input: &str, selected: &[Row], watcher: bool) -> bool {
+        self.text == input && matches_targets(self.targets.iter(), selected, watcher)
+    }
 }
 
 /// Exact disclosure, including unavailable targets in display order.
@@ -277,11 +392,7 @@ impl Proposal {
     }
 
     pub fn matches(&self, rows: &[Row]) -> bool {
-        self.targets.len() == rows.len()
-            && rows
-                .iter()
-                .zip(&self.targets)
-                .all(|(row, target)| row.same_observation(&target.row))
+        matches_targets(self.targets.iter().map(|t| &t.row), rows, true)
     }
 
     /// Call on a worker after Send. Check every reviewed row before
@@ -292,16 +403,46 @@ impl Proposal {
         client: Arc<dyn ModelClient>,
         cancel: CancelToken,
     ) -> Result<Run, String> {
+        self.verify(settings, cancel)?.submit(client)
+    }
+
+    /// Verify stores on a worker, without sending anything. The caller can
+    /// recheck the live query and selection before starting the provider.
+    pub fn verify(
+        self,
+        settings: Option<&Path>,
+        cancel: CancelToken,
+    ) -> Result<VerifiedSearch, String> {
         let verified = self
             .plan
             .verify(settings, &cancel)
             .map_err(|e| e.to_string())?;
+        Ok(VerifiedSearch {
+            targets: self.targets,
+            settings: settings.map(Path::to_owned),
+            text: self.text,
+            verified,
+            cancel,
+        })
+    }
+}
+
+pub struct VerifiedSearch {
+    targets: Vec<Target>,
+    settings: Option<std::path::PathBuf>,
+    text: String,
+    verified: meaning::Verified,
+    cancel: CancelToken,
+}
+
+impl VerifiedSearch {
+    pub fn submit(self, client: Arc<dyn ModelClient>) -> Result<Run, String> {
         Run::launch(
             self.targets,
-            settings,
+            self.settings.as_deref(),
             self.text,
-            Some((verified, client)),
-            cancel,
+            Some((self.verified, client)),
+            self.cancel,
         )
     }
 }
@@ -335,19 +476,21 @@ impl Run {
         let databases = targets
             .iter()
             .map(|t| Database {
+                scope: Scope::Initial,
                 row: t.row.clone(),
                 state: State::Waiting,
                 report: None,
             })
             .collect::<Vec<_>>();
         let stop = cancel.clone();
+        let query = text.clone();
         let (tx, rx) = mpsc::channel();
         let path = settings.map(Path::to_owned);
         thread::Builder::new()
             .name("relatitor-context-search".into())
             .spawn(move || {
                 let scan = approved
-                    .map(|(verified, client)| verified.prepare(&text, client.as_ref(), &stop));
+                    .map(|(verified, client)| verified.prepare(&query, client.as_ref(), &stop));
                 if stop.is_cancelled() {
                     return;
                 }
@@ -364,9 +507,9 @@ impl Run {
                             session,
                             cancel,
                             &targets[i],
-                            &text,
+                            &query,
                             path_for_read.as_deref(),
-                            scan.as_ref().map(|s| (s, i)),
+                            snapshot::Scope::Initial(scan.as_ref().map(|s| (s, i))),
                         )
                     },
                 );
@@ -375,10 +518,15 @@ impl Run {
             .map_err(|error| error.to_string())?;
         Ok(Self {
             started_at,
-            pending: databases.len(),
+            text,
+            stage: Stage::Preparing {
+                preparation: Preparation {
+                    readers: rx,
+                    cancel: Some(cancel),
+                },
+                pending: (0..databases.len()).collect(),
+            },
             databases,
-            cancel,
-            stage: Stage::Preparing(rx),
         })
     }
 
@@ -386,15 +534,93 @@ impl Run {
         &self.databases
     }
     pub fn pending(&self) -> usize {
-        self.pending
+        match &self.stage {
+            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => pending.len(),
+            Stage::Extending { .. } => 1,
+            Stage::Finished => 0,
+        }
+    }
+
+    /// Extend just one completed result. The original row, query and
+    /// confirmed roles belong to this run. No provider is involved.
+    pub fn search_fields(
+        &mut self,
+        index: usize,
+        fields: Vec<Field>,
+        settings: Option<&Path>,
+    ) -> Result<(), String> {
+        let Some(db) = self
+            .databases
+            .get_mut(index)
+            .filter(|_| matches!(self.stage, Stage::Finished))
+        else {
+            return Err("Wait for the current search to finish.".into());
+        };
+        let Some(report) = &db.report else {
+            return Err("Search this database again first.".into());
+        };
+        if fields.is_empty()
+            || fields.len() > MAX_TEXT_READS
+            || fields
+                .iter()
+                .enumerate()
+                .any(|(i, field)| !report.omitted.contains(field) || fields[..i].contains(field))
+        {
+            return Err(format!("Choose 1 to {MAX_TEXT_READS} uncovered fields."));
+        }
+        let target = Target {
+            row: db.row.clone(),
+            mapping: report.applied_mapping.clone(),
+            fields,
+        };
+        let expected = db.row.clone();
+        let path = settings.map(Path::to_owned);
+        let check_path = path.clone();
+        let text = self.text.clone();
+        let started_at = SystemTime::now();
+        let pool = Reads::start_rows(
+            [(index, &db.row)],
+            settings,
+            move |_| context::verify(&expected, check_path.clone()),
+            move |_, session, cancel| {
+                snapshot::read(
+                    session,
+                    cancel,
+                    &target,
+                    &text,
+                    path.as_deref(),
+                    snapshot::Scope::SelectedFields,
+                )
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        self.started_at = started_at;
+        self.stage = Stage::Extending { index, pool };
+        db.scope = Scope::SelectedFields;
+        db.state = State::Waiting;
+        Ok(())
+    }
+
+    pub fn searching_fields(&self) -> bool {
+        matches!(self.stage, Stage::Extending { .. })
     }
 
     /// Nonblocking. Completed stores remain visible when another one fails.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        if let Stage::Preparing(rx) = &self.stage {
-            match rx.try_recv() {
-                Ok(Ok(pool)) => self.stage = Stage::Reading(pool),
+        if let Stage::Preparing {
+            preparation,
+            pending,
+        } = &mut self.stage
+        {
+            match preparation.readers.try_recv() {
+                Ok(Ok(pool)) => {
+                    preparation.cancel = None;
+                    self.stage = Stage::Reading {
+                        pool,
+                        pending: std::mem::take(pending),
+                    }
+                }
                 Err(TryRecvError::Empty) => return false,
                 Ok(Err(error)) => return self.end(State::Failed(error.to_string())),
                 Err(TryRecvError::Disconnected) => {
@@ -402,10 +628,14 @@ impl Run {
                 }
             }
         }
-        while let Stage::Reading(pool) = &self.stage {
+        while let Stage::Reading { pool, .. } | Stage::Extending { pool, .. } = &self.stage {
             match pool.take() {
                 Ok(Event::Started(i)) => {
-                    if self.databases[i].state == State::Waiting {
+                    if match &self.stage {
+                        Stage::Reading { pending, .. } => pending.contains(&i),
+                        Stage::Extending { index, .. } => *index == i,
+                        _ => false,
+                    } {
                         self.databases[i].state = State::Reading;
                     }
                 }
@@ -445,50 +675,58 @@ impl Run {
     }
 
     fn finish(&mut self, index: usize, result: Result<Report, SessionError>) {
-        let db = &mut self.databases[index];
-        if !matches!(db.state, State::Waiting | State::Reading) {
-            return;
-        }
-        db.state = match result {
-            Ok(report) => {
-                let state = report.state();
-                db.report = Some(report);
-                state
+        match &mut self.stage {
+            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => {
+                if !pending.remove(&index) {
+                    return; // Already withdrawn or completed.
+                }
+                let db = &mut self.databases[index];
+                db.state = match result {
+                    Ok(report) => db.report.insert(report).state(),
+                    Err(error) => State::from(error),
+                };
+                if !pending.is_empty() {
+                    return;
+                }
             }
-            Err(SessionError::Locked { .. }) => State::Busy,
-            Err(SessionError::Cancelled) => State::Stopped,
-            Err(error) => State::Failed(error.to_string()),
-        };
-        self.pending -= 1;
-        if self.pending == 0 {
-            if matches!(self.stage, Stage::Preparing(_)) {
-                self.cancel.cancel();
+            Stage::Extending { index: target, .. } if *target == index => {
+                let db = &mut self.databases[index];
+                db.state = match result {
+                    Ok(report) => {
+                        let previous = db.report.as_mut().expect("extending a completed report");
+                        previous.extend_fields(report);
+                        previous.state()
+                    }
+                    Err(error) => State::from(error),
+                };
             }
-            self.stage = Stage::Finished;
+            Stage::Extending { .. } | Stage::Finished => return,
         }
+        self.stage = Stage::Finished;
     }
 
     fn end(&mut self, state: State) -> bool {
-        self.stage = Stage::Finished;
-        self.pending = 0;
-        for db in &mut self.databases {
-            if matches!(db.state, State::Waiting | State::Reading) {
-                db.state = state.clone();
+        match &self.stage {
+            Stage::Extending { index, .. } => self.databases[*index].state = state,
+            Stage::Preparing { pending, .. } | Stage::Reading { pending, .. } => {
+                for &index in pending {
+                    self.databases[index].state = state.clone();
+                }
             }
+            Stage::Finished => return false,
         }
+        self.stage = Stage::Finished;
         true
     }
 
     pub fn stop(&mut self) {
-        self.poll();
-        self.cancel.cancel();
+        // The original report is already complete. A cancelled field
+        // request must not add queued hits to it after the query changed.
+        if !self.searching_fields() {
+            self.poll();
+        }
+        // Dropping an extension cancels its own reader only.
         self.end(State::Stopped);
-    }
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        self.cancel.cancel();
     }
 }
 
@@ -498,14 +736,13 @@ mod tests {
     use crate::fleet::{Registry, Sources};
     use crate::session::{Location, Session};
 
-    #[test]
-    fn stop_collects_queued_report_before_releasing_pending_read() {
+    fn two_tasks() -> (tempfile::TempDir, Vec<Row>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("first.rl");
         let db = relate::Database::open(path.to_str().unwrap()).unwrap();
         db.connect()
             .unwrap()
-            .query("CREATE (:Task {title: 'export API'})")
+            .query("CREATE (:Task {title: 'export API', id: 'export API'})")
             .unwrap();
         db.checkpoint().unwrap();
         drop(db);
@@ -517,6 +754,84 @@ mod tests {
             })
             .rows;
         assert_eq!(rows.len(), 2);
+        (dir, rows)
+    }
+
+    #[test]
+    fn cancelled_extension_discards_queued_hits_and_only_changes_its_target() {
+        let (_dir, rows) = two_tasks();
+        let mut run = Run::start(
+            rows.into_iter().map(Target::from).collect(),
+            None,
+            "export API",
+        )
+        .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while run.pending() != 0 {
+            assert!(std::time::Instant::now() < until);
+            run.poll();
+            std::thread::yield_now();
+        }
+        let field = Field::new("Task", "id");
+        let first = run.databases[0].state.clone();
+        let target = Target {
+            row: run.databases[1].row.clone(),
+            mapping: None,
+            fields: vec![field.clone()],
+        };
+        let session = Session::open_snapshot(
+            &crate::engine::RelateEngine,
+            &Location::path(&target.row.path),
+        )
+        .unwrap();
+        for stop in [true, false] {
+            let late = snapshot::read(
+                &session,
+                &CancelToken::new(),
+                &target,
+                "export API",
+                None,
+                snapshot::Scope::SelectedFields,
+            )
+            .unwrap();
+            assert_eq!(late.hits.len(), 1);
+            let (events, updates) = mpsc::channel();
+            run.stage = Stage::Extending {
+                index: 1,
+                pool: Reads::from_updates(updates),
+            };
+            run.databases[1].state = State::Waiting;
+            events.send(Event::Started(1)).unwrap();
+            events.send(Event::Done(1, Ok(late))).unwrap();
+            run.withdraw(0, true);
+            assert!(run.searching_fields());
+            assert_eq!(run.pending(), 1);
+            if stop {
+                run.stop();
+                assert_eq!(run.databases[1].state, State::Stopped);
+            } else {
+                run.withdraw(1, false);
+                assert!(matches!(run.databases[1].state, State::Failed(_)));
+            }
+            let state = run.databases[1].state.clone();
+            run.withdraw(1, true);
+            assert!(!run.poll());
+            assert!(!run.searching_fields());
+
+            assert_eq!(run.pending(), 0);
+            assert_eq!(run.databases[0].state, first);
+            assert_eq!(run.databases[1].state, state);
+            for db in &run.databases {
+                let report = db.report.as_ref().unwrap();
+                assert!(report.omitted.contains(&field));
+                assert_eq!(report.hits[0].reasons.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn stop_collects_queued_report_before_releasing_pending_read() {
+        let (_dir, rows) = two_tasks();
         let session =
             Session::open_snapshot(&crate::engine::RelateEngine, &Location::path(&rows[0].path))
                 .unwrap();
@@ -527,7 +842,7 @@ mod tests {
             &target,
             "export API",
             None,
-            None,
+            snapshot::Scope::Initial(None),
         )
         .unwrap();
         let expected = report.state();
@@ -554,17 +869,23 @@ mod tests {
 
         let mut run = Run {
             started_at: SystemTime::now(),
+            text: "export API".into(),
             databases: rows
                 .into_iter()
                 .map(|row| Database {
+                    scope: Scope::Initial,
                     row,
                     state: State::Waiting,
                     report: None,
                 })
                 .collect(),
-            pending: 2,
-            cancel: CancelToken::new(),
-            stage: Stage::Preparing(readers),
+            stage: Stage::Preparing {
+                preparation: Preparation {
+                    readers,
+                    cancel: Some(CancelToken::new()),
+                },
+                pending: BTreeSet::from([0, 1]),
+            },
         };
         let assert_stopped = |run: &Run| {
             assert_eq!(run.pending(), 0);
