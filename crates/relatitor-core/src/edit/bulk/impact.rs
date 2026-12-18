@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, HashSet};
 
 use super::{Change, ElementId, Stage, Target, Targets};
-use crate::edit::review::element;
 use crate::engine::EngineSession;
 use crate::result::Value;
 use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionError};
@@ -24,7 +23,7 @@ pub struct DetachImpact {
     /// successful detach makes the relationships impossible to look up.
     pub(in crate::edit) removed: HashSet<ElementId>,
     /// Distinct additional relationships and one directed example per type.
-    pub by_type: BTreeMap<String, (usize, String)>,
+    pub by_type: BTreeMap<String, (usize, (ElementId, ElementId))>,
 }
 
 impl DetachImpact {
@@ -36,7 +35,7 @@ impl DetachImpact {
         let (count, _) = self
             .by_type
             .entry(kind.to_owned())
-            .or_insert_with(|| (0, format!("{} → {}", element(start), element(end))));
+            .or_insert((0, (start, end)));
         *count += 1;
     }
 }

@@ -10,7 +10,7 @@ mod generated;
 pub mod preview;
 pub mod recovery;
 mod review;
-pub use review::{CommittedTarget, Counts};
+pub use review::{CommittedTarget, Counts, endpoint_example, target_sample};
 mod validation;
 pub use validation::{Problem, PropertyDiff, Validation};
 pub mod convert;

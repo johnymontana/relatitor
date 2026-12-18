@@ -4,7 +4,7 @@
 
 use super::{
     Change, ChangeResult, ElementId, GroupId, Problem, PropertyDiff, Stage, Target,
-    bulk::DetachImpact,
+    bulk::{DetachImpact, Targets},
     validation::{Marker, value_text},
 };
 use crate::result::{Value, fold_text};
@@ -37,6 +37,32 @@ pub(super) fn target(t: Target) -> String {
         Target::Node(n) => format!("node {}", element(n)),
         Target::Relationship(r) => format!("relationship {}", element(r)),
     }
+}
+
+/// Use the same typed ids as Review, even when two elements share a caption.
+pub fn target_sample(targets: &Targets, graph: Option<&crate::graph::GraphModel>) -> String {
+    let mut examples = targets
+        .iter()
+        .take(3)
+        .map(|held| {
+            let description = target(held);
+            if let Target::Node(ElementId::Stored(id)) = held
+                && let Some(node) = graph.and_then(|graph| graph.node(&id.to_string()))
+            {
+                return format!("{} ({description})", node.caption);
+            }
+            description
+        })
+        .collect::<Vec<_>>();
+    if examples.len() < targets.count() {
+        examples.push("…".into());
+    }
+    examples.join(", ")
+}
+
+/// Display the example in the stored relationship direction.
+pub fn endpoint_example((start, end): (ElementId, ElementId)) -> String {
+    format!("{} → {}", element(start), element(end))
 }
 
 fn typed_value(value: Option<&Value>, expanded: bool) -> (String, bool) {

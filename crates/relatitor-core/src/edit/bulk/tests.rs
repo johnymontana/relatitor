@@ -1,4 +1,5 @@
 use super::*;
+use crate::edit::{endpoint_example, target_sample};
 use crate::engine::RelateEngine;
 use crate::session::Location;
 
@@ -12,7 +13,7 @@ fn selected(count: usize) -> Targets {
 #[test]
 fn bulk_selection_previews_the_staged_ids_in_order() {
     let one = Targets::from_selection(&SelectedElements::one(Selected::Node("20".into()))).unwrap();
-    assert_eq!(one.sample(None), "node #20");
+    assert_eq!(target_sample(&one, None), "node #20");
     let mut stage = Stage::new();
     assert_eq!(
         one.stage(&mut stage, &BulkEdit::Delete { detach: true }, false),
@@ -32,7 +33,10 @@ fn bulk_selection_previews_the_staged_ids_in_order() {
             key: "age".into(),
         })
     );
-    assert_eq!(selected(30).sample(None), "node #0, node #1, node #2, …");
+    assert_eq!(
+        target_sample(&selected(30), None),
+        "node #0, node #1, node #2, …"
+    );
     assert_eq!(
         Targets::from_selection(&SelectedElements::none()),
         Err(BulkError::NoElements)
@@ -94,7 +98,7 @@ fn mixed_selection_supports_properties_and_deletes_and_never_partially_applies_l
     ]);
     let targets = Targets::from_selection(&selected).unwrap();
     assert_eq!(targets.count(), 2);
-    assert_eq!(targets.sample(None), "node #1, relationship #1");
+    assert_eq!(target_sample(&targets, None), "node #1, relationship #1");
     let mut stage = Stage::new();
     assert_eq!(
         targets.stage(&mut stage, &BulkEdit::AddLabel { label: "L".into() }, true),
@@ -252,9 +256,18 @@ fn detach_impact_counts_each_identity_once_and_applies_the_stage() {
     };
     let all = read(&stage, Some(&targets));
     assert_eq!((all.nodes, all.direct, all.incident()), (2, 0, 4));
-    assert_eq!(all.by_type["LOOP"], (1, "#0 → #0".into()));
-    assert_eq!(all.by_type["LINK"], (2, "#0 → #1".into()));
-    assert_eq!(all.by_type["BACK"], (1, "#2 → #1".into()));
+    assert_eq!(
+        all.by_type["LOOP"],
+        (1, (ElementId::Stored(0), ElementId::Stored(0)))
+    );
+    assert_eq!(
+        all.by_type["LINK"],
+        (2, (ElementId::Stored(0), ElementId::Stored(1)))
+    );
+    assert_eq!(
+        all.by_type["BACK"],
+        (1, (ElementId::Stored(2), ElementId::Stored(1)))
+    );
     let mut mixed = targets;
     mixed.0.push(Target::Relationship(ElementId::Stored(1)));
     stage.push(Change::DeleteRelationship {
@@ -271,7 +284,13 @@ fn detach_impact_counts_each_identity_once_and_applies_the_stage() {
     stage.push(Change::DeleteRelationship { id: extra });
     let proposed = read(&stage, Some(&mixed));
     assert_eq!((proposed.direct, proposed.incident()), (1, 3));
-    assert_eq!(proposed.by_type["NEW"], (1, "#1 → new #1".into()));
+    let (count, ends) = proposed.by_type["NEW"];
+    assert_eq!(count, 1);
+    assert!(matches!(
+        ends,
+        (ElementId::Stored(1), ElementId::Temporary(_))
+    ));
+    assert_eq!(endpoint_example(ends), "#1 → new #1");
     assert!(!proposed.by_type.contains_key("LINK"));
     assert!(!proposed.by_type.contains_key("OTHER"));
     mixed
