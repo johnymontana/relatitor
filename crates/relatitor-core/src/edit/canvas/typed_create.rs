@@ -178,8 +178,10 @@ mod tests {
             &["Item".into(), json.into()],
         )
         .unwrap();
-        assert_eq!(direct.compile(), from_page.compile());
-        assert!(from_page.undo() && from_page.is_empty() && stage.is_empty());
+        assert_eq!(direct.stage.compile(), from_page.stage.compile());
+        assert_eq!(direct.new_node, direct.stage.compile()[0].creates);
+        assert_eq!(direct.new_node, from_page.new_node);
+        assert!(from_page.stage.undo() && from_page.stage.is_empty() && stage.is_empty());
         for bad in [
             "null",
             "[null]",

@@ -319,7 +319,8 @@ mod tests {
             &connect,
             &["KNOWS".into(), "{}".into()],
         )
-        .unwrap();
+        .unwrap()
+        .stage;
         assert_eq!(stage.len(), 1);
         let mut view = base.clone();
         project(&stage, &BTreeMap::new(), &mut view);
@@ -331,7 +332,7 @@ mod tests {
         project(&stage, &BTreeMap::new(), &mut restored);
         assert_eq!(restored.snapshot(), base.snapshot());
         let del = Gesture::Delete(Selection::of_nodes(["2"]));
-        let stage = propose(&stage, &base, &del, &[]).unwrap();
+        let stage = propose(&stage, &base, &del, &[]).unwrap().stage;
         project(&stage, &BTreeMap::new(), &mut restored);
         assert!(restored.node("2").unwrap().caption.contains('\u{336}'));
         assert_eq!(restored.node("1"), base.node("1"));
