@@ -2,11 +2,11 @@
 //! stores, or from a recent path into its siblings.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::{fs, io};
 
 use super::{FolderIssue, Sources};
+use crate::store::Fingerprint;
 use crate::vault;
 
 /// A watched root is depth zero. Add another folder to include deeper stores.
@@ -163,93 +163,81 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// Cheap change triggers for the checkpoint cache. Checkpoint metadata is
-/// replaced atomically. A growing WAL can change the size between checkpoints.
+/// Keep the discovery kind in the checkpoint cache key.
 #[derive(PartialEq, Eq, Hash)]
 pub(super) struct Stamp {
-    pub file_id: Option<(u64, u64)>,
     kind: Kind,
-    files: Vec<(PathBuf, u64, Option<SystemTime>)>,
+    pub fingerprint: Fingerprint,
 }
 
 impl Stamp {
-    /// An unbootstrapped notes folder may be an ordinary project directory.
-    /// Its size only includes files in the bounded walk, never an unbounded
-    /// recursive scan of what happens to live under it.
-    pub fn note_bytes(&self, root: &Path) -> u64 {
-        self.files
-            .iter()
-            .filter(|(path, _, _)| path != root)
-            .fold(0_u64, |total, (_, bytes, _)| total.saturating_add(*bytes))
-    }
-
-    pub fn read(path: &Path, kind: Kind) -> Self {
-        // A replacement can have the same size and modification time.
-        #[cfg(unix)]
-        let file_id = path.symlink_metadata().ok().map(|meta| {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        });
-        #[cfg(not(unix))]
-        let file_id = same_file::Handle::from_path(path).ok().map(|handle| {
-            // The Windows handle hashes the volume and file index.
-            use std::hash::{DefaultHasher, Hash, Hasher};
-            let mut hash = DefaultHasher::new();
-            handle.hash(&mut hash);
-            (0, hash.finish())
-        });
-        let mut files = Vec::new();
-        let mut add = |file: PathBuf| {
-            if let Ok(meta) = file.symlink_metadata() {
-                files.push((file, meta.len(), meta.modified().ok()));
+    pub fn read(path: &Path, kind: Kind) -> io::Result<Self> {
+        let fingerprint = match kind {
+            Kind::Directory => Fingerprint::directory(path)?,
+            Kind::Bundle => Fingerprint::single(path)?,
+            Kind::Vault | Kind::Notes => {
+                Fingerprint::with_files(path, note_files(path, |dir| fs::read_dir(dir))?)?
             }
         };
-        add(path.to_owned());
-        if kind.unbootstrapped() {
-            // In-place note edits do not update the parent mtime.
-            let mut pending = vec![(path.to_owned(), 0)];
-            while let Some((dir, depth)) = pending.pop() {
-                let Ok(entries) = fs::read_dir(dir) else {
-                    continue;
-                };
-                for entry in entries.flatten() {
-                    let Ok(ty) = entry.file_type() else { continue };
-                    if ty.is_file() {
-                        add(entry.path());
-                    } else if ty.is_dir() && depth < MAX_DEPTH {
-                        pending.push((entry.path(), depth + 1));
-                    }
-                }
+        Ok(Self { kind, fingerprint })
+    }
+}
+
+/// In-place edits do not update the parent mtime. A notes folder may be an
+/// ordinary project directory, so never descend beyond the discovery limit.
+fn note_files<I>(path: &Path, read_dir: impl Fn(&Path) -> io::Result<I>) -> io::Result<Vec<PathBuf>>
+where
+    I: IntoIterator<Item = io::Result<fs::DirEntry>>,
+{
+    let mut files = Vec::new();
+    let mut pending = vec![(path.to_owned(), 0)];
+    while let Some((dir, depth)) = pending.pop() {
+        for entry in read_dir(&dir)? {
+            let entry = entry?;
+            let ty = entry.file_type()?;
+            if ty.is_file() {
+                files.push(entry.path());
+            } else if ty.is_dir() && depth < MAX_DEPTH {
+                pending.push((entry.path(), depth + 1));
             }
-            files.sort();
-        } else if kind == Kind::Directory {
-            for name in [
-                "manifest.json",
-                ".relate/manifest.json",
-                ".cypherlite/manifest.json",
-                "graph.json",
-                "ontology.yaml",
-                "ontology.json",
-                "relate.yaml",
-            ] {
-                add(path.join(name));
-            }
-            for name in ["wal", ".relate/wal", ".cypherlite/wal"] {
-                let wal = path.join(name);
-                if wal.symlink_metadata().is_ok_and(|m| m.is_dir())
-                    && let Ok(entries) = fs::read_dir(&wal)
-                {
-                    for entry in entries.flatten() {
-                        add(entry.path());
-                    }
-                }
-            }
-            files.sort();
-        }
-        Self {
-            kind,
-            files,
-            file_id,
         }
     }
+    Ok(files)
+}
+
+#[test]
+fn recovery_copy_note_stamps_require_complete_scans_and_have_stable_identity() {
+    use io::ErrorKind::PermissionDenied;
+    use std::hash::{BuildHasher, RandomState};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let a = root.join("a.md");
+    let b = root.join("b.md");
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "bb").unwrap();
+    let stamp = Stamp::read(root, Kind::Notes).unwrap();
+    let reversed = Stamp {
+        kind: Kind::Notes,
+        fingerprint: Fingerprint::with_files(root, [b, a]).unwrap(),
+    };
+    assert_eq!(stamp.fingerprint.file_bytes(), 3);
+    assert!(stamp == reversed);
+    let hasher = RandomState::new();
+    assert_eq!(hasher.hash_one(&stamp), hasher.hash_one(&reversed));
+    assert!(stamp != Stamp::read(root, Kind::Vault).unwrap());
+
+    let partial = note_files(root, |dir| {
+        Ok(fs::read_dir(dir)?.chain([Err(PermissionDenied.into())]))
+    });
+    assert_eq!(partial.unwrap_err().kind(), PermissionDenied);
+    fs::create_dir(root.join("nested")).unwrap();
+    let denied = note_files(root, |dir| {
+        if dir == root {
+            fs::read_dir(dir)
+        } else {
+            Err(PermissionDenied.into())
+        }
+    });
+    assert_eq!(denied.unwrap_err().kind(), PermissionDenied);
 }

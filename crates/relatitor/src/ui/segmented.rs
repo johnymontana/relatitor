@@ -63,6 +63,7 @@ pub fn segment_look(selected: bool, state: Interaction, theme: &Theme) -> Look {
 pub struct Segment {
     label: SharedString,
     icon: Option<Icon>,
+    help: Option<SharedString>,
     disabled: bool,
     preview: Option<Interaction>,
 }
@@ -72,6 +73,7 @@ impl Segment {
         Self {
             label: label.into(),
             icon: None,
+            help: None,
             disabled: false,
             preview: None,
         }
@@ -79,6 +81,11 @@ impl Segment {
 
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    pub fn help(mut self, text: impl Into<SharedString>) -> Self {
+        self.help = Some(text.into());
         self
     }
 
@@ -146,6 +153,7 @@ impl RenderOnce for SegmentedControl {
         let selected_index = self.selected;
         let on_select = self.on_select;
         BODY.apply(div().id(self.id.clone()))
+            .role(gpui::Role::RadioGroup)
             .flex()
             .flex_none()
             .when(self.wrap, |this| this.max_w_full().flex_wrap())
@@ -164,6 +172,22 @@ impl RenderOnce for SegmentedControl {
                         let mode = Interactive::new(segment.disabled, segment.preview);
                         let element = div()
                             .id(index)
+                            .role(gpui::Role::RadioButton)
+                            .aria_label(segment.label.clone())
+                            .aria_selected(selected)
+                            // AccessKit on macOS reads a radio button's value from toggled.
+                            .aria_toggled(if selected {
+                                gpui::Toggled::True
+                            } else {
+                                gpui::Toggled::False
+                            })
+                            .when(segment.disabled, |el| {
+                                el.a11y_synthetic_children(|tree| tree.parent_node().set_disabled())
+                            })
+                            .when_some(segment.help, |el, text| {
+                                el.aria_description(text.clone())
+                                    .tooltip(super::tooltip::Tooltip::text(text, None))
+                            })
                             .debug_selector(|| format!("{}-{index}", self.id))
                             .flex()
                             .when(self.wrap, |this| this.flex_none())

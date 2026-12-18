@@ -1,4 +1,4 @@
-//! The text and selection of a one-line input, with no GPUI in it, so that the
+//! The text and selection of a text input, with no GPUI in it, so that the
 //! editing rules can be tested on their own.
 //!
 //! Offsets are byte offsets into the UTF-8 text and always fall on a grapheme
@@ -10,7 +10,7 @@ use std::ops::Range;
 use super::Change;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-/// One line of text, a selection and the range an input method is composing.
+/// Text, a selection and the range an input method is composing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextBuffer {
     text: String,
@@ -23,9 +23,10 @@ pub struct TextBuffer {
 }
 
 impl TextBuffer {
-    /// A buffer holding `text`, with the cursor at its end.
-    pub fn new(text: &str) -> Self {
-        let text = single_line(text);
+    /// Keep the supplied bytes. The input mode normalises new text before
+    /// loading or editing, while verbatim loads and history retain exact offsets.
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
         let end = text.len();
         Self {
             text,
@@ -156,9 +157,9 @@ impl TextBuffer {
     }
 
     /// Replaces `range` (bytes), or else the composing text, or else the selection,
-    /// with `new_text`, and puts the cursor after it. Line breaks become spaces.
-    pub fn replace(&mut self, range: Option<Range<usize>>, new_text: &str) -> Change {
-        let new_text = single_line(new_text);
+    /// with `new_text`, and puts the cursor after it.
+    pub fn replace(&mut self, range: Option<Range<usize>>, new_text: impl Into<String>) -> Change {
+        let new_text = new_text.into();
         let range = range
             .or(self.marked.clone())
             .unwrap_or(self.selected.clone());
@@ -181,33 +182,17 @@ impl TextBuffer {
     pub fn replace_and_mark(
         &mut self,
         range: Option<Range<usize>>,
-        new_text: &str,
+        new_text: impl Into<String>,
         selected: Option<Range<usize>>,
     ) -> Change {
-        let range = range
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        let range = self.clamp(range);
-        let removed = self.text[range.clone()].to_owned();
-        self.text.replace_range(range.clone(), new_text);
-        self.marked = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
-        self.selected = match selected {
-            Some(inner) => {
-                let start = range.start + inner.start.min(new_text.len());
-                let end = range.start + inner.end.min(new_text.len());
-                start..end
-            }
-            None => {
-                let cursor = range.start + new_text.len();
-                cursor..cursor
-            }
-        };
-        self.reversed = false;
-        Change {
-            start: range.start,
-            removed,
-            inserted: new_text.to_owned(),
+        let change = self.replace(range, new_text);
+        let start = change.start;
+        let len = change.inserted.len();
+        self.marked = (len != 0).then_some(start..start + len);
+        if let Some(inner) = selected {
+            self.set_selection(start + inner.start.min(len)..start + inner.end.min(len));
         }
+        change
     }
 
     /// Ends composition, keeping the text.
@@ -223,12 +208,7 @@ impl TextBuffer {
 
     /// Empties the buffer.
     pub fn clear(&mut self) -> Change {
-        let old = std::mem::take(self);
-        Change {
-            start: 0,
-            removed: old.text,
-            inserted: String::new(),
-        }
+        self.replace(Some(0..self.text.len()), "")
     }
 
     /// The grapheme boundary before `offset`, or 0.
@@ -303,11 +283,6 @@ impl TextBuffer {
     }
 }
 
-/// The input is one line: line breaks become spaces.
-fn single_line(text: &str) -> String {
-    text.replace("\r\n", " ").replace(['\r', '\n'], " ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,11 +352,18 @@ mod tests {
     }
 
     #[test]
-    fn pasted_line_breaks_become_spaces() {
-        let mut buffer = TextBuffer::new("a");
-        buffer.replace(None, "b\r\nc\nd");
-        assert_eq!(buffer.text(), "ab c d");
-        assert_eq!(TextBuffer::new("x\ny").text(), "x y");
+    fn ask_composer_keeps_line_breaks_and_utf16_selection_across_edits() {
+        let mut buffer = TextBuffer::new("🙂\nA");
+        buffer.select_left();
+        buffer.replace(None, "MATCH (p)\nRETURN p\n");
+        assert_eq!(buffer.text(), "🙂\nMATCH (p)\nRETURN p\n");
+        buffer.replace_and_mark(None, "ni", None);
+        assert_eq!(buffer.range_to_utf16(&buffer.marked().unwrap()), 22..24);
+        buffer.replace(None, "你");
+        assert!(buffer.text().ends_with("\n你"));
+        buffer.clear();
+        buffer.replace(None, "a\nb");
+        assert_eq!(buffer.text(), "a\nb");
     }
 
     #[test]

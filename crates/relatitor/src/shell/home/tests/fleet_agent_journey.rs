@@ -134,11 +134,13 @@ impl Demo<'_> {
             assert_eq!(test.paths[0].outcome, Outcome::UnknownRoles);
         });
         assert!(client.take_requests().is_empty());
+        self.click("fleet-coverage-toggle-0");
         self.click("fleet-search-map-0");
         self.wait("fleet-reason-0-0");
         self.click("fleet-suggestion-0");
         self.click("fleet-mapping-save");
-        self.wait("fleet-search-map-2");
+        self.wait("fleet-coverage-toggle-2");
+        self.click("fleet-coverage-toggle-2");
         // Correct a saved choice of TestResult.id to TestResult.result.
         self.click("fleet-search-map-2");
         self.wait("fleet-claim-0");
@@ -229,6 +231,7 @@ impl Demo<'_> {
             );
             assert_eq!(hit.trace.paths[0].outcome, Outcome::UnknownRoles);
         });
+        self.click("fleet-coverage-toggle-2");
         self.click("fleet-search-setup-2");
         self.wait("fleet-meaning-issue");
         self.click("fleet-setup-close");
@@ -292,10 +295,7 @@ fn commit_and_read_after_source_deletion(cx: &mut TestAppContext) {
                 panic!()
             };
             assert_eq!(form.task.value(), &task);
-            let Step::Preview {
-                preview: review, ..
-            } = &form.step
-            else {
+            let Step::Preview(review) = &form.step else {
                 panic!()
             };
             let cite = &review.draft().citation;
@@ -384,7 +384,7 @@ fn replaced_target_refuses_the_reviewed_edit(cx: &mut TestAppContext) {
             assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
             assert!(
                 s.status
-                    .message()
+                    .message(s.route())
                     .unwrap()
                     .text
                     .contains("could not be verified")

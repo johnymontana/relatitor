@@ -487,7 +487,7 @@ impl Shell {
             icon: Icon::Copy,
             tone: PillTone::Neutral,
         };
-        self.update_status_bar(cx, |bar| bar.set_message(Some(message)));
+        self.update_status_bar(cx, |bar| bar.set_global_message(Some(message)));
     }
 }
 

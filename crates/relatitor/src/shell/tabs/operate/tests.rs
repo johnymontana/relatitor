@@ -6,6 +6,9 @@
 //! folder and writes its copies there too. A missing fixture skips with a
 //! message unless `RELATITOR_REQUIRE_FIXTURES=1`, as in CI.
 
+mod imports;
+mod navigation;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -741,8 +744,8 @@ fn a_locked_source_is_told_in_words_with_its_path() {
 }
 
 #[test]
-fn the_scroll_word_names_the_panels_top_to_bottom() {
-    use super::{OPERATE_PANELS, operate_panel_index};
+fn operate_navigation_names_scroll_panels_top_to_bottom() {
+    use super::operate_panel_index;
     assert_eq!(operate_panel_index("serve-panel"), Some(0));
     assert_eq!(operate_panel_index("backup-panel"), Some(1));
     assert_eq!(operate_panel_index("sync-panel"), Some(2));
@@ -752,14 +755,13 @@ fn the_scroll_word_names_the_panels_top_to_bottom() {
     assert_eq!(operate_panel_index("Limits-Panel"), Some(5));
     assert_eq!(operate_panel_index("nope"), None);
     assert_eq!(operate_panel_index(""), None);
-    assert_eq!(OPERATE_PANELS.len(), 6);
 }
 
 /// Issue #392: the start word `scroll:` brings the Limits and durability
 /// panel into a window too short to show it, and refuses a name the tab
 /// does not have, listing those it has.
 #[gpui::test]
-fn scrolling_to_a_panel_brings_it_into_view(cx: &mut TestAppContext) {
+fn operate_navigation_brings_the_scroll_panel_into_view(cx: &mut TestAppContext) {
     let Some((_scratch, store)) = copy_of("basic") else {
         return;
     };
@@ -813,54 +815,6 @@ fn scrolling_to_a_panel_brings_it_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn import_checks_before_writing_in_both_themes(cx: &mut TestAppContext) {
-    use super::import;
-    use relatitor_core::{
-        cli::{CliRunner, SystemCli},
-        operate::import::Source,
-    };
-    let installed = SystemCli::find().status().is_ready();
-    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
-        let Some((tmp, store)) = copy_of("basic") else {
-            return;
-        };
-        let (shell, cx) = open_shell(choice, cx);
-        let id = open_operate(&shell, &store, cx);
-        let path = tmp.0.join("People.csv");
-        std::fs::write(&path, "id,name\n1,A\n2,B\n").unwrap();
-        let target = store.with_file_name("imported.rl");
-        shell.update(cx, |s, cx| {
-            s.show_import(cx);
-            import::add_for_test(s, id, Source::inspect(&path).unwrap(), cx);
-            import::start(s, id, true, cx);
-            assert_eq!(import::stage(s, id), "mapping");
-        });
-        redraw(&shell, cx);
-        assert!(drawn("import-check", cx));
-        assert!(!drawn("import-run", cx));
-        assert!(!target.exists());
-        if !installed {
-            eprintln!("Skipping live CLI portion. Matching Relate CLI missing.");
-            continue;
-        }
-        shell.update(cx, |s, cx| import::start(s, id, false, cx));
-        settle(&shell, cx, "import preview", |s, _| {
-            import::stage(s, id) == "preview"
-        });
-        redraw(&shell, cx);
-        assert!(drawn("import-run", cx));
-        assert!(!target.exists());
-        shell.update(cx, |s, cx| import::start(s, id, true, cx));
-        settle(&shell, cx, "import done", |s, _| {
-            import::stage(s, id) == "done"
-        });
-        redraw(&shell, cx);
-        assert!(drawn("import-open", cx));
-        assert!(target.is_file());
-    }
-}
-
-#[gpui::test]
 fn sync_needs_a_review_before_confirmation(cx: &mut TestAppContext) {
     use super::sync;
     use relatitor_core::cli::{CliRunner, SystemCli};
@@ -889,7 +843,7 @@ fn sync_needs_a_review_before_confirmation(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn extension_command_is_reviewed_in_both_themes(cx: &mut TestAppContext) {
+fn operate_navigation_reviews_extension_commands_in_both_themes(cx: &mut TestAppContext) {
     use super::extensions;
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let Some((_tmp, path)) = copy_of("basic") else {
@@ -897,7 +851,13 @@ fn extension_command_is_reviewed_in_both_themes(cx: &mut TestAppContext) {
         };
         let (shell, cx) = open_shell(theme, cx);
         let id = open_operate(&shell, &path, cx);
-        shell.update(cx, |s, cx| s.show_extensions(cx));
+        shell.update(cx, |s, cx| {
+            s.show_extensions(cx);
+            assert!(
+                !extensions::finished(s, id),
+                "entry starts loading the package list"
+            );
+        });
         settle(&shell, cx, "extension list", |s, _| {
             extensions::finished(s, id)
         });
@@ -916,4 +876,29 @@ fn extension_command_is_reviewed_in_both_themes(cx: &mut TestAppContext) {
             eprintln!("No fs-to-graph installed for this run. Checked the initial view only.");
         }
     }
+}
+
+/// A section jump places the heading in the viewport, below the fixed
+/// navigation and above the status bar, even after a layout change.
+pub(super) fn heading_visible(selector: &'static str, cx: &mut VisualTestContext) {
+    let bar = cx.debug_bounds("operate-navigation").unwrap();
+    let view = cx.debug_bounds("operate").unwrap();
+    let panel = cx.debug_bounds(selector).unwrap();
+    assert!(bar.bottom() <= view.top() && view.bottom() <= px(800.));
+    assert!(
+        panel.top() >= view.top() && panel.top() + px(48.) < view.bottom(),
+        "{selector}: {panel:?} outside {view:?}"
+    );
+}
+
+pub(super) fn jump_to(query: &str, cx: &mut VisualTestContext) {
+    use crate::shell::tests::press;
+    press(crate::shell::keys("cmd-shift-o", "ctrl-shift-o"), cx);
+    assert!(
+        drawn("operate-section-picker", cx),
+        "picker did not open for {query}"
+    );
+    cx.simulate_input(query);
+    press("enter", cx);
+    assert!(!drawn("operate-section-picker", cx));
 }

@@ -20,6 +20,12 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
     let Some(id) = shell.workspace().active_id() else {
         return div().into_any_element();
     };
+    let retry = || {
+        Button::new("retry-ontology", "Retry").on_click(cx.listener(move |shell, _, _, cx| {
+            shell.ontology.drop_for(id);
+            cx.notify();
+        }))
+    };
     let studio = match shell.ontology.0.get(&id) {
         Some(Slot::Ready(studio)) => studio,
         Some(Slot::Panel(panel)) => return history::render(panel, id, cx),
@@ -27,12 +33,27 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
             return placeholder(
                 EmptyState::new(Icon::Warning, "Could not load the ontology")
                     .message(error.clone())
-                    .action(Button::new("retry-ontology", "Retry").on_click(cx.listener(
-                        move |shell, _, _, cx| {
-                            shell.ontology.drop_for(id);
-                            cx.notify();
-                        },
-                    ))),
+                    .action(retry()),
+            );
+        }
+        Some(Slot::InvalidStored(invalid)) => {
+            return placeholder(
+                EmptyState::new(Icon::Warning, "The stored ontology is invalid")
+                    .message(
+                        invalid
+                            .problems
+                            .iter()
+                            .map(|p| p.message.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
+                    .action(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(retry())
+                            .child(history::button(id, cx)),
+                    ),
             );
         }
         Some(Slot::Empty) => return super::draft::empty(id, cx),

@@ -54,7 +54,7 @@ impl Shell {
         if v.meaning.is_some() {
             if let Some(v) = self.vector_view_mut(id) {
                 v.meaning = None;
-                if v.neighbours.semantic {
+                if v.neighbours.is_meaning_search() {
                     v.neighbours = Neighbours::default();
                 }
             }
@@ -214,7 +214,7 @@ impl Shell {
                 };
                 panel.job = None;
                 match result {
-                    Ok(request) => s.search_vectors(id, request, true, cx),
+                    Ok(request) => s.search_vectors(id, request, cx),
                     Err(message) => panel.notice = Some(message),
                 }
                 cx.notify();

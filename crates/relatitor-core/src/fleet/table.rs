@@ -10,7 +10,7 @@ use crate::session::StoreForm;
 
 use super::{
     Row, Snapshot, Status,
-    context::{Checked, OntologyCheck, OntologyName, OntologyStatus},
+    context::{Checked, OntologyCheck, OntologyStatus},
 };
 use crate::ontology::Document;
 use crate::settings::StoreIdentity;
@@ -197,6 +197,13 @@ pub enum Entry {
     Store(usize),
 }
 
+/// The identity of an entry is independent of sort order and row recycling.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryKey {
+    Group(GroupKey),
+    Store(PathBuf),
+}
+
 impl Entry {
     fn members(&self) -> &[usize] {
         match self {
@@ -216,6 +223,7 @@ pub struct Table {
     tag: Option<String>,
     collapsed: BTreeSet<GroupKey>,
     selected: BTreeSet<PathBuf>,
+    cursor: Option<EntryKey>,
     focus: Option<usize>,
     anchor: Option<PathBuf>,
 }
@@ -232,6 +240,7 @@ impl Default for Table {
             tag: None,
             collapsed: BTreeSet::new(),
             selected: BTreeSet::new(),
+            cursor: None,
             focus: None,
             anchor: None,
         }
@@ -244,6 +253,34 @@ impl Table {
     }
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+    pub fn entry_key(&self, entry: &Entry) -> EntryKey {
+        match entry {
+            Entry::Group { key, .. } => EntryKey::Group(key.clone()),
+            Entry::Store(i) => EntryKey::Store(self.snapshot.rows[*i].path.clone()),
+        }
+    }
+
+    /// The keyboard cursor can land on a group or a checkbox without
+    /// changing the preview. A folded group stands in for a hidden member.
+    pub fn cursor(&self) -> Option<usize> {
+        match self.cursor.as_ref()? {
+            EntryKey::Group(group) => self
+                .entries
+                .iter()
+                .position(|entry| matches!(entry, Entry::Group {key, ..} if key == group)),
+            EntryKey::Store(path) => position(&self.entries, &self.snapshot.rows, path),
+        }
+    }
+
+    /// Arrows preview stores without extending a range or folding a group.
+    pub fn move_to(&mut self, index: usize) {
+        if let Some(entry) = self.entries.get(index) {
+            self.cursor = Some(self.entry_key(entry));
+            if let Entry::Store(i) = entry {
+                self.focus = Some(*i);
+            }
+        }
     }
     pub fn sort(&self) -> (Column, SortDirection) {
         self.sort
@@ -363,7 +400,7 @@ impl Table {
         {
             if row.status == Status::Idle {
                 row.context
-                    .confirmed(stored.map(OntologyName::from), std::time::SystemTime::now());
+                    .confirmed(stored.map(Document::metadata), std::time::SystemTime::now());
             } else {
                 row.context.invalidate();
             }
@@ -390,10 +427,13 @@ impl Table {
         self.revision
     }
 
-    pub fn click_at(&mut self, revision: u64, index: usize, checkbox: bool, shift: bool) {
-        if revision == self.revision {
-            self.click(index, checkbox, shift);
+    /// Apply a rendered entry's action if its revision and index still match.
+    pub fn click_at(&mut self, revision: u64, index: usize, checkbox: bool, shift: bool) -> bool {
+        if revision != self.revision || index >= self.entries.len() {
+            return false;
         }
+        self.click(index, checkbox, shift);
+        true
     }
 
     pub fn sort_by(&mut self, column: Column) {
@@ -474,6 +514,9 @@ impl Table {
             }
             self.entries.extend(members.into_iter().map(Entry::Store));
         }
+        if self.cursor().is_none() {
+            self.cursor = self.entries.first().map(|entry| self.entry_key(entry));
+        }
     }
 
     pub fn collapse(&mut self, index: usize) {
@@ -497,11 +540,14 @@ impl Table {
         };
         let rows = &self.snapshot.rows;
         let first = entry.members()[0];
+        self.cursor = Some(self.entry_key(entry));
         if !checkbox && !shift && matches!(entry, Entry::Group { .. }) {
             self.collapse(index);
             return;
         }
-        self.focus = Some(first);
+        if !checkbox || shift {
+            self.focus = Some(first);
+        }
         if shift
             && let Some(start) = self
                 .anchor

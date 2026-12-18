@@ -963,16 +963,16 @@ mod tests {
                 .unwrap(),
             wording: "Keep the endpoint".into(),
         };
-        let mapping = Mapping {
-            link: PathStep {
+        let mapping = Mapping::new(
+            PathStep {
                 rel_type: "ABOUT".into(),
                 forward: false,
                 to: "Note".into(),
             },
-            text: "text".into(),
-            citation: "citation".into(),
-            excerpt: "excerpt".into(),
-        };
+            "text".into(),
+            "citation".into(),
+            "excerpt".into(),
+        );
 
         // Only the caller sees a missing path. The worker sees the same
         // file again, so checking even once before submission would fail.

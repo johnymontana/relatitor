@@ -804,6 +804,169 @@ fn graph_added(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext
     shell.read_with(cx, |s, _| s.explore_graph_added(id))
 }
 
+#[gpui::test]
+fn bulk_selection_defaults_to_the_palette_hit_and_requires_an_explicit_filter(
+    cx: &mut TestAppContext,
+) {
+    use relatitor_core::graph::Selection;
+    use relatitor_core::result::Value;
+    use relatitor_core::session::RunOptions;
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path, _)) = copy_of("ontology.rl") else {
+            return;
+        };
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_explore(&shell, &path, cx);
+        let people = |cx: &mut VisualTestContext| {
+            shell
+                .read_with(cx, |s, _| {
+                    s.workspace().get(id).unwrap().session().unwrap().run(
+                        "MATCH (p:Person) RETURN id(p), p.name, p.age ORDER BY p.name LIMIT 31",
+                        Default::default(),
+                        RunOptions::default(),
+                    )
+                })
+                .wait()
+                .unwrap()
+                .rows
+        };
+        let mut expected = people(cx);
+        assert_eq!(expected.len(), 30);
+        assert_eq!(expected[0][1], Value::String("Person 00".into()));
+        let Value::Integer(person) = expected[0][0] else {
+            panic!("person id")
+        };
+        let node = person.to_string();
+        shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Person", cx));
+        settle_lens(&shell, id, cx, "hit");
+        click("edit-toggle", cx);
+        settle(&shell, cx, "writer and Person count", |s, cx| {
+            s.edits.stage(id).is_some() && s.explore_match_count(id, cx) == Some(30)
+        });
+        let staged = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len())
+        };
+        let wait_for_inputs = |cx: &mut VisualTestContext| {
+            let start = Instant::now();
+            while !drawn("bulk-name", cx) {
+                assert!(start.elapsed() < PATIENCE, "bulk targets");
+                cx.run_until_parked();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        click("bulk-open", cx);
+        let selected = cx.debug_bounds("bulk-scope-0").unwrap();
+        let all = cx.debug_bounds("bulk-scope-1").unwrap();
+        let sample = cx.debug_bounds("bulk-sample").unwrap();
+        let fields = cx.debug_bounds("bulk-name").unwrap();
+        let stage = cx.debug_bounds("bulk-stage").unwrap();
+        let panel = cx.debug_bounds("bulk-panel").unwrap();
+        assert!(selected.right() <= all.left() && all.right() <= panel.right());
+        assert!(sample.bottom() <= fields.top() && fields.right() <= stage.left());
+        assert!(stage.right() <= panel.right() && stage.bottom() <= panel.bottom());
+
+        // Tab from Selected to All filtered. Switching scope must be explicit.
+        click("bulk-scope-0", cx);
+        crate::shell::tests::press("tab enter", cx);
+        wait_for_inputs(cx);
+        click("bulk-action-4", cx);
+        click("bulk-stage", cx);
+        assert!(drawn("bulk-confirm", cx));
+        assert_eq!(staged(cx), 0);
+        click("bulk-confirm", cx);
+        assert_eq!(staged(cx), 30);
+        click("bulk-remove-group", cx);
+
+        // A changed graph selection invalidates the preview.
+        let nodes = explore_node_ids(&shell, id, cx);
+        shell.update(cx, |s, cx| {
+            s.record_page_selection(
+                id,
+                DatabaseTab::Explore,
+                Selection::of_nodes(nodes[..2].iter().cloned()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        click("bulk-open", cx);
+        click("bulk-action-4", cx);
+        click("bulk-stage", cx);
+        assert_eq!(staged(cx), 2);
+        click("bulk-remove-group", cx);
+        click("bulk-open", cx);
+        shell.update(cx, |s, cx| {
+            s.record_page_selection(id, DatabaseTab::Explore, Selection::default(), cx)
+        });
+        cx.run_until_parked();
+        assert!(!drawn("bulk-stage", cx));
+        click("bulk-cancel", cx);
+
+        // In Table, even ten matches need an explicit choice with no selection.
+        shell.update(cx, |s, cx| {
+            s.set_explore_text(id, "name", "Person 0", cx).unwrap();
+            s.select_lens(id, Lens::Table, cx);
+        });
+        settle(&shell, cx, "ten filtered rows", |s, cx| {
+            s.explore_match_count(id, cx) == Some(10)
+        });
+        click("bulk-open", cx);
+        assert!(!drawn("bulk-name", cx));
+        click("bulk-scope-1", cx);
+        wait_for_inputs(cx);
+        click("bulk-action-4", cx);
+        click("bulk-stage", cx);
+        assert_eq!(staged(cx), 10);
+        click("bulk-remove-group", cx);
+        click("bulk-open", cx);
+        click("bulk-scope-1", cx);
+        wait_for_inputs(cx);
+        shell.update(cx, |s, cx| s.clear_explore_filter(id, cx));
+        cx.run_until_parked();
+        assert!(!drawn("bulk-stage", cx));
+        click("bulk-cancel", cx);
+
+        // A late all-matches result cannot replace a selected table row.
+        settle_lens(&shell, id, cx, "all people");
+        click("chip-0-0", cx);
+        shell.update(cx, |s, cx| {
+            s.open_bulk(true, cx);
+            s.open_bulk(false, cx);
+        });
+        cx.run_until_parked();
+        click("bulk-action-4", cx);
+        click("bulk-stage", cx);
+        assert_eq!(staged(cx), 1);
+        click("bulk-remove-group", cx);
+
+        // Commit from the header without touching either scope control.
+        shell.update(cx, |s, cx| s.open_search_hit(id, &node, "Person", cx));
+        settle_lens(&shell, id, cx, "Person 00");
+        click("bulk-open", cx);
+        click("bulk-kind-1", cx);
+        click("bulk-name", cx);
+        cx.simulate_keystrokes("a g e");
+        click("bulk-value", cx);
+        cx.simulate_keystrokes("3 5");
+        click("bulk-stage", cx);
+        assert_eq!(staged(cx), 1);
+        settle(&shell, cx, "validated", |s, _| {
+            s.edits.validation(id).is_some()
+        });
+        click("review-open", cx);
+        click("review-commit", cx);
+        settle(&shell, cx, "committed", |s, _| {
+            s.edits.stage(id).unwrap().is_empty()
+        });
+        expected[0][2] = Value::Integer(35);
+        assert_eq!(people(cx), expected);
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        settle(&shell, cx, "closed", |s, _| s.workspace().is_empty());
+    }
+}
+
 /// Issue #420: a search hit whose node is not in the Graph lens's first
 /// sample shows on the lens, added to the sample, selected, and in the
 /// inspector.
@@ -1363,3 +1526,4 @@ fn a_label_change_on_the_table_lens_drops_the_hits_node(cx: &mut TestAppContext)
 }
 
 mod conditions;
+mod heatmap_reveal;

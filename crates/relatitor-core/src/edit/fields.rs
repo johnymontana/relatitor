@@ -182,37 +182,46 @@ pub struct Changes<'a> {
 }
 
 impl<'a> Changes<'a> {
+    /// The value to display or edit, including earlier changes to this target.
+    pub fn property(&self, stored: &'a crate::result::Map, key: &str) -> Option<&'a Value> {
+        self.properties
+            .get(key)
+            .copied()
+            .unwrap_or_else(|| stored.get(key))
+    }
+
     pub fn for_target(stage: &'a Stage, target: Target) -> Self {
         let mut fields = Self::default();
-        for change in stage.changes() {
-            match change {
-                Change::SetProperty {
-                    target: t,
-                    key,
-                    value,
-                } if *t == target => {
-                    fields.properties.insert(key, Some(value));
-                }
-                Change::RemoveProperty { target: t, key } if *t == target => {
-                    fields.properties.insert(key, None);
-                }
-                Change::AddLabel { id, label } | Change::RemoveLabel { id, label }
-                    if target == Target::Node(*id) =>
-                {
-                    fields
-                        .labels
-                        .insert(label, matches!(change, Change::AddLabel { .. }));
-                }
-                Change::DeleteNode { id, .. } if target == Target::Node(*id) => {
-                    fields.deleted = true
-                }
-                Change::DeleteRelationship { id } if target == Target::Relationship(*id) => {
-                    fields.deleted = true
-                }
-                _ => {}
-            }
+        for change in stage.changes().filter(|c| c.target() == target) {
+            fields.record(change);
         }
         fields
+    }
+
+    /// Index a stage once when a view shows many elements at a time.
+    pub(crate) fn by_target(stage: &'a Stage) -> BTreeMap<Target, Self> {
+        let mut fields = BTreeMap::<Target, Self>::new();
+        for change in stage.changes() {
+            fields.entry(change.target()).or_default().record(change);
+        }
+        fields
+    }
+
+    fn record(&mut self, change: &'a Change) {
+        match change {
+            Change::SetProperty { key, value, .. } => {
+                self.properties.insert(key, Some(value));
+            }
+            Change::RemoveProperty { key, .. } => {
+                self.properties.insert(key, None);
+            }
+            Change::AddLabel { label, .. } | Change::RemoveLabel { label, .. } => {
+                self.labels
+                    .insert(label, matches!(change, Change::AddLabel { .. }));
+            }
+            Change::DeleteNode { .. } | Change::DeleteRelationship { .. } => self.deleted = true,
+            Change::CreateNode { .. } | Change::CreateRelationship { .. } => {}
+        }
     }
 }
 
@@ -311,6 +320,36 @@ mod tests {
         );
         assert!(Kind::Date.parse("2026-02-29", "").is_err());
         assert!(warning(&point, &Value::Date(date)).is_some());
+    }
+
+    #[test]
+    fn property_target_uses_the_last_staged_value_including_removals() {
+        let mut stage = Stage::new();
+        let target = Target::Node(ElementId::Stored(2));
+        let stored = crate::result::Map::from([("active".into(), Value::Boolean(false))]);
+        stage.push(Change::SetProperty {
+            target,
+            key: "active".into(),
+            value: Value::Boolean(true),
+        });
+        stage.push(Change::RemoveProperty {
+            target,
+            key: "active".into(),
+        });
+        assert_eq!(
+            Changes::for_target(&stage, target).property(&stored, "active"),
+            None
+        );
+        assert!(stage.undo());
+        assert_eq!(
+            Changes::for_target(&stage, target).property(&stored, "active"),
+            Some(&Value::Boolean(true))
+        );
+        assert!(stage.undo());
+        assert_eq!(
+            Changes::for_target(&stage, target).property(&stored, "active"),
+            Some(&Value::Boolean(false))
+        );
     }
 
     #[test]

@@ -133,6 +133,12 @@ impl Index {
             .unwrap_or("Unnamed region")
     }
 
+    /// Drawing and hit testing require containment. Near misses count only
+    /// for region shading and its shared filter.
+    pub(super) fn containing(&self, p: LonLat) -> Option<usize> {
+        self.assign(p).filter(|a| !a.near).map(|a| a.feature)
+    }
+
     pub fn assign(&self, p: LonLat) -> Option<Assigned> {
         if !p.lon.is_finite() || !(-90. ..=90.).contains(&p.lat) {
             return None;
@@ -306,7 +312,7 @@ impl Shading {
         self.index.level
     }
     pub fn hit(&self, p: LonLat) -> Option<usize> {
-        self.index.assign(p).filter(|a| !a.near).map(|a| a.feature)
+        self.index.containing(p)
     }
     pub fn region(&self, feature: usize) -> Option<Region> {
         self.counts.get(feature)?;

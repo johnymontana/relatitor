@@ -109,6 +109,19 @@ fn window_options(bounds: WindowBounds) -> WindowOptions {
     }
 }
 
+/// Both the shortcut and the menu dispatch Quit. Wait for action dispatch
+/// to release the window, including when a native graph has keyboard focus.
+pub fn quit(_: &crate::Quit, cx: &mut App) {
+    cx.defer(|cx| {
+        if let Some(window) = cx.windows().iter().find_map(|w| w.downcast::<Shell>()) {
+            let _ = window.update(cx, Shell::request_quit);
+        } else {
+            // The gallery and probes have no workspace.
+            cx.quit();
+        }
+    });
+}
+
 /// Opens the main window, and in it the stores at `paths` (from the command
 /// line), read-only.
 pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {

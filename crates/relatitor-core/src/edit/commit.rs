@@ -68,18 +68,18 @@ impl Stage {
     /// this. Callers keep the reviewed stage unchanged while the commit
     /// runs and clear it on success. Options retain the statement timeout
     /// and follow the editor's safe mode. Graph edits always target data.
-    pub fn commit(&self, session: &Session, checkpoint: bool, options: RunOptions) -> Commit {
-        self.commit_reviewed(session, checkpoint, options, None)
-    }
-
-    /// Supply a report only after the user has explicitly acknowledged
-    /// the ontology warnings on that exact stage. Constraints always block.
-    pub fn commit_reviewed(
+    ///
+    /// Pass validation only for explicitly acknowledged ontology warnings
+    /// on this revision. Constraints always block. Pass None for recovery
+    /// when no backup was requested or the user chose to skip it. Otherwise
+    /// the writer rechecks the verified copy before checkpoint and commit.
+    pub fn commit(
         &self,
         session: &Session,
         checkpoint: bool,
         mut options: RunOptions,
         acknowledged: Option<super::Validation>,
+        recovery: Option<std::sync::Arc<super::recovery::RecoveryCopy>>,
     ) -> Commit {
         let draft = self.changes().cloned().collect();
         let revision = self.revision();
@@ -109,12 +109,18 @@ impl Stage {
             }
             let report = super::validation::check(engine, draft, revision, &options, cancel)?;
             if let Some(problem) = report.problems().first()
-                && (report.blocked() || acknowledged.as_ref() != Some(&report))
+                && (report.blocked()
+                    || !acknowledged
+                        .as_ref()
+                        .is_some_and(|prior| report.acknowledged_by(prior)))
             {
                 return Ok(Err(CommitFailure {
                     index: Some(problem.index),
                     error: invalid(&problem.description()),
                 }));
+            }
+            if let Some(copy) = recovery {
+                copy.check_before_commit(revision).map_err(invalid)?;
             }
             Ok(apply(engine, changes, checkpoint, &options, cancel))
         }))

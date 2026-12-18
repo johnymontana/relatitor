@@ -16,6 +16,48 @@ fn a_box() -> Shape {
 }
 
 #[test]
+fn map_accessibility_coordinates_follow_the_shared_filter_rules() {
+    assert_eq!(
+        MapTool::Box.coordinates("130, -40, -70, 50").unwrap(),
+        Shape::Box(GeoBox::new(130., -40., -70., 50.))
+    );
+    assert_eq!(
+        MapTool::Circle.coordinates("-9.14,38.72,3000").unwrap(),
+        Shape::Circle {
+            centre: LonLat::new(-9.14, 38.72),
+            metres: 3000.
+        }
+    );
+    assert_eq!(
+        MapTool::Polygon
+            .coordinates("179,0, -179,0, 179,5")
+            .unwrap(),
+        Shape::Polygon(vec![
+            LonLat::new(179., 0.),
+            LonLat::new(-179., 0.),
+            LonLat::new(179., 5.)
+        ])
+    );
+    for (tool, text) in [
+        (MapTool::Select, "1,2,3,4"),
+        (MapTool::Box, "1,2,3"),
+        (MapTool::Box, "0,2,1,1"),
+        (MapTool::Box, "181,0,1,1"),
+        (MapTool::Circle, "0,91,3"),
+        (MapTool::Circle, "0,0,-1"),
+        (MapTool::Circle, "0,0,inf"),
+        (MapTool::Circle, "0,0,NaN"),
+        (MapTool::Polygon, "0,1,2,3"),
+        (MapTool::Polygon, "0,1,2,3,4"),
+        (MapTool::Polygon, "0,0,3,0,0,3,4"),
+        (MapTool::Polygon, "0,0,3,3,0,3,3,0"),
+        (MapTool::Polygon, "0,1,2,3,4,x"),
+    ] {
+        assert!(tool.coordinates(text).is_err(), "{tool:?} {text}");
+    }
+}
+
+#[test]
 fn a_drag_gives_the_box_between_its_corners() {
     let b = box_from_corners(LonLat::new(40., 30.), LonLat::new(-30., 70.), false);
     assert_eq!(b, GeoBox::new(-30., 30., 40., 70.));

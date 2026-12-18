@@ -141,7 +141,8 @@ fn picker(
 
 fn action(name: &'static str, label: &'static str, cmd: Command, cx: &mut Context<Shell>) -> Div {
     div().debug_selector(move || name.into()).child(
-        Button::new(name, label).on_click(cx.listener(move |s, _, _, cx| s.vector_action(cmd, cx))),
+        Button::new(name, label)
+            .on_click(cx.listener(move |s, _, w, cx| s.vector_action(cmd, w, cx))),
     )
 }
 
@@ -318,13 +319,26 @@ pub(in crate::shell::tabs::explore) fn render(
         .child(action("vectors-tool", mode.0, mode.1, cx))
         .child(action("vectors-fit", "Fit", Command::Fit, cx));
     frame = frame.child(legend);
-    if !v.selection.is_empty() {
+    if !v.selection.ids.is_empty() {
         frame = frame.child(
             row()
                 .px_3()
                 .pb_1()
-                .child(format!("{} selected", group_thousands(v.selection.len())))
-                .child(action("vectors-graph", "Show as graph", Command::Graph, cx))
+                .child(format!(
+                    "{} selected",
+                    group_thousands(v.selection.ids.len())
+                ))
+                .child(
+                    div().debug_selector(|| "vectors-graph".into()).child(
+                        Button::new("vectors-graph", "Show as graph")
+                            .when_some(v.selection.ranked.as_ref(), |b, ranked| {
+                                b.track_focus(&ranked.graph_focus)
+                            })
+                            .on_click(
+                                cx.listener(|s, _, w, cx| s.vector_action(Command::Graph, w, cx)),
+                            ),
+                    ),
+                )
                 .child(action("vectors-table", "Show as table", Command::Table, cx)),
         );
     }
@@ -385,18 +399,18 @@ pub(in crate::shell) fn inspector(shell: &Shell, cx: &mut Context<Shell>) -> Opt
         .flex_col()
         .gap_2()
         .pb_3();
-    if v.neighbours.semantic {
+    if v.neighbours.is_meaning_search() {
         panel = panel.child(SectionCaption::new("Search by meaning").rule());
         return Some(panel.child(neighbours(shell, id, v, cx)).into_any_element());
     }
     panel = panel.child(SectionCaption::new("Selected node").rule());
-    let [node] = v.selection.as_slice() else {
-        let text = if v.selection.is_empty() {
+    let [node] = v.selection.ids.as_slice() else {
+        let text = if v.selection.ids.is_empty() {
             "Select a point to see its vector and nearest neighbours.".to_owned()
         } else {
             format!(
                 "{} points selected. Open them in Graph or Table.",
-                v.selection.len()
+                v.selection.ids.len()
             )
         };
         return Some(
@@ -513,7 +527,7 @@ fn neighbours(shell: &Shell, id: DatabaseId, v: &Vectors, cx: &mut Context<Shell
         );
     }
     if let Some(request) = &nn.request {
-        let params = if nn.semantic {
+        let params = if nn.is_meaning_search() {
             format!(
                 "$vector · {} dimensions · {} results",
                 v.property.as_ref().map_or(0, |p| p.dimension),
@@ -523,7 +537,7 @@ fn neighbours(shell: &Shell, id: DatabaseId, v: &Vectors, cx: &mut Context<Shell
             similar::params_text(&request.params)
         };
         body = body
-            .child(SectionCaption::new(if nn.semantic {
+            .child(SectionCaption::new(if nn.is_meaning_search() {
                 "Index search"
             } else {
                 "Find similar runs"

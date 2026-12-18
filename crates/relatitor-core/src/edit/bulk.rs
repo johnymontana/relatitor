@@ -1,6 +1,9 @@
 //! One change for each distinct selected element (#71). A filter means
 //! every matching node, independent of the lens sample, page or row limit.
 
+mod impact;
+pub use impact::DetachImpact;
+
 use std::collections::HashSet;
 use std::fmt;
 
@@ -141,6 +144,11 @@ impl Targets {
             .iter()
             .filter(|t| matches!(t, Target::Node(_)))
             .count()
+    }
+
+    /// Held targets in their selection or filter order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = Target> + '_ {
+        self.0.iter().copied()
     }
 
     /// All ids in order from the same editor, in one session job.

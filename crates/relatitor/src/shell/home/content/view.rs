@@ -1,8 +1,9 @@
 //! Mappings, pair matrix and the exact statements read from each snapshot.
 
-use super::super::compare::identity;
+use super::super::compare::{identity, writer_controls};
 use super::{
-    ContentTab, Group, Mode, Report, Row, Shell, Tool, current, current_mut, queries, run, stop,
+    ContentTab, Group, Mode, Report, Row, SessionError, Shell, Tool, current, current_mut, queries,
+    retry, run, stop,
 };
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
@@ -12,16 +13,38 @@ use crate::ui::pill::{Pill, PillTone};
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_table::{Column, VirtualTable};
 use gpui::{AnyElement, Context, div, prelude::*, px};
-use relatitor_core::fleet::content::{self, NORMALIZATION};
+use relatitor_core::fleet::content::{self, Coverage, NORMALIZATION};
+use relatitor_core::shell::OpenDatabase;
+
+#[derive(Clone, Copy)]
+enum View<'a> {
+    Setup,
+    SchemaRetry,
+    Comparing,
+    Results(&'a Report),
+    Queries(&'a Report),
+}
 
 impl ContentTab {
+    fn view(&self, retrying: bool) -> View<'_> {
+        match self.report.as_deref() {
+            Some(report) if self.show_queries => View::Queries(report),
+            Some(report) => View::Results(report),
+            None if retrying => View::SchemaRetry,
+            None if self.cancel.is_some() => View::Comparing,
+            None => View::Setup,
+        }
+    }
+
     pub(in crate::shell::home) fn render(
         &self,
         targets: &[Row],
+        writers: &[Option<&OpenDatabase>],
+        retrying: bool,
         cx: &mut Context<Shell>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let busy = self.cancel.is_some();
+        let view = self.view(retrying);
         let heading = div()
             .flex()
             .flex_wrap()
@@ -46,7 +69,7 @@ impl ContentTab {
                     .debug_selector(move || format!("content-mode-{i}"))
                     .child(
                         Pill::new(("content-mode", i), mode.title())
-                            .disabled(busy)
+                            .disabled(matches!(view, View::Comparing | View::SchemaRetry))
                             .tone(if active {
                                 PillTone::Accent
                             } else {
@@ -60,7 +83,7 @@ impl ContentTab {
                     )
             }))
             .child(div().flex_1())
-            .when(self.report.is_some(), |d| {
+            .when(matches!(view, View::Results(_) | View::Queries(_)), |d| {
                 d.child(div().debug_selector(|| "content-fields".into()).child(
                     Button::new("content-fields", "Change fields").on_click(cx.listener(
                         |s, _, _, cx| {
@@ -74,7 +97,7 @@ impl ContentTab {
                     div().debug_selector(|| "content-queries".into()).child(
                         Button::new(
                             "content-queries",
-                            if self.show_queries {
+                            if matches!(view, View::Queries(_)) {
                                 "Show results"
                             } else {
                                 "Show queries"
@@ -84,33 +107,30 @@ impl ContentTab {
                     ),
                 )
             })
-            .when(busy, |d| {
+            .when(matches!(view, View::Comparing), |d| {
                 d.child(
                     Button::new("content-stop", "Stop")
                         .on_click(cx.listener(|s, _, _, cx| stop(s, cx))),
                 )
             })
-            .when(!busy && self.report.is_none(), |d| {
+            .when(matches!(view, View::Setup), |d| {
                 d.child(
                     div().debug_selector(|| "content-run".into()).child(
                         Button::new("content-run", "Compare")
                             .kind(ButtonKind::Primary)
+                            .disabled(!self.can_compare(cx))
                             .on_click(cx.listener(|s, _, _, cx| run(s, cx))),
                     ),
                 )
             });
-        let body = if let Some(report) = &self.report {
-            if self.show_queries {
-                query_view(report, cx)
-            } else {
-                self.results(report, cx)
-            }
-        } else if busy {
-            SMALL
+        let body = match view {
+            View::Queries(report) => query_view(report, writers, cx),
+            View::Results(report) => self.results(report, writers, cx),
+            View::SchemaRetry => SMALL.text("Checking the schema again…").into_any_element(),
+            View::Comparing => SMALL
                 .text("Reading the selected fields in read-only snapshots…")
-                .into_any_element()
-        } else {
-            self.inputs(targets, cx)
+                .into_any_element(),
+            View::Setup => self.inputs(targets, writers, cx),
         };
         div()
             .flex()
@@ -140,8 +160,13 @@ impl ContentTab {
             .into_any_element()
     }
 
-    fn inputs(&self, targets: &[Row], cx: &mut Context<Shell>) -> AnyElement {
-        let theme = cx.theme();
+    fn inputs(
+        &self,
+        targets: &[Row],
+        writers: &[Option<&OpenDatabase>],
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
         let extra = self.mode.needs_property();
         let title = |label: &'static str| {
             SMALL
@@ -151,44 +176,61 @@ impl ContentTab {
                 .child(label)
         };
         div().id("content-inputs").flex_1().min_h_0().overflow_y_scroll()
+            .when(!self.enough_readers(), |d| d.child(recovery(cx)))
             .child(div().flex().gap(px(10.)).pb(px(8.))
                 .child(title("Database")).child(title("Label")).child(title("Name property"))
                 .when(extra, |d| d.child(title(if self.mode == Mode::Vectors {"Vector property"} else {"Property"}))))
             .children(self.fields.iter().zip(targets).enumerate().map(|(i, (fields, target))| {
-                div().flex().items_center().gap(px(10.)).py(px(6.))
+                let row = div().flex().items_center().gap(px(10.)).py(px(6.))
                     .child(div().id(("content-source", i)).flex_1().min_w_0()
+                        .debug_selector(move || format!("content-source-{i}"))
                         .tooltip(Tooltip::text(target.path.display().to_string(), None))
                         .child(div().truncate().text_ellipsis_middle().child(identity(i, &target.name())))
-                        .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())))
-                    .child(div().flex_1().min_w_0().child(fields.label.clone()))
-                    .child(div().flex_1().min_w_0().child(fields.name.clone()))
-                    .when(extra, |d| d.child(div().flex_1().min_w_0().child(fields.property.clone())))
+                        .child(SMALL.apply(div()).truncate().text_color(theme.muted).child(target.path.display().to_string())));
+                match fields {
+                    Ok(fields) => self.editors(i, fields, row, cx),
+                    Err(error) => {
+                        let reason = match writers[i] {
+                            Some(db) => writer_controls(i, db, cx),
+                            None => SMALL.apply(div()).text_color(theme.warn).child(unavailable(error)),
+                        };
+                        row.child(reason.debug_selector(move || format!("content-unavailable-{i}")).flex_1().min_w_0())
+                            .child(div().flex_1().flex().child(retry_button(i, cx)))
+                            .when(extra, |d| d.child(div().flex_1()))
+                    }
+                }
             }))
             .child(SMALL.apply(div()).mt(px(10.)).text_color(theme.muted)
-                .child("Each database opens in its own read-only snapshot. Check the field names before comparing."))
+                .child("Review the field names before choosing Compare. Each readable database opens in its own read-only snapshot."))
             .into_any_element()
     }
 
-    fn results(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
+    fn results(
+        &self,
+        report: &Report,
+        writers: &[Option<&OpenDatabase>],
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let (left, right) = self.rows.pair;
-        let available = report.columns.iter().filter(|c| c.facts.is_ok()).count();
+        let coverage = report.coverage(left, right);
+        let title = pair_title(report, left, right, &coverage.label());
         let mut result = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap(px(8.))
-            .child(self.matrix(report, cx));
+            .child(self.matrix(report, writers, cx));
+        let summary = SMALL
+            .apply(div().id("content-summary"))
+            .debug_selector(|| "content-summary".into())
+            .role(gpui::Role::Heading)
+            .aria_label(title.clone())
+            .child(title);
+        let available = report.columns.iter().filter(|c| c.facts.is_ok()).count();
         if available < 2 {
-            return result
-                .child(
-                    SMALL
-                        .apply(div())
-                        .text_color(theme.warn)
-                        .child("Comparison requires at least two readable databases."),
-                )
-                .into_any_element();
+            return result.child(summary).child(recovery(cx)).into_any_element();
         }
         let group = [
             None,
@@ -201,11 +243,7 @@ impl ContentTab {
             .items_center()
             .flex_wrap()
             .gap(px(8.))
-            .child(SMALL.text(format!(
-                "{} and {}",
-                identity(left, &report.columns[left].name),
-                identity(right, &report.columns[right].name)
-            )))
+            .child(summary)
             .children(group.into_iter().enumerate().map(|(i, g)| {
                 let title = format!("{} · {}", g.map_or("All", Group::label), self.count(g));
                 div()
@@ -226,6 +264,38 @@ impl ContentTab {
                     )
             }));
         result = result.child(header);
+        let reason = match coverage {
+            Coverage::BothEmpty if self.mode == Mode::Relationships => {
+                "Neither database has a relationship with two named endpoints of the selected label."
+            }
+            Coverage::BothEmpty => "Neither database has entries matching the selected fields.",
+            Coverage::LeftEmpty => {
+                "Only the right database has entries matching the selected fields."
+            }
+            Coverage::RightEmpty => {
+                "Only the left database has entries matching the selected fields."
+            }
+            Coverage::OnlyNullShared => "The only shared value is NULL. No non-null values match.",
+            Coverage::NoEligibleVectors => "No unique name has a nonzero vector in this database.",
+            Coverage::NoMatchedNames => "The selected fields have no names in common.",
+            Coverage::NoComparablePairs => {
+                "Each pair needs a name that occurs once in each database and two nonzero vectors of equal length."
+            }
+            Coverage::InvalidPair | Coverage::Unavailable | Coverage::Measured(_) => "",
+        };
+        if !reason.is_empty() {
+            let message = format!("{reason} Use Change fields to check the mapping.");
+            result = result.child(
+                SMALL
+                    .apply(div().id("content-reason"))
+                    .role(gpui::Role::Status)
+                    .aria_label(message.clone())
+                    .child(message),
+            );
+        }
+        if self.rows.all.is_empty() {
+            return result.into_any_element();
+        }
         if self.count(self.filter) == 0 {
             return result
                 .child(SMALL.text("No matching rows."))
@@ -294,7 +364,12 @@ impl ContentTab {
             .into_any_element()
     }
 
-    fn matrix(&self, report: &Report, cx: &mut Context<Shell>) -> AnyElement {
+    fn matrix(
+        &self,
+        report: &Report,
+        writers: &[Option<&OpenDatabase>],
+        cx: &mut Context<Shell>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let columns = &report.columns;
         let caption = if report.mode == Mode::Vectors {
@@ -324,8 +399,7 @@ impl ContentTab {
                     .child(cell().child(caption))
                     .children((0..columns.len()).map(|i| label(i, false))),
             )
-            .children(columns.iter().enumerate().map(|(i, c)| {
-                let summary = profile(c, report.mode);
+            .children((0..columns.len()).map(|i| {
                 div()
                     .py(px(3.))
                     .child(
@@ -334,55 +408,86 @@ impl ContentTab {
                             .gap(px(6.))
                             .items_center()
                             .child(label(i, true))
-                            .children(report.matrix[i].iter().enumerate().map(|(j, score)| {
-                                let unavailable = c.facts.is_err() || columns[j].facts.is_err();
-                                let text = if unavailable {
-                                    "Unavailable".into()
-                                } else {
-                                    score.map_or_else(
-                                        || "No pairs".into(),
-                                        |v| format!("{} · {:.1}%", v.shared, v.percent),
-                                    )
-                                };
-                                cell().child(
-                                    div()
-                                        .debug_selector(move || format!("content-pair-{i}-{j}"))
-                                        .child(
-                                            Button::new(
-                                                ("content-pair", i * columns.len() + j),
-                                                text,
-                                            )
-                                            .disabled(unavailable)
-                                            .kind(if self.rows.pair == (i, j) && !unavailable {
-                                                ButtonKind::Primary
-                                            } else {
-                                                ButtonKind::Default
-                                            })
-                                            .on_click(
-                                                cx.listener(move |s, _, _, cx| {
-                                                    if let Some(tab) = current_mut(s) {
-                                                        tab.select((i, j), cx);
-                                                    }
-                                                }),
-                                            ),
-                                        ),
-                                )
-                            })),
+                            .children(
+                                (0..columns.len())
+                                    .map(|j| cell().child(self.pair_button(report, i, j, cx))),
+                            ),
                     )
-                    .child(
-                        SMALL
-                            .apply(div())
-                            .mt(px(2.))
-                            .text_color(if c.facts.is_err() {
-                                theme.warn
-                            } else {
-                                theme.muted
-                            })
-                            .child(summary),
-                    )
+                    .child(self.source_status(report, i, writers[i], cx))
             }))
             .into_any_element()
     }
+
+    fn pair_button(
+        &self,
+        report: &Report,
+        i: usize,
+        j: usize,
+        cx: &mut Context<Shell>,
+    ) -> gpui::Div {
+        let coverage = report.coverage(i, j);
+        let unavailable = matches!(coverage, Coverage::InvalidPair | Coverage::Unavailable);
+        let text = coverage.label();
+        let title = pair_title(report, i, j, &text);
+        div()
+            .debug_selector(move || format!("content-pair-{i}-{j}"))
+            .child(
+                Button::new(("content-pair", i * report.columns.len() + j), text)
+                    .aria_label(title)
+                    .disabled(unavailable)
+                    .kind(if self.rows.pair == (i, j) && !unavailable {
+                        ButtonKind::Primary
+                    } else {
+                        ButtonKind::Default
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(tab) = current_mut(s) {
+                            tab.select((i, j), cx);
+                        }
+                    })),
+            )
+    }
+
+    fn source_status(
+        &self,
+        report: &Report,
+        i: usize,
+        writer: Option<&OpenDatabase>,
+        cx: &mut Context<Shell>,
+    ) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let c = &report.columns[i];
+        let mapping = self.fields[i].as_ref().ok().map(|fields| fields.read(cx));
+        let summary = profile(c, report.mode, mapping.as_ref());
+        SMALL
+            .apply(div())
+            .mt(px(2.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_color(if c.facts.is_err() {
+                theme.warn
+            } else {
+                theme.muted
+            })
+            .child(
+                div()
+                    .id(("content-profile", i))
+                    .role(gpui::Role::Status)
+                    .aria_label(format!("{} · {summary}", identity(i, &c.name)))
+                    .child(summary),
+            )
+            .when_some(writer, |d, writer| d.child(writer_controls(i, writer, cx)))
+            .when(self.fields[i].is_err(), |d| d.child(retry_button(i, cx)))
+    }
+}
+
+fn pair_title(report: &Report, left: usize, right: usize, label: &str) -> String {
+    format!(
+        "{} and {} · {label}",
+        identity(left, &report.columns[left].name),
+        identity(right, &report.columns[right].name)
+    )
 }
 
 #[derive(IntoElement)]
@@ -415,17 +520,61 @@ impl RenderOnce for MatrixLabel {
     }
 }
 
-fn profile(column: &content::Column, mode: Mode) -> String {
+fn recovery(cx: &Context<Shell>) -> impl IntoElement {
+    SMALL
+        .apply(div())
+        .debug_selector(|| "content-recovery".into())
+        .text_color(cx.theme().warn)
+        .pb(px(8.))
+        .child(content::RECOVERY)
+}
+
+fn retry_button(i: usize, cx: &mut Context<Shell>) -> impl IntoElement {
+    div()
+        .debug_selector(move || format!("content-retry-{i}"))
+        .flex_none()
+        .child(
+            Button::new(
+                ("content-retry", i),
+                format!("Retry {}", char::from(b'A' + i as u8)),
+            )
+            .on_click(cx.listener(move |s, _, _, cx| retry(s, Some(i), cx))),
+        )
+}
+
+fn unavailable(error: &SessionError) -> String {
+    match error {
+        SessionError::Locked { .. } => "Unavailable · Writer active at last check".into(),
+        SessionError::Cancelled => "Unavailable · Stopped".into(),
+        _ => format!("Unavailable · {error}"),
+    }
+}
+
+fn profile(column: &content::Column, mode: Mode, mapping: Option<&content::Mapping>) -> String {
     let p = match &column.facts {
         Ok(facts) => &facts.profile,
-        Err(error) => return format!("Unavailable · {error}"),
+        Err(error) => return unavailable(error),
     };
-    let mut summary = format!(
+    let mut summary = String::new();
+    if let Some(mapping) = mapping {
+        summary.push_str(&format!("{}.{} · ", mapping.label, mapping.name));
+        if mode.needs_property() {
+            summary.push_str(&format!("{} · ", mapping.property));
+        }
+    }
+    if mode == Mode::Values {
+        summary.push_str(&format!(
+            "{} non-null · {} NULL · ",
+            p.non_null,
+            p.nodes - p.non_null
+        ));
+    }
+    summary.push_str(&format!(
         "{} nodes · {} unnamed · {} duplicate names",
         p.nodes,
         p.unnamed,
         p.duplicates.len()
-    );
+    ));
     if !p.duplicates.is_empty() {
         let sample = p
             .duplicates
@@ -451,8 +600,12 @@ fn profile(column: &content::Column, mode: Mode) -> String {
     summary
 }
 
-fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
-    let theme = cx.theme();
+fn query_view(
+    report: &Report,
+    writers: &[Option<&OpenDatabase>],
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
     div()
         .id("content-statements")
         .flex_1()
@@ -464,7 +617,7 @@ fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
                 .mb(px(12.))
                 .child(HEADING.text(format!(
                     "{} · {} statements",
-                    column.name,
+                    identity(i, &column.name),
                     column.queries.len()
                 )))
                 .child(
@@ -473,6 +626,17 @@ fn query_view(report: &Report, cx: &mut Context<Shell>) -> AnyElement {
                         .text_color(theme.muted)
                         .child(column.path.display().to_string()),
                 )
+                .when_some(column.facts.as_ref().err(), |d, error| {
+                    d.child(
+                        SMALL
+                            .apply(div())
+                            .text_color(theme.warn)
+                            .child(unavailable(error)),
+                    )
+                })
+                .when_some(writers[i], |d, writer| {
+                    d.child(writer_controls(i, writer, cx))
+                })
                 .children(column.queries.iter().map(|q| {
                     let params = q
                         .params

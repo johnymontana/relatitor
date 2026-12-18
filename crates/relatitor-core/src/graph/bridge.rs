@@ -419,13 +419,17 @@ impl Popup {
 
     /// A page cannot invent an action or replay an answer for an old menu.
     pub fn accepts(&self, id: u32, action: &str, values: &[String]) -> bool {
-        self.id == id
-            && self.kind != PopupKind::Tooltip
-            && self.fields.len() == values.len()
-            && self
-                .items
-                .iter()
-                .any(|item| item.enabled && item.action == action)
+        self.accepted_item(id, action, values.len()).is_some()
+    }
+
+    /// Preserve the offered payload when resolving a wire action.
+    pub fn accepted_item(&self, id: u32, action: &str, count: usize) -> Option<&PopupItem> {
+        if self.id != id || self.kind == PopupKind::Tooltip || self.fields.len() != count {
+            return None;
+        }
+        self.items
+            .iter()
+            .find(|item| item.enabled && item.action == action)
     }
 }
 

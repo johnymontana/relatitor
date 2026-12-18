@@ -215,9 +215,7 @@ fn a_missing_label_warns_before_it_runs(choice: ThemeChoice, cx: &mut TestAppCon
         ResultSlot::Empty,
         "it has not run"
     );
-    assert!(shell.read_with(cx, |s, _| {
-        s.query.get(typed_id).unwrap().last_request.is_none()
-    }));
+    assert!(shell.read_with(cx, |s, _| { s.last_query_request(typed_id).is_none() }));
 
     // Run anyway runs it, through the tab's own Run.
     click("library-run-anyway", Modifiers::none(), cx);
@@ -316,14 +314,20 @@ fn safe_mode_refusing_the_check_says_it_cannot_check(cx: &mut TestAppContext) {
     click("library-run-anyway", Modifiers::none(), cx);
     settle(&shell, cx, "the run ended", |s, cx| {
         !s.query.get(typed_id).unwrap().is_busy(cx)
-            && !matches!(
-                s.workspace().get(typed_id).unwrap().result(),
-                ResultSlot::Empty
-            )
+            && s.workspace()
+                .get(typed_id)
+                .unwrap()
+                .query_failure()
+                .is_some()
     });
-    let ResultSlot::Failed(failure) = result(&shell, typed_id, cx) else {
-        panic!("safe mode refuses the run");
-    };
+    let failure = shell.read_with(cx, |s, _| {
+        s.workspace()
+            .get(typed_id)
+            .unwrap()
+            .query_failure()
+            .unwrap()
+            .clone()
+    });
     assert_eq!(failure.request.kind, RunKind::Run);
     assert!(matches!(
         failure.error,

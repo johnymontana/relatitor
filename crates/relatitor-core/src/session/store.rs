@@ -93,10 +93,36 @@ pub struct Store {
 }
 
 impl Store {
-    pub const VAULT_READ_ONLY: &str = "This Markdown vault is unbootstrapped. It opens read-only in memory to keep the notes folder unchanged.";
+    pub const VAULT_READ_ONLY: &str = "This unbootstrapped Markdown vault has no Relate snapshot. It opens read-only in memory to keep the notes folder unchanged.";
 
     /// A folder loaded directly from its notes, without a Relate snapshot.
     pub fn unbootstrapped_vault(&self) -> bool {
         self.form == StoreForm::MarkdownVault && self.snapshot_format.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vault_capability_depends_on_both_the_form_and_the_snapshot() {
+        let mut store = Store {
+            location: Location::path("notes"),
+            form: StoreForm::MarkdownVault,
+            snapshot_format: None,
+            format_version: None,
+            bundle_version: None,
+            engine_version: crate::engine::ENGINE_VERSION.into(),
+        };
+        assert!(store.unbootstrapped_vault());
+        store.snapshot_format = Some(SnapshotFormat::Markdown);
+        assert!(!store.unbootstrapped_vault());
+        store.snapshot_format = None;
+        store.form = StoreForm::Bundle;
+        assert!(
+            !store.unbootstrapped_vault(),
+            "a bundle can have no checkpoint"
+        );
     }
 }

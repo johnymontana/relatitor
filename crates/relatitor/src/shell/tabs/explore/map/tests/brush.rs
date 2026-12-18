@@ -57,7 +57,7 @@ fn check_brush(choice: ThemeChoice, cx: &mut TestAppContext) {
                 .find(|c| c.kind == ChipKind::Dates)
                 .unwrap()
                 .text,
-            "Event.on from 2024-01-01 to 2024-04-01"
+            "Event.on · 1 Jan – 31 Mar 2024"
         );
         let range = f.dates.as_ref().unwrap();
         assert_eq!(range.step().unwrap().rel_type, "HELD_IN");
@@ -158,6 +158,133 @@ fn map_brush_dark(cx: &mut TestAppContext) {
 #[gpui::test]
 fn map_brush_light(cx: &mut TestAppContext) {
     check_brush(ThemeChoice::Light, cx);
+}
+
+/// #718. The shared dates describe the days inside the brush. The
+/// exclusive boundary belongs in the details and the query.
+#[gpui::test]
+fn show_cypher_inclusive_dates_with_polygon_and_related_records(cx: &mut TestAppContext) {
+    use crate::shell::tabs::explore::tests::click;
+    use relatitor_core::explore::filter::AreaFilter;
+    use relatitor_core::explore::frame::{ChipKind, chips};
+
+    let Some((_dir, path)) = copy_of("lens") else {
+        return;
+    };
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_map(&shell, &path, cx);
+        let area = AreaFilter::Polygon {
+            property: "location".into(),
+            ring: vec![(-10., 38.), (-8., 38.), (-8.5, 42.5)],
+        };
+        shell.update(cx, |s, cx| {
+            s.set_map_area(id, Some(area.clone()), cx).unwrap()
+        });
+        settle(&shell, cx, "the polygon and schema", |s, _| {
+            s.map_settled(id) && s.map_line_paths_read(id)
+        });
+        assert_eq!(
+            in_filter_names(&shell, id, cx),
+            ["Coimbra", "Lisbon", "Porto"]
+        );
+        click("map-date-picker", cx);
+        click("map-date-path-0", cx);
+        settle(&shell, cx, "the months", |s, _| {
+            s.time_lens(id).unwrap().state.months().is_some()
+        });
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let first = cx.debug_bounds("map-brush-2020-10").unwrap().center();
+        let last = cx.debug_bounds("map-brush-2021-12").unwrap().center();
+        drag(first, last, cx);
+        settle(&shell, cx, "the brushed polygon", |s, _| s.map_settled(id));
+        assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
+        assert!(drawn("map-selected-2021-12", cx));
+        assert!(!drawn("map-selected-2022-01", cx));
+        let detail = "Exclusive end ($to) · 2022-01-01";
+        let map_query = shell
+            .update(cx, |s, cx| s.open_show_cypher(id, cx))
+            .unwrap()
+            .unwrap();
+        cx.run_until_parked();
+        assert!(drawn(detail, cx));
+        assert_eq!(
+            map_query.exclusive_date_end.as_ref(),
+            map_query.params.get("to")
+        );
+        shell.update(cx, |s, cx| s.close_explore_popover(id, cx));
+        assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
+        settle(&shell, cx, "the City table", |s, cx| {
+            s.explore_lens_settled(id, cx)
+        });
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.explore_match_count(id, cx), Some(1));
+            let table = s.explore.get(id).unwrap().table.table().unwrap().read(cx);
+            assert!(table.all_text().contains("Lisbon"));
+            let filter = s.explore_frame(id).unwrap().filter().unwrap();
+            let chip = chips(filter)
+                .into_iter()
+                .find(|c| c.kind == ChipKind::Dates)
+                .unwrap();
+            assert_eq!(chip.text, "Record.on · 1 Oct 2020 – 31 Dec 2021");
+            assert_eq!(
+                s.explore_dates_words(id).as_deref(),
+                Some("1 Oct 2020 – 31 Dec 2021")
+            );
+        });
+
+        click("explore-dates", cx);
+        assert!(drawn(detail, cx));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(!drawn(detail, cx));
+        let query = shell
+            .update(cx, |s, cx| s.open_show_cypher(id, cx))
+            .unwrap()
+            .unwrap();
+        cx.run_until_parked();
+        assert!(drawn(detail, cx));
+        assert!(query.statement.contains("(n)<-[:`ABOUT`]-(d:`Record`)"));
+        assert!(
+            query
+                .statement
+                .contains("d[$dateProperty] >= $from AND d[$dateProperty] < $to")
+        );
+        assert_eq!(
+            relatitor_core::query::param_row("from", &query.params["from"]).text,
+            "2020-10-01"
+        );
+        assert_eq!(
+            relatitor_core::query::param_row("to", &query.params["to"]).text,
+            "2022-01-01"
+        );
+        assert_eq!(query.exclusive_date_end, map_query.exclusive_date_end);
+        shell.update(cx, |s, cx| s.close_explore_popover(id, cx));
+        assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Graph, cx)));
+        settle(&shell, cx, "the City graph", |s, cx| {
+            s.explore_lens_settled(id, cx)
+        });
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.explore_match_count(id, cx)),
+            Some(1)
+        );
+        let graph_query = shell
+            .update(cx, |s, cx| s.open_show_cypher(id, cx))
+            .unwrap()
+            .unwrap();
+        cx.run_until_parked();
+        assert!(drawn(detail, cx));
+        assert_eq!(graph_query.exclusive_date_end, map_query.exclusive_date_end);
+        shell.update(cx, |s, cx| s.close_explore_popover(id, cx));
+        cx.run_until_parked();
+        click("explore-chip-dates-remove", cx);
+        assert_eq!(frame_area(&shell, id, cx), Some(area));
+        assert!(!drawn("explore-chip-dates", cx));
+        assert!(drawn("explore-chip-area", cx));
+    }
 }
 
 fn dated_places() -> Option<(Scratch, PathBuf)> {

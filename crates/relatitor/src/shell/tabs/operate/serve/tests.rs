@@ -578,7 +578,7 @@ fn read_write_asks_first_then_follows_live(cx: &mut TestAppContext) {
     );
     assert!(shell.read_with(cx, |s, _| {
         s.status_bar()
-            .message()
+            .message(s.route())
             .unwrap()
             .text
             .contains("Stop read-write serving")
@@ -867,4 +867,120 @@ fn read_write_serving_cannot_bootstrap_a_note_folder(cx: &mut TestAppContext) {
         .unwrap_err();
     assert!(reason.contains("unbootstrapped"), "{reason}");
     assert!(fake.child_args().is_empty());
+}
+#[gpui::test]
+fn operate_navigation_leaves_a_review_and_running_child_in_place(cx: &mut TestAppContext) {
+    use super::super::tests::{heading_visible, jump_to};
+    use crate::shell::Side;
+    use gpui::Focusable as _;
+    use relatitor_core::shell::INSPECTOR;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_scratch, store)) = copy_of("basic") else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let fake = Arc::new(Fake::default());
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_operate(&shell, &store, cx);
+        let port = free_port(9);
+        let field = shell.update(cx, |s, cx| {
+            s.set_serve_port(id, Surface::Bolt, port, cx);
+            super::set_mode(s, id, ServeMode::ReadWrite, cx);
+            s.serve.get(id).unwrap().ports[0].clone()
+        });
+        cx.run_until_parked();
+        click("serve-start", cx);
+        assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
+        heading_visible("serve-panel", cx);
+        assert!(drawn("tab-Serve · Review", cx));
+        jump_to("limits", cx);
+        heading_visible("limits-panel", cx);
+        assert!(drawn("tab-Serve · Review", cx));
+        jump_to("serve", cx);
+        heading_visible("serve-panel", cx);
+        assert!(drawn("serve-confirm", cx) && fake.child_args().is_empty());
+        click("serve-confirm-cancel", cx);
+        assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
+        jump_to("serve", cx);
+
+        shell
+            .update(cx, |s, cx| s.start_serving(id, ServeMode::ReadOnly, cx))
+            .unwrap();
+        jump_to("import", cx);
+        running(&shell, id, cx);
+        heading_visible("import-panel", cx);
+        assert!(drawn("tab-Serve · Running", cx));
+        shell.update(cx, |s, cx| {
+            s.set_panel_width(Side::Right, INSPECTOR.max, cx)
+        });
+        cx.run_until_parked();
+        heading_visible("import-panel", cx);
+        jump_to("serve", cx);
+        heading_visible("serve-panel", cx);
+        assert!(drawn("serve-running", cx));
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.serve.get(id).unwrap().ports[0], field);
+            assert_eq!(field.read(cx).text(), port.to_string());
+        });
+        assert_eq!(fake.running(), 1);
+        assert_eq!(fake.child_args().len(), 1);
+        shell.update(cx, |s, cx| s.stop_serving(id, cx));
+        settle(&shell, cx, "the stop", |s, _| s.serve_settled(id));
+    }
+}
+
+#[gpui::test]
+fn operate_navigation_review_respects_the_field_picker_and_explicit_blur(cx: &mut TestAppContext) {
+    use super::super::tests::jump_to;
+    use crate::shell::{keys, tests::press};
+    use gpui::Focusable as _;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_scratch, store)) = copy_of("basic") else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let fake = Arc::new(Fake::default());
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_operate(&shell, &store, cx);
+        shell.update(cx, |s, cx| {
+            s.set_serve_port(id, Surface::Bolt, free_port(10), cx);
+            super::set_mode(s, id, ServeMode::ReadWrite, cx);
+        });
+        cx.run_until_parked();
+        jump_to("settings", cx);
+        let search = shell.read_with(cx, |s, cx| {
+            s.operate
+                .engine_settings
+                .get(id)
+                .unwrap()
+                .search
+                .focus_handle(cx)
+        });
+        shell
+            .update(cx, |s, cx| super::start(s, id, false, cx))
+            .unwrap_err();
+        cx.run_until_parked();
+        assert!(drawn("tab-Serve · Review", cx));
+        assert!(cx.update(|window, _| search.is_focused(window)));
+
+        press(keys("cmd-shift-o", "ctrl-shift-o"), cx);
+        let picker = cx.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(picker, search);
+        shell.update(cx, |s, cx| super::set_mode(s, id, ServeMode::ReadOnly, cx));
+        cx.run_until_parked();
+        assert!(drawn("operate-section-picker", cx));
+        assert!(cx.update(|window, _| picker.is_focused(window)));
+        press("escape", cx);
+        assert!(cx.update(|window, _| search.is_focused(window)));
+        assert!(fake.child_args().is_empty());
+
+        // No control disappeared. A deliberate blur must stay a blur.
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.focused(cx).is_none()));
+    }
 }

@@ -28,8 +28,6 @@ use relatitor_core::shell::{
 
 use super::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use super::{Shell, StatusMessage, keys};
-use crate::icons::Icon;
-use crate::ui::pill::PillTone;
 
 actions!(
     database,
@@ -95,14 +93,6 @@ fn toggled(mode: Mode) -> Mode {
     }
 }
 
-fn warning(text: String) -> StatusMessage {
-    StatusMessage {
-        text: text.into(),
-        icon: Icon::Warning,
-        tone: PillTone::Warning,
-    }
-}
-
 impl Shell {
     /// Shows the system's open dialog, for a folder or a `.rl` file, and opens
     /// what is chosen. The dialog is the platform's; only macOS is checked
@@ -134,8 +124,8 @@ impl Shell {
     pub fn open_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> Vec<DatabaseId> {
         let (open, rejected) = store_candidates(&paths, Path::is_dir);
         if !rejected.is_empty() {
-            let message = warning(rejected_message(&rejected));
-            self.update_status_bar(cx, |bar| bar.set_message(Some(message)));
+            let message = StatusMessage::warning(rejected_message(&rejected));
+            self.update_status_bar(cx, |bar| bar.set_global_message(Some(message)));
         }
         open.into_iter()
             .map(|path| self.open_database(DatabaseRef::from_path(absolute(&path)), cx))
@@ -231,34 +221,40 @@ impl Shell {
         // The new session keeps the safe mode the old one had.
         let safe_mode = db.session().is_none_or(Session::safe_mode);
         let limits = db.session().map(Session::limit_choices).unwrap_or_default();
+        let Some(op) = self.begin_notice(id, cx) else {
+            return;
+        };
         let opening = cx.background_spawn(async move {
             open_session_with_limits(&RelateEngine, &database, mode, safe_mode, limits)
         });
         cx.spawn(async move |this, cx| {
             let mut result = Some(opening.await);
-            let unwanted = this
-                .update(cx, |this, cx| {
-                    cx.notify();
-                    match result.take().expect("taken once") {
-                        Ok(session) => {
-                            match this.route.workspace_mut().swap_session(id, session, mode) {
-                                Ok(old) => old,
-                                // Closed or closing meanwhile: nobody wants it.
-                                Err(session) => Some(*session),
-                            }
-                        }
-                        Err(err) => {
-                            let message =
-                                warning(format!("Could not switch to {}: {err}", mode.label()));
-                            this.update_status_bar(cx, |bar| bar.set_message(Some(message)));
-                            None
+            let handoff = this.update(cx, |this, cx| {
+                cx.notify();
+                match result.take()? {
+                    Ok(session) => {
+                        this.set_notice(op, None, cx);
+                        match this.route.workspace_mut().swap_session(id, session, mode) {
+                            Ok(old) => old,
+                            // Closed or closing meanwhile: nobody wants it.
+                            Err(session) => Some(*session),
                         }
                     }
-                })
-                .ok()
-                .flatten()
-                // The shell is gone: nobody wants the session.
-                .or_else(|| result.take().and_then(Result::ok));
+                    Err(err) => {
+                        let message = StatusMessage::warning(format!(
+                            "Could not switch to {}: {err}",
+                            mode.label()
+                        ));
+                        this.set_notice(op, Some(message), cx);
+                        None
+                    }
+                }
+            });
+            let unwanted = match handoff {
+                Ok(unwanted) => unwanted,
+                // The closure did not run. Dispose of the new session here.
+                Err(_) => result.and_then(Result::ok),
+            };
             if let Some(session) = unwanted {
                 // Dropping a session waits for its thread: not on the UI thread.
                 cx.background_spawn(async move { drop::<Session>(session) })

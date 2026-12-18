@@ -19,13 +19,6 @@ use relatitor_core::shell::{DatabaseId, OpenDatabase};
 
 use crate::query_runner::{QueryRunner, RunEvent};
 use crate::shell::Shell;
-use crate::ui::code_editor::CodeEditor;
-
-/// Called once when a Query tab makes its editor. The editor gets its
-/// completion source later, through [`sync`].
-pub fn configure(editor: &mut CodeEditor, db: &OpenDatabase, cx: &mut Context<CodeEditor>) {
-    let _ = (editor, db, cx);
-}
 
 /// What one Query tab keeps for completion: the engine's routines.
 pub struct Completion {

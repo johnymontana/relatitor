@@ -392,7 +392,7 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
         clipboard(cx),
         format!("MATCH (n) WHERE id(n) = {key} RETURN n LIMIT 1")
     );
-    let message = shell.read_with(cx, |s, _| s.status_bar().message().cloned());
+    let message = shell.read_with(cx, |s, _| s.status_bar().message(s.route()).cloned());
     assert!(message.is_some_and(|m| m.text.contains("statement")));
 
     // A relationship from the graph: its type and two ends.
@@ -1275,11 +1275,8 @@ fn opened_in_query_then_run(
     });
     assert!(nothing_ran, "Open in Query runs nothing");
     shell.update(cx, |s, cx| s.run_query(id, RunKind::Run, cx));
-    settle(shell, cx, "the statement runs", move |s, _| {
-        matches!(
-            s.workspace().get(id).map(|db| db.result()),
-            Some(ResultSlot::Ready(_) | ResultSlot::Failed(_))
-        )
+    settle(shell, cx, "the statement runs", move |s, cx| {
+        !s.query.get(id).unwrap().is_busy(cx)
     });
     let slot = shell.read_with(cx, |s, _| s.workspace().get(id).unwrap().result().clone());
     let ResultSlot::Ready(result) = slot else {

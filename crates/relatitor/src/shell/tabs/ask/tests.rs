@@ -1,11 +1,19 @@
+mod composer;
+mod explain_failure;
+mod preview;
+mod readiness;
+mod starters;
+
 use gpui::{TestAppContext, VisualTestContext, px, size};
-use relatitor_core::model::{RecordedClient, RecordedReply};
+use relatitor_core::model::{Embedding, ModelError, Prompt, RecordedClient, RecordedReply, Usage};
 use relatitor_core::result::Value;
-use relatitor_core::settings::{ModelProvider, ThemeChoice};
+use relatitor_core::session::CancelToken;
+use relatitor_core::settings::{ModelProvider, SecretKey, SecretValue, SettingsStore, ThemeChoice};
 use relatitor_core::shell::ShellLayout;
+use std::sync::mpsc;
 use std::time::Instant;
 
-use super::super::query::tests::{basic_copy, open_query};
+use super::super::query::tests::{basic_copy, open_query, settle};
 use super::*;
 use crate::shell::SurfacePolicy;
 use crate::{theme, ui};
@@ -26,7 +34,16 @@ fn open(cx: &mut TestAppContext, theme: ThemeChoice) -> (Entity<Shell>, &mut Vis
     cx.update(|cx| {
         theme::init_for_tests(theme, cx);
         ui::init(cx);
-        cx.set_global(AppSecrets::memory());
+        cx.bind_keys(crate::shell::key_bindings());
+        let service = AppSecrets::memory();
+        service
+            .secrets
+            .set(
+                SecretKey::ApiKey(model().provider),
+                &SecretValue::new("sk-recorded"),
+            )
+            .unwrap();
+        cx.set_global(service);
     });
     let (shell, cx) = cx.add_window_view(|window, cx| {
         Shell::new(
@@ -39,6 +56,82 @@ fn open(cx: &mut TestAppContext, theme: ThemeChoice) -> (Entity<Shell>, &mut Vis
     });
     cx.simulate_resize(size(px(1280.), px(800.)));
     (shell, cx)
+}
+
+fn configure_model(
+    shell: &Entity<Shell>,
+    path: &std::path::Path,
+    client: Arc<dyn ModelClient>,
+    cx: &mut VisualTestContext,
+) -> SettingsStore {
+    let store = SettingsStore::at(path.parent().unwrap());
+    store.update_app(|app| app.model = Some(model()));
+    shell.update(cx, |s, _| {
+        s.persist.store = Some(store.clone());
+        s.ask.client = Some(client);
+    });
+    store
+}
+
+fn focus_composer(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    cx: &mut VisualTestContext,
+) -> (Entity<TextInput>, gpui::FocusHandle) {
+    let field = shell.read_with(cx, |s, _| s.ask.composer(id).unwrap().field.clone());
+    let focus = field.read_with(cx, |input, cx| input.focus_handle(cx));
+    cx.update(|window, cx| window.focus(&focus, cx));
+    (field, focus)
+}
+
+/// A worker holds each response until the test has edited the live composer.
+struct Delayed(mpsc::Sender<PendingReply>);
+
+struct PendingReply {
+    prompt: Prompt,
+    cancel: CancelToken,
+    reply: mpsc::Sender<&'static str>,
+}
+
+impl ModelClient for Delayed {
+    fn stream(
+        &self,
+        prompt: &Prompt,
+        cancel: &CancelToken,
+        on_text: &mut dyn FnMut(&str),
+    ) -> Result<Usage, ModelError> {
+        let (reply, response) = mpsc::channel();
+        self.0
+            .send(PendingReply {
+                prompt: prompt.clone(),
+                cancel: cancel.clone(),
+                reply,
+            })
+            .map_err(|_| ModelError::Cancelled)?;
+        on_text(
+            response
+                .recv_timeout(Duration::from_secs(30))
+                .map_err(|_| ModelError::Timeout)?,
+        );
+        Ok(Usage::default())
+    }
+
+    fn embed(&self, _: &str, _: &str, _: &CancelToken) -> Result<Embedding, ModelError> {
+        panic!("unexpected embedding request")
+    }
+}
+
+fn send_and_hold(
+    requests: &mpsc::Receiver<PendingReply>,
+    cx: &mut VisualTestContext,
+) -> PendingReply {
+    crate::shell::tests::press(keys("cmd-enter", "ctrl-enter"), cx);
+    let mut pending = None;
+    settle(cx, |_| {
+        pending = requests.try_recv().ok();
+        pending.is_some()
+    });
+    pending.unwrap()
 }
 
 fn turn(
@@ -55,14 +148,31 @@ fn turn(
         s.start_question(model(), client, cx);
         assert!(s.ask.threads[&id].running.is_some());
     });
+    wait_for_answer(shell, id, cx);
+}
+
+fn wait_for_answer(shell: &Entity<Shell>, id: DatabaseId, cx: &mut VisualTestContext) {
     let start = Instant::now();
-    while shell.read_with(cx, |s, _| s.ask.threads[&id].running.is_some()) {
+    while shell.read_with(cx, |s, _| s.ask.composer(id).unwrap().running.is_some()) {
         assert!(start.elapsed() < Duration::from_secs(30));
         cx.executor().advance_clock(Duration::from_millis(30));
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
     }
     cx.run_until_parked();
+}
+
+fn wait_for_preview(cx: &mut VisualTestContext) {
+    let start = Instant::now();
+    while cx.debug_bounds("ask-preview-question").is_none() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "missing local preview"
+        );
+        cx.executor().advance_clock(Duration::from_millis(30));
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[gpui::test]
@@ -201,7 +311,7 @@ fn the_ask_graph_is_independent_and_a_sharing_change_cancels_the_turn(cx: &mut T
             .update(cx, |f, cx| f.set_text("Next", cx));
         s.start_question(model(), client.clone(), cx);
         s.change_preferences(id, |prefs| prefs.ai_data.sample_values = true, cx);
-        assert!(!s.poll_ask(id, cx));
+        assert!(!s.poll_ask(id, s.ask.threads[&id].field.entity_id(), cx));
         assert!(s.ask.threads[&id].running.is_none());
         assert_eq!(client.take_requests().len(), 1);
         let other = relatitor_core::session::Session::open_snapshot(
@@ -305,7 +415,7 @@ fn changing_the_provider_cancels_before_a_model_request(cx: &mut TestAppContext)
                 model: "other".into(),
             })
         });
-        assert!(!s.poll_ask(id, cx));
+        assert!(!s.poll_ask(id, s.ask.threads[&id].field.entity_id(), cx));
         assert!(client.take_requests().is_empty());
         assert!(s.ask.threads[&id].running.is_none());
         s.persist.store = None;
@@ -497,7 +607,6 @@ fn long_database_names_leave_room_for_the_rail_chevron(cx: &mut TestAppContext) 
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
         let (shell, cx) = open(&mut app, theme);
-        cx.update(|_, cx| cx.bind_keys(crate::shell::key_bindings()));
         shell.update(cx, |s, cx| {
             s.route.workspace_mut().begin_open(DatabaseRef::from_path(
                 "/data/simon-willison-2.0-bolt-extracted-with-a-very-long-suffix.rl",

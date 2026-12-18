@@ -96,9 +96,23 @@ pub fn vector_indexes_for(catalog: &Catalog, labels: &[String]) -> Vec<VectorInd
     choices
 }
 
-/// A search, ready to run: the statement and its parameters.
+/// Where the query vector came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimilarSource {
+    Node(i64),
+    Meaning,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimilarSearch {
+    pub index: String,
+    pub source: SimilarSource,
+}
+
+/// A search, ready to run, with its origin separate from its engine inputs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimilarRequest {
+    pub search: SimilarSearch,
     pub statement: &'static str,
     pub params: Params,
     /// How many hits it asks for, after the clamp.
@@ -141,6 +155,10 @@ pub fn similar_request(node: i64, choice: &VectorIndexChoice, count: usize) -> S
         ("limit".to_owned(), integer(count)),
     ]);
     SimilarRequest {
+        search: SimilarSearch {
+            index: choice.index.clone(),
+            source: SimilarSource::Node(node),
+        },
         statement: FIND_SIMILAR,
         params,
         count,

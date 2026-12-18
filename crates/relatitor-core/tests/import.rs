@@ -1,6 +1,6 @@
 use relatitor_core::{
     cli::{CliCommand, CliError, CliOutput, CliRunner, CliStatus, SystemCli},
-    operate::import::{Mapping, Plan, Source},
+    operate::import::{ColumnRole, ColumnSpec, Mapping, Plan, Source},
 };
 use std::{
     fs,
@@ -135,6 +135,40 @@ fn real_csv_pair_matches_the_preview_and_bad_type_stops_before_writing() {
     assert_eq!((report.nodes, report.relationships), (2, 1));
     assert!(plan.target.is_file());
 }
+
+#[test]
+fn import_columns_locates_a_conversion_failure_after_the_sample() {
+    let Some(cli) = local_cli() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let mut plan = pair(tmp.path());
+    let people = &mut plan.files[0];
+    fs::write(
+        people.source.path(),
+        "id,name,age\n1,A,\n2,B,11\n3,C,13\n4,D,unknown\n",
+    )
+    .unwrap();
+    people.source = Source::inspect(people.source.path()).unwrap();
+    let columns = people.source.parse_header(&people.header).unwrap();
+    assert_eq!(people.source.problems(&columns, false), [None, None, None]);
+    let message = plan.clone().check(&cli).unwrap_err();
+    assert_eq!(
+        ColumnSpec::check_error(&columns, 0, &message).map(|(i, _)| i),
+        Some(2),
+        "{message}"
+    );
+    assert_eq!(ColumnSpec::check_error(&columns, 1, &message), None);
+    fs::write(
+        plan.files[0].source.path(),
+        "id,name,age\n1,A,\n2,B,11\n3,C,13\n2,D,14\n",
+    )
+    .unwrap();
+    let message = plan.check(&cli).unwrap_err();
+    assert_eq!(
+        ColumnSpec::check_error(&columns, 0, &message).map(|(i, _)| i),
+        Some(0),
+        "{message}"
+    );
+}
 #[test]
 fn parquet_mapping_uses_two_records_and_imports_the_mapped_columns() {
     use parquet::{
@@ -164,6 +198,8 @@ fn parquet_mapping_uses_two_records_and_imports_the_mapped_columns() {
     writer.close().unwrap();
     let source = Source::inspect(&path).unwrap();
     assert_eq!(source.columns(), ["Key", "Years"]);
+    assert_eq!(source.samples(0), ["1", "2"]);
+    assert_eq!(source.samples(1), ["19", "23"]);
     let plan = Plan {
         target: tmp.path().join("graph"),
         files: vec![Mapping {
@@ -182,6 +218,52 @@ fn parquet_mapping_uses_two_records_and_imports_the_mapped_columns() {
     let checked = plan.check(&cli).unwrap();
     assert_eq!(checked.preview().nodes, 2);
     assert_eq!(checked.import(&cli).unwrap().nodes, 2);
+}
+
+#[test]
+fn import_columns_checks_and_imports_two_projects_without_header_syntax() {
+    use relate::{Database, Value};
+    let Some(cli) = local_cli() else { return };
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("projects.csv");
+    fs::write(&path, "id,name\n1,\"Blue, green\"\n2,Pear\n").unwrap();
+    let source = Source::inspect(&path).unwrap();
+    let mut columns = source.parse_header(&source.suggest(false)).unwrap();
+    columns[1].role = ColumnRole::Property("string".into());
+    assert!(source.problems(&columns, false).iter().all(Option::is_none));
+    let target = tmp.path().join("new.rl");
+    let checked = Plan {
+        target: target.clone(),
+        files: vec![Mapping {
+            source,
+            relationships: false,
+            tag: "Project".into(),
+            header: ColumnSpec::header(&columns),
+        }],
+    }
+    .check(&cli)
+    .unwrap();
+    assert_eq!(
+        (checked.preview().nodes, checked.preview().relationships),
+        (2, 0)
+    );
+    assert!(!target.exists());
+    fs::write(&path, "id,name\n3,Changed\n").unwrap();
+    checked.import(&cli).unwrap();
+    let database = Database::open_read_only(target.to_str().unwrap()).unwrap();
+    let rows = database
+        .connect()
+        .unwrap()
+        .query("MATCH (p:Project) RETURN p.id, p.name ORDER BY p.id")
+        .unwrap()
+        .rows;
+    assert_eq!(
+        rows,
+        [
+            [Value::Int(1), Value::String("Blue, green".into())],
+            [Value::Int(2), Value::String("Pear".into())]
+        ]
+    );
 }
 
 #[test]

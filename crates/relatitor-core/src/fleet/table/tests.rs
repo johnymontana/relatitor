@@ -99,6 +99,46 @@ fn group_select_fold_and_refresh_keep_paths() {
 }
 
 #[test]
+fn fleet_accessibility_cursor_tracks_paths_and_visible_headers_separately_from_checks() {
+    let mut table = Table::default();
+    let mut snapshot = Snapshot {
+        rows: vec![
+            row("a/memory.rl", None),
+            row("b/memory.rl", None),
+            row("z.rl", None),
+        ],
+        issues: vec![],
+    };
+    table.replace(snapshot.clone());
+    table.move_to(2);
+    let preview = Path::new("b/memory.rl");
+    assert_eq!(table.preview().unwrap().path, preview);
+    table.click(1, true, false);
+    assert_eq!(table.cursor(), Some(1));
+    assert_eq!(table.preview().unwrap().path, preview);
+    assert_eq!(table.checked(&table.entries()[0]), 1);
+    let key = table.entry_key(&table.entries()[1]);
+    table.sort_by(Column::Name);
+    snapshot.rows.reverse();
+    table.replace(snapshot);
+    assert_eq!(table.cursor(), Some(2));
+    assert_eq!(table.entry_key(&table.entries()[2]), key);
+    table.move_to(1);
+    assert_eq!(table.preview().unwrap().path, preview);
+    table.click(1, false, false);
+    assert_eq!(table.cursor(), Some(1));
+    assert_eq!(table.checked(&table.entries()[1]), 1);
+    table.filter("z.rl");
+    assert_eq!(table.cursor(), Some(0));
+    assert_eq!(table.preview().unwrap().name(), "z.rl");
+    assert!(table.selected().is_empty());
+    table.filter("absent");
+    assert_eq!(table.cursor(), None);
+    table.filter("");
+    assert_eq!(table.cursor(), Some(0));
+}
+
+#[test]
 fn shift_click_extends_sorted_visible_rows_only() {
     let mut t = Table::default();
     t.replace(Snapshot {

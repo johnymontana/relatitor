@@ -17,7 +17,7 @@ use relatitor_core::{
     explore::{
         ProfileKey,
         filter::{CompiledFilter, Filter},
-        reader::{self, Chunk, Document, Library, MatchBy},
+        reader::{self, Chunk, Document, Extraction, Library, MatchBy},
     },
     session::RunOptions,
     settings::{DocumentMapping, Lens},
@@ -114,12 +114,27 @@ struct Editor {
     fields: [Field<TextInput>; 5],
     error: Option<String>,
 }
+struct Matched {
+    title: String,
+    extraction: Extraction,
+}
 struct Comparison {
     database: String,
-    result: Option<Result<String, String>>,
-    job: Option<Job>,
+    state: ComparisonState,
+}
+enum ComparisonState {
+    Reading { _job: Job },
+    Matched(Matched),
+    Unmatched(String),
+}
+struct ActiveComparison {
+    by: MatchBy,
+    results: Vec<Comparison>,
+    show_unmatched: bool,
 }
 struct CorrectionForm {
+    revision: u64,
+    targets: Option<std::collections::BTreeSet<(String, i64)>>,
     entity: reader::Entity,
     name: Field<TextInput>,
     picking: bool,
@@ -142,11 +157,10 @@ pub(super) struct Reader {
     library: Option<Library>,
     source: usize,
     at: usize,
-    comparing: Option<MatchBy>,
-    results: Vec<Comparison>,
+    comparison: Option<ActiveComparison>,
     edit: Option<CorrectionForm>,
     merging: Option<Job>,
-    notice: Option<String>,
+    notice: Option<(u64, String)>,
 }
 
 impl Reader {
@@ -154,7 +168,11 @@ impl Reader {
         self.request.is_some()
             && self.loading.is_none()
             && self.merging.is_none()
-            && self.results.iter().all(|r| r.job.is_none())
+            && self.comparison.as_ref().is_none_or(|c| {
+                c.results
+                    .iter()
+                    .all(|r| !matches!(r.state, ComparisonState::Reading { .. }))
+            })
     }
     pub(super) fn shown(&self) -> Option<CompiledFilter> {
         Some(self.library.as_ref()?.shown.clone())
@@ -164,8 +182,7 @@ impl Reader {
         Some((doc, doc.chunks.get(self.at)?))
     }
     fn stop_comparison(&mut self) {
-        self.results.clear();
-        self.comparing = None;
+        self.comparison = None;
     }
 
     fn clear_correction(&mut self) {
@@ -227,13 +244,37 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         request.filter.clone(),
         RunOptions::for_profile(&shell.default_guardrails()),
     );
-    let job = Job::start(pending, cx, move |s, outcome, _| {
+    // Entering Edit opens another session. Retain the selected chunk
+    // by id, then compare the writer's fresh extraction.
+    let previous = view
+        .page()
+        .map(|(_, chunk)| (chunk.id, view.comparison.as_ref().map(|c| c.by)));
+    let job = Job::start(pending, cx, move |s, outcome, cx| {
         let Some(v) = s.reader_mut(id) else {
             return;
         };
         v.loading = None;
         match outcome {
-            Ok(lib) => v.library = Some(lib),
+            Ok(lib) => {
+                let position = previous.and_then(|(chunk, by)| {
+                    lib.documents.iter().enumerate().find_map(|(i, doc)| {
+                        doc.chunks
+                            .iter()
+                            .position(|c| c.id == chunk)
+                            .map(|j| (i, j, by))
+                    })
+                });
+                v.library = Some(lib);
+                if let Some((source, at, by)) = position {
+                    v.source = source;
+                    v.at = at;
+                    if let Some(by) = by
+                        && s.active_reader() == Some(id)
+                    {
+                        s.compare_reader(by, cx);
+                    }
+                }
+            }
             Err(error) => v.error = Some(error.to_string()),
         }
     });
@@ -396,8 +437,9 @@ impl Shell {
         v.at = at;
         v.clear_correction();
         // Dropping a comparison also cancels its session job.
-        v.results.clear();
-        if let Some(by) = v.comparing {
+        if let Some(active) = &mut v.comparison {
+            active.results.clear();
+            let by = active.by;
             self.compare_reader(by, cx);
         }
         cx.notify();
@@ -412,69 +454,117 @@ impl Shell {
         };
         let anchor = doc.anchor(chunk);
         let chunk_id = chunk.id;
-        let Some(fallback) = mapping(self, id) else {
-            return;
-        };
         let mut results = vec![];
         for db in self.workspace().iter().filter(|db| db.id() != id) {
             let index = results.len();
-            let mut row = Comparison {
-                database: db.database().name.clone(),
-                job: None,
-                result: None,
+            let state = match (db.session(), mapping(self, db.id())) {
+                (None, _) => ComparisonState::Unmatched("Database unavailable".into()),
+                (_, None) => {
+                    ComparisonState::Unmatched("No Reader mapping. Configure it in Explore.".into())
+                }
+                (Some(session), Some(m)) => {
+                    let pending = reader::load(
+                        session,
+                        m,
+                        None,
+                        RunOptions::for_profile(&self.default_guardrails()),
+                    );
+                    let anchor = anchor.clone();
+                    let job = Job::start(pending, cx, move |s, outcome, _| {
+                        let Some(v) = s.reader_mut(id) else {
+                            return;
+                        };
+                        let Some((_, current)) = v.page().filter(|(_, c)| c.id == chunk_id) else {
+                            return;
+                        };
+                        let result = outcome.map_err(|e| e.to_string()).and_then(|lib| {
+                            let (matched, found) =
+                                anchor.locate(&lib, by).map_err(str::to_owned)?;
+                            Ok(Matched {
+                                title: matched.title.clone(),
+                                extraction: found.extraction(Some(current)),
+                            })
+                        });
+                        if let Some(row) = v
+                            .comparison
+                            .as_mut()
+                            .filter(|c| c.by == by)
+                            .and_then(|c| c.results.get_mut(index))
+                            && matches!(row.state, ComparisonState::Reading { .. })
+                        {
+                            row.state = match result {
+                                Ok(m) => ComparisonState::Matched(m),
+                                Err(reason) => ComparisonState::Unmatched(reason),
+                            };
+                        }
+                    });
+                    ComparisonState::Reading { _job: job }
+                }
             };
-            if let Some(session) = db.session() {
-                let m = mapping(self, db.id()).unwrap_or_else(|| fallback.clone());
-                let pending = reader::load(
-                    session,
-                    m,
-                    None,
-                    RunOptions::for_profile(&self.default_guardrails()),
-                );
-                let anchor = anchor.clone();
-                row.job = Some(Job::start(pending, cx, move |s, outcome, _| {
-                    let Some(r) = s
-                        .reader_mut(id)
-                        .filter(|v| {
-                            v.comparing == Some(by)
-                                && v.page().is_some_and(|(_, c)| c.id == chunk_id)
-                        })
-                        .and_then(|v| v.results.get_mut(index))
-                    else {
-                        return;
-                    };
-                    r.job = None;
-                    r.result = Some(outcome.map_err(|e| e.to_string()).and_then(|lib| {
-                        let (matched, found) = anchor.locate(&lib, by).map_err(str::to_owned)?;
-                        let names = found
-                            .entities
-                            .iter()
-                            .map(|e| e.name.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        Ok(format!(
-                            "{} · Chunk {} · {} entities · {} relationships\n{names}",
-                            matched.title,
-                            found.position,
-                            found.entities.len(),
-                            found.relationships.len()
-                        ))
-                    }));
-                }));
-            } else {
-                row.result = Some(Err("Database unavailable".into()));
-            }
-            results.push(row);
+            results.push(Comparison {
+                database: db.database().name.clone(),
+                state,
+            });
         }
         if let Some(v) = self.reader_mut(id) {
-            v.comparing = Some(by);
-            v.results = results;
+            v.comparison = Some(ActiveComparison {
+                by,
+                results,
+                show_unmatched: v.comparison.as_ref().is_some_and(|c| c.show_unmatched),
+            });
         }
         cx.notify();
     }
 
+    fn edit_reader_entity(
+        &mut self,
+        id: DatabaseId,
+        entity_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stage) = self.edits.stage(id) else {
+            return;
+        };
+        let Some((doc, chunk)) = self.reader(id).and_then(Reader::page) else {
+            return;
+        };
+        let Some(entity) = chunk.entities.iter().find(|e| e.id == entity_id) else {
+            return;
+        };
+        let changes = reader::Corrections::new(stage);
+        let pending = changes.pending(entity);
+        if pending.blocked.is_some() {
+            return;
+        }
+        let mut entity = entity.clone();
+        if let Some(name) = pending.name {
+            entity.name = name.to_owned();
+        }
+        let form = CorrectionForm {
+            revision: stage.revision(),
+            targets: changes.merge_targets(doc, entity.id),
+            name: cx.new(|cx| {
+                TextInput::new(cx)
+                    .placeholder("Entity name")
+                    .text_value(&entity.name)
+            }),
+            entity,
+            picking: false,
+        };
+        if let Some(v) = self.reader_mut(id).filter(|v| v.merging.is_none()) {
+            window.focus(&gpui::Focusable::focus_handle(&form.name, cx), cx);
+            v.edit = Some(form);
+            v.notice = None;
+            cx.notify();
+        }
+    }
+
     fn correct_reader(&mut self, action: Correction, cx: &mut Context<Self>) {
         let Some(id) = self.active_reader() else {
+            return;
+        };
+        let Some(revision) = self.edits.stage(id).map(|stage| stage.revision()) else {
             return;
         };
         let Some(v) = self.reader_mut(id) else {
@@ -483,30 +573,53 @@ impl Shell {
         if v.merging.is_some() {
             return;
         }
-        let Some(form) = v.edit.as_mut() else {
-            return;
-        };
-        if matches!(action, Correction::PickMerge) {
-            form.picking = !form.picking;
-            cx.notify();
-            return;
-        }
-        let entity = form.entity.clone();
-        let name = form.name.read(cx).text().to_owned();
-        let Some(stage) = self.edits.stage_mut(id) else {
+        let Some(form) = v.edit.as_mut().filter(|f| f.revision == revision) else {
             return;
         };
         let result = match action {
-            Correction::Rename => reader::rename(stage, &entity, &name),
-            Correction::Unlink => reader::unlink(stage, &entity),
-            Correction::PickMerge => return,
+            Correction::Rename => {
+                let name = form.name.read(cx).text().to_owned();
+                let entity = form.entity.clone();
+                let Some(stage) = self.edits.stage_mut(id) else {
+                    return;
+                };
+                reader::rename(stage, &entity, &name)
+            }
+            Correction::Unlink => {
+                let entity = form.entity.clone();
+                let Some(stage) = self.edits.stage_mut(id) else {
+                    return;
+                };
+                reader::unlink(stage, &entity)
+            }
+            Correction::PickMerge => {
+                if form.targets.is_none() {
+                    return;
+                }
+                form.picking = !form.picking;
+                cx.notify();
+                return;
+            }
             Correction::Merge(to) => {
+                if !form.picking
+                    || !form
+                        .targets
+                        .as_ref()
+                        .is_some_and(|targets| targets.iter().any(|(_, id)| *id == to))
+                {
+                    return;
+                }
+                let source = form.entity.id;
                 let Some(session) = self.workspace().get(id).and_then(|db| db.session()) else {
                     return;
                 };
-                let pending = reader::merge(session, entity.id, to, RunOptions::background());
+                let pending = reader::merge(session, source, to, RunOptions::background());
                 let job = Job::start(pending, cx, move |s, outcome, _| {
-                    let Some(stage) = s.edits.stage_mut(id) else {
+                    let Some(stage) = s
+                        .edits
+                        .stage_mut(id)
+                        .filter(|stage| stage.revision() == revision)
+                    else {
                         s.reader_notice(
                             id,
                             Err("The edit session changed. No merge was staged.".into()),
@@ -530,15 +643,20 @@ impl Shell {
     }
 
     fn reader_notice(&mut self, id: DatabaseId, result: Result<(), String>) {
+        let revision = self.edits.stage(id).map(|stage| stage.revision());
         if let Some(v) = self.reader_mut(id) {
             v.merging = None;
             if result.is_ok() {
                 v.edit = None;
             }
-            v.notice =
-                Some(result.err().unwrap_or_else(|| {
-                    "Correction staged. Review changes before committing.".into()
-                }));
+            v.notice = revision.map(|r| {
+                (
+                    r,
+                    result.err().unwrap_or_else(|| {
+                        "Correction staged. Review changes before committing.".into()
+                    }),
+                )
+            });
         }
     }
 }

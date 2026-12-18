@@ -15,7 +15,7 @@ use relatitor_core::{
     fleet::{
         Row,
         compare::RANGE,
-        context::{OntologyCheck, State},
+        context::{OntologyCheck, State, version_label},
         table::GroupBy,
     },
     query::history::when_text,
@@ -101,19 +101,14 @@ pub(super) fn details(row: &Row) -> String {
         parts.push(format!("Tried {}", when_text(at, now)));
     }
     if let Some(at) = facts.checked_at {
-        if !matches!(
-            facts.state,
-            State::Named | State::NoOntology | State::Unnamed
-        ) {
+        if facts.has_stale_hint() {
             let hint = facts.last.as_ref().map_or("No ontology", |doc| {
                 doc.name.as_deref().unwrap_or("Unnamed ontology")
             });
             parts.push(format!("Previously {hint}"));
         }
         if let Some(doc) = &facts.last {
-            if let Some(version) = &doc.version {
-                parts.push(format!("v{version}"));
-            }
+            parts.push(version_label(doc));
             if let Some(id) = &doc.id {
                 parts.push(format!("ID {id}"));
             }
@@ -132,7 +127,9 @@ impl Fleet {
     pub(super) fn group(&mut self, by: GroupBy, cx: &mut Context<Shell>) {
         if self.tool.is_none() {
             self.table.group_by(by);
-            self.sync_list(true, cx);
+            self.sync_list(cx);
+            self.reveal_cursor();
+            cx.notify();
         }
     }
 
@@ -177,7 +174,8 @@ impl Shell {
         fleet.table.correct_context(&key, text);
         fleet.notice = None;
         fleet.name_for = None;
-        fleet.sync_list(false, cx);
+        fleet.sync_list(cx);
+        cx.notify();
         self.persist_contexts([(key, FleetEdit::Name)], cx);
     }
 
@@ -234,7 +232,8 @@ impl Shell {
             .any(|r| r.path == key.path)
         {
             self.fleet.table.invalidate_ontology(&key);
-            self.fleet.sync_list(false, cx);
+            self.fleet.sync_list(cx);
+            cx.notify();
             self.persist_contexts([(key, FleetEdit::Check)], cx);
         } else {
             self.fleet.invalidated.insert(key);
@@ -300,7 +299,8 @@ impl Shell {
                                     Some(format!("Could not check ontology names. {e}"))
                             }
                         }
-                        s.fleet.sync_list(false, cx);
+                        s.fleet.sync_list(cx);
+                        cx.notify();
                     })
                     .ok();
                 })

@@ -392,6 +392,15 @@ fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
     }
 }
 
+/// A completed read can supply a match count only for its own snapshot.
+fn ready_snapshot(
+    read_at: std::time::SystemTime,
+    snapshot: std::time::SystemTime,
+    state: &crate::query_runner::RunState,
+) -> bool {
+    read_at == snapshot && matches!(state, crate::query_runner::RunState::Finished { .. })
+}
+
 /// The statement and its Open in Query action come from the same lens
 /// choice, even if that choice changes before the click is handled.
 struct ShownQuery {
@@ -604,6 +613,25 @@ impl Shell {
             Lens::Table => tab.table.read_for(filter) && !tab.table.is_busy(cx),
             Lens::Vectors => tab.vectors.settled(),
             _ => true,
+        }
+    }
+
+    /// A count for the inactive bulk scope, without reading all matching ids.
+    pub(in crate::shell) fn explore_match_count(
+        &self,
+        id: DatabaseId,
+        cx: &gpui::App,
+    ) -> Option<u64> {
+        let tab = self.explore.get(id)?;
+        let db = self.route.workspace().get(id)?;
+        let snapshot = db.session()?.snapshot_time();
+        if !self.explore_lens_settled(id, cx) {
+            return None;
+        }
+        match db.explore().frame.lens {
+            Lens::Graph => tab.graph.match_count(snapshot, cx),
+            Lens::Table => tab.table.match_count(snapshot, cx),
+            _ => None,
         }
     }
 

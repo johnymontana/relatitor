@@ -164,6 +164,11 @@ pub enum ConstraintKind {
 }
 
 impl ConstraintKind {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn requires_properties(&self) -> bool {
+        matches!(self, Self::Existence | Self::NodeKey)
+    }
+
     /// From the engine's word for the kind: the `type` column of
     /// `SHOW CONSTRAINTS` (`NODE_PROPERTY_UNIQUENESS`) or the kind recorded in
     /// a store's manifest (`unique`).

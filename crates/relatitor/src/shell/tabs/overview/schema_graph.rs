@@ -3,7 +3,7 @@
 //! (ADR-0047), which Rust owns (ADR-0009).
 //!
 //! The core builds the model (`relatitor_core::graph::schema_view`) from the
-//! loaded catalog and the schema's patterns (`db.schema.visualization()`),
+//! loaded catalog and observed patterns (`db.schema.visualization(false)`),
 //! which the Overview reads after the catalog. [`prepare`] puts the model in
 //! the workspace as the Overview's graph when either changes; the workspace
 //! reloads the surface from it when the tab changes. Each label takes its

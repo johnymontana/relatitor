@@ -167,7 +167,7 @@ fn main() {
         }
         // Quit's keys come from the action registry (`app.quit`), for every mode.
         cx.bind_keys(shell::registry().bindings_for("app.quit"));
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(window::quit);
         cx.set_menus([Menu {
             name: relatitor_core::about::APP_NAME.into(),
             items: vec![
@@ -192,7 +192,12 @@ fn main() {
             services::init(cx);
             window::open_main_window(args.open.clone(), cx);
         }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

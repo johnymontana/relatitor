@@ -2,6 +2,7 @@
 //! A reference lives with a search. Only a reviewed citation can travel.
 //! All reads use the data namespace of a supplied snapshot or editor.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -187,7 +188,64 @@ pub struct RecordRef {
     key: Map,
 }
 
+/// One session worker owns exactly one store. Its load time changes on
+/// refresh. Neither a stored key nor a local number identifies another read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SnapshotNode {
+    worker: ThreadId,
+    loaded: SystemTime,
+    id: i64,
+}
+
+/// Positions in the selection, in original order. A missing binding stays
+/// separate, even if its displayed reference occurs elsewhere.
+pub struct ComparedRecord {
+    pub occurrences: Vec<usize>,
+    pub bound: bool,
+    pub shared_reference: bool,
+}
+
+pub fn compare_records<'a>(
+    selected: impl IntoIterator<Item = (Option<SnapshotNode>, Option<&'a str>)>,
+) -> Vec<ComparedRecord> {
+    let mut records = Vec::<ComparedRecord>::new();
+    let mut nodes = HashMap::<SnapshotNode, usize>::new();
+    let mut references = HashMap::new();
+    for (i, (node, reference)) in selected.into_iter().enumerate() {
+        if let Some(key) = node {
+            let at = *nodes.entry(key).or_insert(records.len());
+            if let Some(record) = records.get_mut(at) {
+                record.occurrences.push(i);
+                continue;
+            }
+        }
+        let shared = reference.and_then(|text| references.insert(text, records.len()));
+        if let Some(at) = shared {
+            records[at].shared_reference = true;
+        }
+        records.push(ComparedRecord {
+            occurrences: vec![i],
+            bound: node.is_some(),
+            shared_reference: shared.is_some(),
+        });
+    }
+    records
+}
+
 impl RecordRef {
+    /// Compare nodes within a frozen Fleet search. Reopening or editing
+    /// still requires the full checks in `resolve`.
+    pub fn snapshot_node(&self) -> Option<SnapshotNode> {
+        let Value::Node(node) = &self.value else {
+            return None;
+        };
+        Some(SnapshotNode {
+            worker: self.origin.worker,
+            loaded: self.origin.loaded,
+            id: node.id,
+        })
+    }
+
     pub fn origin(&self) -> &Origin {
         &self.origin
     }
@@ -376,10 +434,7 @@ impl RecordRef {
             return None;
         };
         let excerpt = original.get(bytes)?;
-        if reference.trim().is_empty()
-            || excerpt.trim().is_empty()
-            || excerpt.chars().count() > MAX_EXCERPT
-        {
+        if reference.trim().is_empty() || check_excerpt(excerpt).is_err() {
             return None;
         }
         Some(Citation {
@@ -392,6 +447,35 @@ impl RecordRef {
 
 /// Unicode scalar values. Reject oversize selections without clipping.
 pub const MAX_EXCERPT: usize = 512;
+
+fn check_excerpt(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() {
+        Err("Select a passage containing text.")
+    } else if text.chars().count() > MAX_EXCERPT {
+        Err("Select a shorter passage.")
+    } else {
+        Ok(())
+    }
+}
+
+/// Keep the chosen occurrence when the source repeats itself. A manual
+/// edit must still match a contiguous passage in this same property.
+pub fn exact_excerpt(
+    source: &str,
+    chosen: Range<usize>,
+    quote: &str,
+) -> Result<Range<usize>, &'static str> {
+    check_excerpt(quote)?;
+    let passage = source
+        .get(chosen.clone())
+        .ok_or("Select a passage again.")?;
+    passage
+        .find(quote)
+        .map(|offset| chosen.start + offset)
+        .or_else(|| source.find(quote))
+        .map(|start| start..start + quote.len())
+        .ok_or("The excerpt differs from the source. Select the exact words or restore the source.")
+}
 
 /// No path, element, key, neighbouring text or lookup state is serialized.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -501,5 +585,76 @@ impl TaskRef {
             link,
             notes,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_excerpt_keeps_the_selected_occurrence_and_checks_unicode_boundaries() {
+        let phrase = "é🍎\r\n保留";
+        let text = format!("{phrase} · {phrase}");
+        let second = text.len() - phrase.len()..text.len();
+        assert_eq!(
+            exact_excerpt(&text, second.clone(), phrase),
+            Ok(second.clone())
+        );
+        assert_eq!(
+            exact_excerpt(&text, second.clone(), "é🍎"),
+            Ok(second.start..second.start + "é🍎".len())
+        );
+        assert_eq!(
+            exact_excerpt(&text, second.clone(), " · "),
+            Ok(phrase.len()..second.start)
+        );
+        for invalid in [1..text.len(), 0..4, 0..usize::MAX] {
+            assert!(exact_excerpt(&text, invalid, phrase).is_err());
+        }
+        for altered in ["é🍎\n保留", "é🍎 · 保留", "", " "] {
+            assert!(exact_excerpt(&text, second.clone(), altered).is_err());
+        }
+        let limit = "🍎".repeat(512);
+        let long = format!("{limit}é");
+        assert_eq!(
+            exact_excerpt(&long, 0..limit.len(), &limit),
+            Ok(0..limit.len())
+        );
+        assert!(exact_excerpt(&long, 0..long.len(), &long).is_err());
+    }
+
+    #[test]
+    fn evidence_routes_require_the_same_read_and_node() {
+        let decision = SnapshotNode {
+            worker: std::thread::current().id(),
+            loaded: SystemTime::UNIX_EPOCH,
+            id: 2,
+        };
+        let other = SnapshotNode { id: 3, ..decision };
+        let refreshed = SnapshotNode {
+            loaded: decision.loaded + std::time::Duration::from_secs(1),
+            ..decision
+        };
+        let route = (Some(decision), Some("D-17"));
+        let records = compare_records([route, route]);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].occurrences, [0, 1]);
+        assert!(!records[0].shared_reference);
+
+        let records = compare_records([
+            route,
+            (Some(other), Some("D-17")),
+            route,
+            (Some(refreshed), Some("D-17")),
+            (None, None),
+            (None, None),
+            (Some(SnapshotNode { id: 4, ..decision }), Some("S-1")),
+        ]);
+        assert_eq!(records.len(), 6);
+        assert_eq!(records[0].occurrences, [0, 2]);
+        assert!(records[..3].iter().all(|r| r.shared_reference && r.bound));
+        assert!(records[3..].iter().all(|r| !r.shared_reference));
+        assert!(!records[3].bound && !records[4].bound);
     }
 }

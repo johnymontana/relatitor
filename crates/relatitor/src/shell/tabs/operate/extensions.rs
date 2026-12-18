@@ -16,7 +16,7 @@ use relatitor_core::{
         clone::{StoreCounts, elapsed_words},
         extensions::{self, Package, Review},
     },
-    shell::{DatabaseId, DatabaseTab, Mode},
+    shell::DatabaseId,
 };
 use std::{
     path::PathBuf,
@@ -46,6 +46,17 @@ enum State {
     Running(Instant, Arc<Mutex<Progress>>),
     Done(PathBuf, StoreCounts),
 }
+
+impl Panel {
+    pub(super) fn navigation_status(&self) -> Option<&'static str> {
+        match self.state {
+            State::Loading | State::Preparing | State::Running(..) => Some("Running"),
+            State::Review(_) => Some("Review"),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Progress {
     bytes: u64,
@@ -113,18 +124,9 @@ pub(super) fn ensure(s: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 }
 impl Shell {
     pub(crate) fn show_extensions(&mut self, cx: &mut Context<Shell>) {
-        let Some(id) = self.workspace().active_id() else {
+        let Some(id) = self.show_operate_section(super::Section::Extensions, cx) else {
             return;
         };
-        self.select_tab(DatabaseTab::Operate, cx);
-        if self.route().mode() == Mode::Remote {
-            return;
-        }
-        ensure(self, id, cx);
-        self.operate
-            .scroll
-            .requested_panel
-            .set(Some("extensions-panel"));
         if self
             .operate
             .extensions

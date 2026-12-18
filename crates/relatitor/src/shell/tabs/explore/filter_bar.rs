@@ -15,7 +15,7 @@ use gpui::{
 };
 use relatitor_core::catalog::Catalog;
 use relatitor_core::cypher::{TokenKind, tokenize};
-use relatitor_core::explore::filter::FilterError;
+use relatitor_core::explore::filter::{CompiledFilter, FilterError};
 use relatitor_core::explore::frame::{ChipKind, ExploreFrame, chips, filter_error_words};
 use relatitor_core::graph::style::label_slot;
 use relatitor_core::query::param_row;
@@ -364,73 +364,12 @@ fn compiled_view(
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let compiled = &query.compiled;
-    let lines = highlighted_lines(&compiled.statement, theme);
-    let rows = compiled.params.iter().map(|(name, value)| {
-        let row = param_row(name, value);
-        div()
-            .flex()
-            .items_baseline()
-            .gap(px(8.))
-            .child(
-                MONO.apply(div())
-                    .w(px(130.))
-                    .flex_none()
-                    .overflow_hidden()
-                    .text_color(theme.note)
-                    .child(format!("${name}")),
-            )
-            .child(
-                SMALL
-                    .apply(div())
-                    .w(px(64.))
-                    .flex_none()
-                    .text_color(theme.muted)
-                    .child(row.kind.title()),
-            )
-            .child(
-                MONO.apply(div())
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_color(theme.text)
-                    .child(row.text),
-            )
-    });
-    let copy_text = compiled.statement.clone();
-    let details = div()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(SectionCaption::new("Statement"))
-        .when(compiled.second_step.is_some(),|d|d.child(SMALL.apply(div()).text_color(theme.muted)
-            .child("This query returns one page of candidates. Explore checks the outline in the app before paging, ranking or counting.")))
-        .child(
-            MONO.apply(div())
-                .debug_selector(|| "explore-cypher-statement".into())
-                .flex()
-                .flex_col()
-                .p(px(8.))
-                .rounded(px(5.))
-                .bg(theme.deep)
-                .border_1()
-                .border_color(theme.line)
-                .children(lines),
-        )
-        .child(SectionCaption::new("Parameters").count(compiled.params.len() as u64))
-        .child(
-            div()
-                .debug_selector(|| "explore-cypher-params".into())
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .children(rows),
-        );
+    let copy_text = query.compiled.statement.clone();
     div()
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(QueryDetails(details.into_any_element()))
+        .child(compiled_details(&query.compiled, theme))
         .child(
             div()
                 .flex_none()
@@ -463,6 +402,73 @@ fn compiled_view(
                 ),
         )
         .into_any_element()
+}
+
+fn compiled_details(compiled: &CompiledFilter, theme: &Theme) -> QueryDetails {
+    let lines = highlighted_lines(&compiled.statement, theme);
+    let rows = compiled.params.iter().map(|(name, value)| {
+        let row = param_row(name, value);
+        div()
+            .flex()
+            .items_baseline()
+            .gap(px(8.))
+            .child(
+                MONO.apply(div())
+                    .w(px(130.))
+                    .flex_none()
+                    .overflow_hidden()
+                    .text_color(theme.note)
+                    .child(format!("${name}")),
+            )
+            .child(
+                SMALL
+                    .apply(div())
+                    .w(px(64.))
+                    .flex_none()
+                    .text_color(theme.muted)
+                    .child(row.kind.title()),
+            )
+            .child(
+                MONO.apply(div())
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(theme.text)
+                    .child(row.text),
+            )
+    });
+    let details = div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(SectionCaption::new("Statement"))
+        .when_some(compiled.exclusive_date_end.as_ref(), |this, to| {
+            this.child(super::dates::exclusive_end(to, theme))
+        })
+        .when(compiled.second_step.is_some(),|d|d.child(SMALL.apply(div()).text_color(theme.muted)
+            .child("This query returns one page of candidates. Explore checks the outline in the app before paging, ranking or counting.")))
+        .child(
+            MONO.apply(div())
+                .debug_selector(|| "explore-cypher-statement".into())
+                .flex()
+                .flex_col()
+                .p(px(8.))
+                .rounded(px(5.))
+                .bg(theme.deep)
+                .border_1()
+                .border_color(theme.line)
+                .children(lines),
+        )
+        .child(SectionCaption::new("Parameters").count(compiled.params.len() as u64))
+        .child(
+            div()
+                .debug_selector(|| "explore-cypher-params".into())
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(rows),
+        );
+    QueryDetails(details.into_any_element())
 }
 
 /// Only the statement and parameter list scroll. The marker follows the
@@ -550,4 +556,38 @@ pub(super) fn highlighted_lines(statement: &str, theme: &Theme) -> Vec<AnyElemen
         start = end + 1;
     }
     lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Render, TestAppContext};
+    use relatitor_core::result::Value;
+    use relatitor_core::settings::ThemeChoice;
+
+    #[gpui::test]
+    fn show_cypher_ordinary_to_parameter_has_no_date_annotation(cx: &mut TestAppContext) {
+        struct Details(CompiledFilter);
+        impl Render for Details {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                compiled_details(&self.0, cx.theme())
+            }
+        }
+
+        for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let mut app = cx.new_app();
+            app.update(|cx| crate::theme::init_for_tests(theme, cx));
+            let (_, window) = app.add_window_view(|_, _| {
+                Details(CompiledFilter {
+                    statement: "RETURN $to".into(),
+                    params: [("to".into(), Value::Integer(123))].into(),
+                    exclusive_date_end: None,
+                    second_step: None,
+                })
+            });
+            window.run_until_parked();
+            assert!(window.debug_bounds("explore-cypher-params").is_some());
+            assert!(window.debug_bounds("Exclusive end ($to) · 123").is_none());
+        }
+    }
 }

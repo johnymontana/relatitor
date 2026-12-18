@@ -195,12 +195,17 @@ fn compare(a: Option<&Value<'_>>, b: Option<&Value<'_>>) -> Option<Difference> {
 
 pub(super) fn align(columns: &[Column]) -> Vec<Record> {
     let mut values = Values::new();
+    let empty = BTreeMap::new();
     for (i, col) in columns.iter().enumerate() {
-        if let Some(catalog) = &col.catalog {
-            insert(&mut values, catalog, &col.declarations, i, columns.len());
+        if let Some(catalog) = col.catalog() {
+            let declarations = match &col.state {
+                State::Ready(data) => &data.1,
+                _ => &empty,
+            };
+            insert(&mut values, catalog, declarations, i, columns.len());
         }
     }
-    let reference = columns.iter().position(|c| c.state == State::Ready);
+    let reference = columns.iter().position(|c| c.state.ready());
     values
         .into_iter()
         .map(|(metric, values)| {
@@ -211,14 +216,13 @@ pub(super) fn align(columns: &[Column]) -> Vec<Record> {
                     // An unavailable schema is not an absent label. A missing
                     // label is one difference, not a cascade of missing properties.
                     let difference = reference.and_then(|base| {
-                        if columns[i].state != State::Ready {
+                        if !columns[i].state.ready() {
                             return None;
                         }
                         if let Metric::Label(label, Some(_)) = &metric
                             && [i, base].iter().any(|&j| {
                                 columns[j]
-                                    .catalog
-                                    .as_ref()
+                                    .catalog()
                                     .is_none_or(|c| c.label(label).is_none())
                             })
                         {

@@ -566,6 +566,51 @@ impl Default for Legend {
 }
 
 impl Legend {
+    /// Refresh counts for appended nodes without committed style values.
+    /// Their own label still applies. In a property legend, they join Other.
+    pub(crate) fn include_unstyled_nodes(
+        &mut self,
+        model: &mut GraphModel,
+        appended: std::ops::Range<usize>,
+    ) {
+        if appended.is_empty() {
+            return;
+        }
+        let mut chips = legend(model);
+        match self {
+            Legend::Labels(labels) => *labels = chips,
+            Legend::Groups {
+                label,
+                labels,
+                other,
+                ..
+            }
+            | Legend::Amounts {
+                label,
+                labels,
+                other,
+                ..
+            } => {
+                // Pending nodes have no committed style values. Show them
+                // in Other without changing any saved group or range.
+                chips.retain(|chip| chip.label != *label);
+                *labels = chips;
+                let neutral: Vec<_> = model.nodes()[appended]
+                    .iter()
+                    .filter(|n| n.labels.first() == Some(label))
+                    .map(|n| GraphNode {
+                        slot: LABEL_SLOTS,
+                        ..n.clone()
+                    })
+                    .collect();
+                *other += neutral.len();
+                model
+                    .update(neutral, vec![])
+                    .expect("created nodes are in the model");
+            }
+        }
+    }
+
     /// How many entries the legend shows: chips, or groups or steps, Other
     /// when it has nodes, and the other labels' chips.
     pub fn len(&self) -> usize {

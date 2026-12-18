@@ -22,34 +22,36 @@ use crate::ui::progress::InlineProgress;
 use crate::ui::tooltip::Tooltip;
 use crate::ui::virtual_table::{Column, VirtualTable};
 
-/// The columns, in order, with their widths. The last, Profile, takes the
-/// room the others leave ([`column_widths`]); its width here is its least,
-/// [`PROFILE_MIN_WIDTH`] (issues #311, #230).
-pub const COLUMNS: [(&str, f32); 6] = [
-    ("Label or type", 125.),
-    ("Property", 130.),
-    ("Types", 110.),
-    ("Mandatory", 100.),
-    ("Marks", 150.),
-    ("Profile", PROFILE_MIN_WIDTH),
+#[derive(Clone, Copy)]
+pub(super) enum Field {
+    Owner,
+    Property,
+    Types,
+    Mandatory,
+    Marks,
+    Profile,
+}
+
+// The minimums fit beside the widest inspector at 1280 px.
+pub(super) const COLUMNS: [(Field, &str, f32, bool); 6] = [
+    (Field::Owner, "Label or type", 125., false),
+    (Field::Property, "Property", 90., true),
+    (Field::Types, "Types", 80., true),
+    (Field::Mandatory, "Mandatory", 95., false),
+    (Field::Marks, "Marks", 150., false),
+    (Field::Profile, "Profile", 172., true),
 ];
 
-/// The narrowest the Profile column gets. Below the room for the fixed
-/// columns and this, the table scrolls sideways.
-pub const PROFILE_MIN_WIDTH: f32 = 180.;
+/// The stretch columns share spare space. Below the minimum the table scrolls.
+pub(super) fn schema_widths(available: f32) -> [f32; COLUMNS.len()] {
+    let minimum: f32 = COLUMNS.iter().map(|(_, _, width, _)| width).sum();
+    let stretchy = COLUMNS.iter().filter(|(_, _, _, stretch)| *stretch).count();
+    let share = (available - minimum).max(0.) / stretchy as f32;
+    COLUMNS.map(|(_, _, width, stretch)| if stretch { width + share } else { width })
+}
+
 /// A two-line preview fits beside the row's actions from this width.
 const PROFILE_PREVIEW_WIDTH: f32 = 300.;
-
-/// The width of each column in a table `available` wide: the first five as
-/// [`COLUMNS`] gives them, and Profile the rest, never less than
-/// [`PROFILE_MIN_WIDTH`]. When the room holds every column at its least the
-/// widths add up to `available`, so nothing scrolls sideways.
-pub fn column_widths(available: f32) -> [f32; 6] {
-    let mut widths = COLUMNS.map(|(_, width)| width);
-    let fixed: f32 = widths[..5].iter().sum();
-    widths[5] = (available - fixed).max(PROFILE_MIN_WIDTH);
-    widths
-}
 
 /// The icon of a mark. Every mark is drawn with its words too.
 pub fn mark_icon(mark: Mark) -> Icon {
@@ -101,12 +103,12 @@ pub fn mandatory_text(mandatory: Option<bool>) -> &'static str {
     }
 }
 
-fn text(content: impl Into<SharedString>) -> gpui::Div {
+fn wrapped(content: impl Into<SharedString>) -> gpui::Div {
     div()
+        .w_full()
         .min_w_0()
-        .overflow_hidden()
-        .text_ellipsis()
-        .whitespace_nowrap()
+        .py(px(2.))
+        .whitespace_normal()
         .child(content.into())
 }
 
@@ -154,7 +156,12 @@ fn marks_cell(at: usize, marks: &[Mark], theme: &Theme) -> AnyElement {
 /// Open in Query for row `at` of `id`, once its profile has ended: loads the
 /// profile's first statement and its parameters into the Query tab, running
 /// nothing (issue #231).
-fn open_in_query_button(id: DatabaseId, at: usize, shell: WeakEntity<Shell>) -> gpui::Div {
+fn open_in_query_button(
+    id: DatabaseId,
+    at: usize,
+    rows: Rc<state::Rows>,
+    shell: WeakEntity<Shell>,
+) -> gpui::Div {
     div()
         .flex_none()
         .debug_selector(move || format!("schema-open-query-{at}"))
@@ -164,10 +171,10 @@ fn open_in_query_button(id: DatabaseId, at: usize, shell: WeakEntity<Shell>) -> 
                 Icon::Code,
                 "Open the profile's first statement in Query",
             )
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 shell
                     .update(cx, |shell, cx| {
-                        state::open_profile_in_query(shell, id, at, cx)
+                        state::open_profile_in_query(shell, id, at, &rows, window, cx);
                     })
                     .ok();
             }),
@@ -181,10 +188,173 @@ struct Snapshot {
     profiles: HashMap<usize, Result<Profile, SessionError>>,
     profiling: Option<usize>,
     stopping: bool,
+    details: Option<usize>,
+    zone: Option<Tz>,
 }
 
-/// The Schema table, `available` wide: the Profile column takes what the
-/// other columns leave of it ([`column_widths`]).
+fn profile_cell(
+    id: DatabaseId,
+    at: usize,
+    s: &Snapshot,
+    available: f32,
+    entity: WeakEntity<Shell>,
+    theme: &Theme,
+) -> AnyElement {
+    let row = &s.rows.rows[at];
+    let preview = available >= PROFILE_PREVIEW_WIDTH;
+    if s.profiling == Some(at) {
+        let label = if s.stopping {
+            "Stopping…"
+        } else {
+            "Profiling…"
+        };
+        let stop = Button::new(("schema-stop", at), "Stop")
+            .icon(Icon::Stop)
+            .disabled(s.stopping)
+            .on_click(move |_, _, cx| {
+                entity
+                    .update(cx, |shell, cx| state::stop_profile(shell, id, cx))
+                    .ok();
+            });
+        return div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .child(if preview {
+                InlineProgress::new(("schema-progress", at), label).into_any_element()
+            } else {
+                SMALL
+                    .apply(div())
+                    .text_color(theme.muted)
+                    .child(label)
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .debug_selector(move || format!("schema-stop-{at}"))
+                    .child(stop),
+            )
+            .into_any_element();
+    }
+    // Once a profile has ended the button gives its room
+    // to the result: its icon only, its words a tooltip
+    // (issue #311).
+    let ended = s.profiles.contains_key(&at);
+    let profile_entity = entity.clone();
+    let button = if ended {
+        Button::icon_only(("schema-profile", at), Icon::Gauge, "Profile again")
+    } else {
+        Button::new(("schema-profile", at), "Profile").icon(Icon::Gauge)
+    }
+    .on_click(move |_, _, cx| {
+        profile_entity
+            .update(cx, |shell, cx| state::start_profile(shell, id, at, cx))
+            .ok();
+    });
+    // An ended profile's first statement opens in Query,
+    // with its parameters, running nothing (issue #231).
+    let convert = s
+        .profiles
+        .get(&at)
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|profile| relatitor_core::edit::convert::Source::schema(row, profile))
+        .map(|source| {
+            let shell = entity.clone();
+            div()
+                .flex_none()
+                .debug_selector(move || format!("schema-convert-{at}"))
+                .child(
+                    Button::icon_only(("schema-convert", at), Icon::Calendar, "Convert to dates…")
+                        .on_click(move |_, _, cx| {
+                            shell
+                                .update(cx, |s, cx| s.preview_dates(id, source.clone(), cx))
+                                .ok();
+                        }),
+                )
+        });
+    let open = ended.then(|| open_in_query_button(id, at, s.rows.clone(), entity.clone()));
+    let found = match s.profiles.get(&at) {
+        Some(Ok(p)) => {
+            let count = s.rows.counts.get(at).copied().unwrap_or(Count::Unknown);
+            let words = found_words(p, &row.owner, count, s.zone);
+            let showing = s.details == Some(at);
+            let (glyph, title) = if showing {
+                (Icon::ChevronDown, "Hide profile details")
+            } else {
+                (Icon::ChevronRight, "Show profile details")
+            };
+            Some(
+                div()
+                    .id(("schema-found", at))
+                    .debug_selector(move || format!("schema-found-{at}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_1()
+                    .min_w_0()
+                    .tooltip(Tooltip::text(words.clone(), None))
+                    .child(
+                        div()
+                            .flex_none()
+                            .debug_selector(move || format!("schema-disclosure-{at}"))
+                            .child(
+                                Button::icon_only(("schema-disclosure", at), glyph, title)
+                                    .on_click(move |_, _, cx| {
+                                        entity
+                                            .update(cx, |shell, cx| {
+                                                if let Some(tab) = shell.schema.get_mut(id) {
+                                                    tab.details = (!showing).then_some(at);
+                                                    cx.notify();
+                                                }
+                                            })
+                                            .ok();
+                                    }),
+                            ),
+                    )
+                    .when(preview, |this| {
+                        this.child(
+                            SMALL
+                                .apply(div())
+                                .min_w_0()
+                                .whitespace_normal()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(words),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        }
+        Some(Err(err)) => Some(
+            SMALL
+                .apply(div().min_w_0().truncate().child(profile_failure(err)))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_color(theme.muted)
+                .into_any_element(),
+        ),
+        None => None,
+    };
+    div()
+        .flex()
+        .flex_1()
+        .items_center()
+        .gap(px(10.))
+        .min_w_0()
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(move || format!("schema-profile-{at}"))
+                .child(button),
+        )
+        .children(open)
+        .children(convert)
+        .children(found)
+        .into_any_element()
+}
+
+/// The Schema table, laid out between the rail and the inspector.
 pub fn table(
     id: DatabaseId,
     tab: &SchemaTab,
@@ -201,21 +371,20 @@ pub fn table(
             runner.state(),
             crate::query_runner::RunState::Stopping { .. }
         ),
+        details: tab.details,
+        // Zoned date-times in a profile read on the device's clock (issue #294).
+        zone: crate::device_zone::zone(cx),
     });
-    // Zoned date-times in a profile read on the device's clock (issue #294).
-    let zone = crate::device_zone::zone(cx);
-    let details = tab.details;
-    let preview = column_widths(available)[5] >= PROFILE_PREVIEW_WIDTH;
+    let widths = schema_widths(available);
     let columns: Vec<Column> = COLUMNS
-        .iter()
-        .zip(column_widths(available))
-        .map(|((title, _), width)| Column::new(*title, px(width)))
+        .into_iter()
+        .zip(widths)
+        .map(|((_, title, _, _), width)| Column::new(title, px(width)))
         .collect();
-    let entity = cx.entity().downgrade();
-    div()
-        .debug_selector(|| "schema-table".into())
-        .size_full()
-        .child(VirtualTable::new(
+    let table = {
+        let entity = cx.entity().downgrade();
+        let snapshot = snapshot.clone();
+        VirtualTable::new(
             "schema-table",
             &tab.list,
             columns,
@@ -228,189 +397,50 @@ pub fn table(
                     return div().into_any_element();
                 };
                 let theme = cx.theme().clone();
-                match col {
-                    0 => text(row.owner.display())
+                match COLUMNS[col].0 {
+                    Field::Owner => wrapped(row.owner.display())
                         .debug_selector(move || format!("schema-row-{at}"))
                         .into_any_element(),
-                    1 => MONO.apply(text(row.property.clone())).into_any_element(),
-                    2 => SMALL
-                        .apply(text(row.types.join(", ")))
+                    Field::Property => MONO
+                        .apply(wrapped(row.property.clone()))
+                        .debug_selector(move || format!("schema-property-{at}"))
+                        .into_any_element(),
+                    Field::Types => SMALL
+                        .apply(wrapped(row.types.join(", ")))
+                        .debug_selector(move || format!("schema-types-{at}"))
                         .text_color(theme.muted)
                         .into_any_element(),
-                    3 => SMALL
-                        .apply(text(mandatory_text(row.mandatory)))
+                    Field::Mandatory => SMALL
+                        .apply(wrapped(mandatory_text(row.mandatory)))
                         .into_any_element(),
-                    4 => {
+                    Field::Marks => {
                         let profile = s.profiles.get(&at).and_then(|p| p.as_ref().ok());
                         marks_cell(at, &marks_with(row, profile), &theme)
                     }
-                    _ => {
-                        let entity = entity.clone();
-                        if s.profiling == Some(at) {
-                            let label = if s.stopping {
-                                "Stopping…"
-                            } else {
-                                "Profiling…"
-                            };
-                            let stop = Button::new(("schema-stop", at), "Stop")
-                                .icon(Icon::Stop)
-                                .disabled(s.stopping)
-                                .on_click(move |_, _, cx| {
-                                    entity
-                                        .update(cx, |shell, cx| state::stop_profile(shell, id, cx))
-                                        .ok();
-                                });
-                            return div()
-                                .flex()
-                                .items_center()
-                                .gap(px(12.))
-                                .child(InlineProgress::new(("schema-progress", at), label))
-                                .child(
-                                    div()
-                                        .debug_selector(move || format!("schema-stop-{at}"))
-                                        .child(stop),
-                                )
-                                .into_any_element();
-                        }
-                        // Once a profile has ended the button gives its room
-                        // to the result: its icon only, its words a tooltip
-                        // (issue #311).
-                        let ended = s.profiles.contains_key(&at);
-                        let profile_entity = entity.clone();
-                        let button = if ended {
-                            Button::icon_only(("schema-profile", at), Icon::Gauge, "Profile again")
-                        } else {
-                            Button::new(("schema-profile", at), "Profile").icon(Icon::Gauge)
-                        }
-                        .on_click(move |_, _, cx| {
-                            profile_entity
-                                .update(cx, |shell, cx| state::start_profile(shell, id, at, cx))
-                                .ok();
-                        });
-                        // An ended profile's first statement opens in Query,
-                        // with its parameters, running nothing (issue #231).
-                        let convert = s
-                            .profiles
-                            .get(&at)
-                            .and_then(|result| result.as_ref().ok())
-                            .and_then(|profile| {
-                                relatitor_core::edit::convert::Source::schema(row, profile)
-                            })
-                            .map(|source| {
-                                let shell = entity.clone();
-                                div()
-                                    .flex_none()
-                                    .debug_selector(move || format!("schema-convert-{at}"))
-                                    .child(
-                                        Button::icon_only(
-                                            ("schema-convert", at),
-                                            Icon::Calendar,
-                                            "Convert to dates…",
-                                        )
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                shell
-                                                    .update(cx, |s, cx| {
-                                                        s.preview_dates(id, source.clone(), cx)
-                                                    })
-                                                    .ok();
-                                            },
-                                        ),
-                                    )
-                            });
-                        let open = ended.then(|| open_in_query_button(id, at, entity.clone()));
-                        let found = match s.profiles.get(&at) {
-                            Some(Ok(p)) => {
-                                let count =
-                                    s.rows.counts.get(at).copied().unwrap_or(Count::Unknown);
-                                let words = found_words(p, &row.owner, count, zone);
-                                let showing = details == Some(at);
-                                let (glyph, title) = if showing {
-                                    (Icon::ChevronDown, "Hide profile details")
-                                } else {
-                                    (Icon::ChevronRight, "Show profile details")
-                                };
-                                Some(
-                                    div()
-                                        .id(("schema-found", at))
-                                        .debug_selector(move || format!("schema-found-{at}"))
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .tooltip(Tooltip::text(words.clone(), None))
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .debug_selector(move || {
-                                                    format!("schema-disclosure-{at}")
-                                                })
-                                                .child(
-                                                    Button::icon_only(
-                                                        ("schema-disclosure", at),
-                                                        glyph,
-                                                        title,
-                                                    )
-                                                    .on_click(move |_, _, cx| {
-                                                        entity
-                                                            .update(cx, |shell, cx| {
-                                                                if let Some(tab) =
-                                                                    shell.schema.get_mut(id)
-                                                                {
-                                                                    tab.details =
-                                                                        (!showing).then_some(at);
-                                                                    cx.notify();
-                                                                }
-                                                            })
-                                                            .ok();
-                                                    }),
-                                                ),
-                                        )
-                                        .when(preview, |this| {
-                                            this.child(
-                                                SMALL
-                                                    .apply(div())
-                                                    .min_w_0()
-                                                    .whitespace_normal()
-                                                    .line_clamp(2)
-                                                    .text_ellipsis()
-                                                    .child(words),
-                                            )
-                                        })
-                                        .into_any_element(),
-                                )
-                            }
-                            Some(Err(err)) => Some(
-                                SMALL
-                                    .apply(text(profile_failure(err)))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .text_color(theme.muted)
-                                    .into_any_element(),
-                            ),
-                            None => None,
-                        };
-                        div()
-                            .flex()
-                            .flex_1()
-                            .items_center()
-                            .gap(px(10.))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .debug_selector(move || format!("schema-profile-{at}"))
-                                    .child(button),
-                            )
-                            .children(open)
-                            .children(convert)
-                            .children(found)
-                            .into_any_element()
-                    }
+                    Field::Profile => profile_cell(id, at, s, widths[col], entity.clone(), &theme),
                 }
             },
-        ))
+        )
+    };
+    let table = table
+        .accessible_rows("Schema properties", move |ix, _| {
+            let row = &snapshot.rows.rows[snapshot.visible[ix]];
+            (
+                format!("schema-{:?}-{:?}", row.owner, row.property).into(),
+                format!(
+                    "{}.{}, {}, mandatory {}",
+                    row.owner.display(),
+                    row.property,
+                    row.types.join(", "),
+                    mandatory_text(row.mandatory)
+                )
+                .into(),
+            )
+        })
+        .style_rows(|_, body, _, _| body.min_h(px(state::ROW_HEIGHT)));
+    div()
+        .debug_selector(|| "schema-table".into())
+        .size_full()
+        .child(table)
         .into_any_element()
 }

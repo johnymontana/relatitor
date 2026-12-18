@@ -58,6 +58,7 @@ pub use findings::{
 pub use headline::{Headline, format_size, headline, indexes_by_kind, size_on_disk};
 pub use load::CATALOG_TIMEOUT;
 pub(crate) use load::{ComparedCatalog, load_for_comparison};
+pub(crate) use load::{NODE_PROPERTIES, node_properties};
 pub use model::{
     CatalogSource, ColdCatalog, ConstraintEntry, ConstraintKind, Count, EntityKind, IndexEntry,
     IndexKind, LabelEntry, PropertyEntry, RelationshipTypeEntry,
@@ -73,7 +74,8 @@ pub use scan::{FINDINGS_BUDGET, FINDINGS_SAMPLE, FindingGroup, FindingsReport, s
 pub(crate) use schema_graph::OBSERVED;
 pub(crate) use schema_graph::observed_patterns;
 pub use schema_graph::{
-    SCHEMA_VISUALIZATION, SchemaPattern, load_schema_patterns, schema_patterns,
+    SCHEMA_VISUALIZATION, SchemaPattern, load_observed_patterns, load_schema_patterns,
+    schema_patterns,
 };
 pub use state::CatalogState;
 

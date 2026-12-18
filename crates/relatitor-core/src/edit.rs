@@ -8,10 +8,11 @@ mod commit;
 mod compile;
 mod generated;
 pub mod preview;
+pub mod recovery;
 mod review;
-pub use review::Counts;
+pub use review::{CommittedTarget, Counts, endpoint_example, target_sample};
 mod validation;
-pub use validation::{Problem, Validation};
+pub use validation::{Problem, PropertyDiff, Validation};
 pub mod convert;
 pub mod fields;
 #[cfg(test)]
@@ -91,6 +92,20 @@ pub enum Change {
 }
 
 impl Change {
+    fn target(&self) -> Target {
+        match self {
+            Change::CreateNode { temporary, .. } => Target::Node(ElementId::Temporary(*temporary)),
+            Change::CreateRelationship { temporary, .. } => {
+                Target::Relationship(ElementId::Temporary(*temporary))
+            }
+            Change::DeleteNode { id, .. }
+            | Change::AddLabel { id, .. }
+            | Change::RemoveLabel { id, .. } => Target::Node(*id),
+            Change::DeleteRelationship { id } => Target::Relationship(*id),
+            Change::SetProperty { target, .. } | Change::RemoveProperty { target, .. } => *target,
+        }
+    }
+
     pub fn deletes(&self) -> bool {
         matches!(
             self,
@@ -194,6 +209,11 @@ impl Stage {
         self.entries.get(index)?.group_id()
     }
 
+    /// When present, Review must offer removal only for the whole group.
+    pub fn indivisible_group(&self, index: usize) -> Option<GroupId> {
+        self.entries.get(index)?.indivisible_group()
+    }
+
     pub fn checkpoint_by_default(&self) -> bool {
         self.changes().any(Change::deletes)
     }
@@ -202,8 +222,13 @@ impl Stage {
     /// Undo and discard never reuse ids, so a stale selection cannot silently
     /// name a different new element.
     pub fn temporary_id(&mut self) -> TempId {
-        self.next_id += 1;
-        TempId(self.next_id)
+        let id = self.next_temporary_id();
+        self.next_id = id.get();
+        id
+    }
+
+    fn next_temporary_id(&self) -> TempId {
+        TempId(self.next_id + 1)
     }
 
     pub fn create_node(&mut self, labels: Vec<String>, properties: Map) -> ElementId {
@@ -281,7 +306,7 @@ impl Stage {
         if index >= self.len() {
             return false;
         }
-        if let Some(group) = self.entries[index].indivisible_group() {
+        if let Some(group) = self.indivisible_group(index) {
             return self.remove_group(group);
         }
         self.replace(index, 1, Vec::new());

@@ -7,6 +7,7 @@
 //! `RELATITOR_REQUIRE_FIXTURES=1`; elsewhere a missing fixture skips the test
 //! with a message.
 
+mod last_result;
 mod params;
 
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ use relatitor_core::shell::{
     DatabaseId, DatabaseRef, DatabaseTab, OpenState, ResultSlot, ShellLayout,
 };
 
-use super::status_line::{empty_text, status_text};
+use super::status_line::{EmptyReason, Status, status_text};
 use super::*;
 use crate::icons::Icon;
 use crate::query_runner::{POLL_INTERVAL, RunState};
@@ -164,7 +165,12 @@ pub(super) fn notice(
     id: DatabaseId,
     cx: &mut VisualTestContext,
 ) -> Option<QueryNotice> {
-    shell.read_with(cx, |s, _| s.query.get(id).unwrap().notice.clone())
+    shell.read_with(cx, |s, cx| {
+        let tab = s.query.get(id).unwrap();
+        tab.notice
+            .clone()
+            .or_else(|| messages::diagnostic(s.workspace().get(id).unwrap(), tab, cx))
+    })
 }
 
 pub(super) fn notice_text(
@@ -207,7 +213,7 @@ pub(super) fn run(
 }
 
 /// Advances the test clock and real time until `until` holds.
-pub(super) fn settle(
+pub(in crate::shell::tabs) fn settle(
     cx: &mut VisualTestContext,
     mut until: impl FnMut(&mut VisualTestContext) -> bool,
 ) {
@@ -223,7 +229,7 @@ pub(super) fn settle(
     }
 }
 
-pub(super) fn settle_runner(
+pub(in crate::shell::tabs) fn settle_runner(
     shell: &Entity<Shell>,
     id: DatabaseId,
     cx: &mut VisualTestContext,
@@ -294,6 +300,71 @@ fn showing_query_makes_its_tab_with_the_toolbar_and_pills(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn query_wrap_expansion_button_and_shortcut_agree_per_database(cx: &mut TestAppContext) {
+    use crate::shell::{keys, tests::press};
+
+    let (Some((_first, a)), Some((_second, b))) = (basic_copy(), basic_copy()) else {
+        return;
+    };
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.simulate_accessibility_activation();
+        let first = open_query(&shell, &a, cx);
+        focus_editor(&shell, first, cx);
+        let height = |cx: &mut VisualTestContext| bounds("query-editor", cx).unwrap().size.height;
+        let click = |selector: &str, cx: &mut VisualTestContext| {
+            let at = bounds(selector, cx).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let editor = shell.read_with(cx, |s, _| s.query.get(first).unwrap().editor.clone());
+        let wraps = editor.read_with(cx, |e, _| e.wraps());
+        let root = shell.read_with(cx, |s, _| s.focus_handle.clone());
+        cx.update(|w, cx| w.focus(&root, cx));
+        let wrap = keys("cmd-shift-l", "ctrl-shift-l");
+        press(wrap, cx);
+        assert_ne!(wraps, editor.read_with(cx, |e, _| e.wraps()));
+        press(wrap, cx);
+        assert_eq!(wraps, editor.read_with(cx, |e, _| e.wraps()));
+
+        let compact = height(cx);
+        let shortcut = keys("cmd-shift-e", "ctrl-shift-e");
+        press(shortcut, cx);
+        let expanded = height(cx);
+        assert!(expanded > compact);
+        assert!(cx.update(|w, _| {
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains("Collapse editor")
+        }));
+
+        click("query-params", cx);
+        let params = bounds("query-params-panel", cx).unwrap();
+        let results = bounds("query-result-row", cx).unwrap();
+        assert!(bounds("query-editor", cx).unwrap().bottom() <= params.top());
+        assert!(params.bottom() <= results.top());
+        assert!(results.bottom() < bounds("query-status", cx).unwrap().top());
+
+        let second = open_query(&shell, &b, cx);
+        focus_editor(&shell, second, cx);
+        assert_eq!(height(cx), compact);
+        click("query-expand", cx);
+        assert_eq!(height(cx), expanded);
+        press(shortcut, cx);
+        assert_eq!(height(cx), compact);
+
+        shell.update(cx, |s, cx| s.activate_database(first, cx));
+        redraw(&shell, cx);
+        assert_eq!(height(cx), expanded);
+        click("query-expand", cx);
+        assert_eq!(height(cx), compact);
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Expand editor")));
+    }
+}
+
+#[gpui::test]
 fn run_then_stop_shows_stopping_then_stopped(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;
@@ -326,10 +397,10 @@ fn run_then_stop_shows_stopping_then_stopped(cx: &mut TestAppContext) {
         );
     }
     assert_eq!(settle_runner(&shell, id, cx), RunState::Cancelled);
-    let ResultSlot::Failed(failure) = slot(&shell, id, cx) else {
-        panic!("a stopped statement is a failure");
-    };
-    assert_eq!(failure.error, SessionError::Cancelled);
+    shell.read_with(cx, |s, _| {
+        let db = s.workspace().get(id).unwrap();
+        assert_eq!(db.query_failure().unwrap().error, SessionError::Cancelled);
+    });
     assert_eq!(notice_text(&shell, id, cx), "Stopped.");
     redraw(&shell, cx);
     assert!(drawn("query-run", cx));
@@ -549,7 +620,9 @@ fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut
     set_statement(&shell, id, invalid, cx);
     run(&shell, id, RunKind::Run, cx);
     settle_runner(&shell, id, cx);
-    assert!(matches!(slot(&shell, id, cx), ResultSlot::Failed(_)));
+    assert!(shell.read_with(cx, |s, _| {
+        s.workspace().get(id).unwrap().query_failure().is_some()
+    }));
     assert!(shell.read_with(cx, |s, cx| {
         s.query
             .get(id)
@@ -577,7 +650,8 @@ fn loading_from_ask_retires_a_failure_without_running_the_new_statement(cx: &mut
         assert_eq!(tab.editor.read(cx).text(), checked);
         assert!(tab.editor.read(cx).syntax_error().is_none());
         assert!(tab.notice.is_none());
-        assert!(tab.last_request.is_none(), "no stale pin status");
+        assert!(s.workspace().get(id).unwrap().query_failure().is_none());
+        assert!(s.last_query_request(id).is_none(), "no stale pin status");
         assert!(!tab.runner.read(cx).is_busy());
         assert_eq!(tab.history.entries.len(), 1);
         assert_eq!(tab.history.entries[0].statement, invalid);
@@ -767,36 +841,44 @@ pub(super) fn rows(n: usize, total: u64) -> ResultSet {
 fn the_status_line_after_a_pin_does_not_say_nothing_ran() {
     let now = SystemTime::now();
     let empty = status_text(
-        &RunState::Idle,
-        None,
-        &ResultSlot::Empty,
+        &Status::of(
+            &RunState::Idle,
+            None,
+            &ResultSlot::Empty,
+            None,
+            EmptyReason::Initial,
+        ),
         None,
         Some(now),
         now,
     );
-    assert_eq!(empty.text, empty_text(false));
-    assert_eq!(empty_text(false), "Nothing has run yet.");
-    assert!(empty_text(true).contains("pinned"));
+    assert_eq!(empty.text, EmptyReason::Initial.text());
+    assert_eq!(EmptyReason::Initial.text(), "Nothing has run yet.");
+    assert!(EmptyReason::Pinned.text().contains("pinned"));
 }
 
 /// While the first statement runs, the result area says so and names Stop,
 /// instead of asking for a statement to be run (issue #39).
 #[test]
 fn the_result_area_says_a_statement_is_running() {
-    assert_eq!(super::RUNNING_TITLE, "Running the statement");
-    assert!(super::running_hint().contains("Stop"));
-    assert!(!super::running_hint().contains("Run with"));
+    assert_eq!(super::result_area::RUNNING_TITLE, "Running the statement");
+    assert!(super::result_area::running_hint().contains("Stop"));
+    assert!(!super::result_area::running_hint().contains("Run with"));
 }
 
 #[test]
 fn the_status_line_says_what_came_back() {
     let now = SystemTime::now();
     let running = status_text(
-        &RunState::Running {
-            started: Instant::now(),
-        },
-        Some(Duration::from_millis(1500)),
-        &ResultSlot::Empty,
+        &Status::of(
+            &RunState::Running {
+                started: Instant::now(),
+            },
+            Some(Duration::from_millis(1500)),
+            &ResultSlot::Empty,
+            None,
+            EmptyReason::Initial,
+        ),
         None,
         Some(now),
         now,
@@ -805,11 +887,15 @@ fn the_status_line_says_what_came_back() {
     assert_eq!(running.icon, Icon::Clock);
 
     let stopping = status_text(
-        &RunState::Stopping {
-            started: Instant::now(),
-        },
-        Some(Duration::from_millis(40)),
-        &ResultSlot::Empty,
+        &Status::of(
+            &RunState::Stopping {
+                started: Instant::now(),
+            },
+            Some(Duration::from_millis(40)),
+            &ResultSlot::Empty,
+            None,
+            EmptyReason::Initial,
+        ),
         None,
         Some(now),
         now,
@@ -828,7 +914,12 @@ fn the_status_line_says_what_came_back() {
     let finished = RunState::Finished {
         took: Duration::from_millis(41),
     };
-    let text = status_text(&finished, None, &ready, Some(&summary), Some(loaded), now);
+    let text = status_text(
+        &Status::of(&finished, None, &ready, None, EmptyReason::Initial),
+        Some(&summary),
+        Some(loaded),
+        now,
+    );
     assert_eq!(text.text, "1,000 rows · 0 nodes · 0 relationships · 41 ms");
     assert_eq!(
         text.note.as_deref(),
@@ -836,18 +927,34 @@ fn the_status_line_says_what_came_back() {
     );
     assert_eq!(text.snapshot, None, "the snapshot open now");
 
-    let refreshed = status_text(&finished, None, &ready, Some(&summary), Some(now), now);
+    let refreshed = status_text(
+        &Status::of(&finished, None, &ready, None, EmptyReason::Initial),
+        Some(&summary),
+        Some(now),
+        now,
+    );
     assert_eq!(
         refreshed.snapshot.as_deref(),
         Some("from an earlier snapshot, loaded 5 min 0 s ago")
     );
 
-    let failed = ResultSlot::Failed(Box::new(QueryFailure {
+    let failed = QueryFailure {
         request: request(RunKind::Explain),
         error: SessionError::Cancelled,
         took: Duration::from_millis(12),
-    }));
-    let text = status_text(&RunState::Cancelled, None, &failed, None, Some(now), now);
+    };
+    let text = status_text(
+        &Status::of(
+            &RunState::Cancelled,
+            None,
+            &ready,
+            Some(&failed),
+            EmptyReason::Initial,
+        ),
+        None,
+        Some(now),
+        now,
+    );
     assert_eq!(text.text, "Explain did not complete · 12 ms");
     for text in [running.text, stopping.text, refreshed.text] {
         let lower = text.to_lowercase();
@@ -961,12 +1068,19 @@ fn the_default_view_follows_the_result() {
         took: Duration::ZERO,
         snapshot_at: SystemTime::now(),
     };
-    assert_eq!(views::default_view(&explained), ResultView::Plan);
+    // The output determines presentation even when the run kind disagrees.
+    assert_eq!(
+        completion::Presentation::of(&explained.output, None).view,
+        ResultView::Table
+    );
     let table = QueryResult {
         request: request(RunKind::Run),
         ..explained.clone()
     };
-    assert_eq!(views::default_view(&table), ResultView::Table);
+    assert_eq!(
+        completion::Presentation::of(&table.output, None).view,
+        ResultView::Table
+    );
     assert_eq!(
         ResultView::ALL.map(ResultView::title),
         ["Graph", "Table", "Plan", "Raw"]
@@ -1057,8 +1171,8 @@ fn a_long_statement_opened_in_query_shows_its_start(cx: &mut TestAppContext) {
     assert_eq!(cursor, 0, "the cursor is at the start");
     let (left, right, line_width) = area.expect("the editor is drawn");
     assert!(
-        left + line_width > right,
-        "the statement is wider than the editor: {line_width:?} in {left:?}..{right:?}"
+        left + line_width <= right,
+        "the first visual row fits the editor: {line_width:?} in {left:?}..{right:?}"
     );
     assert_eq!(scroll_x, px(0.), "'MATCH' is at the left edge");
 }

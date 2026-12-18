@@ -67,10 +67,11 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         );
     let content = if let Some(tool) = &fleet.tool {
         match tool {
+            Tool::Demo(panel) => panel.render(&fleet.demo_focus, cx),
             Tool::Review(review) => review.render(cx),
             Tool::Investigation(search) => search.render(cx),
             Tool::Maintenance(tab) => tab.render(cx),
-            Tool::Compare(tab) => tab.render(cx),
+            Tool::Compare(tab) => tab.render(shell, cx),
             Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
         }
     } else {
@@ -94,6 +95,8 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     .bg(theme.deep)
                     .child(if fleet.list.count() > 0 {
                         table::render(shell, cx).into_any_element()
+                    } else if shell.can_try_demo() {
+                        shell.demo_offer(cx)
                     } else {
                         let message = if fleet.loading || fleet.scanning {
                             "Reading checkpoint metadata…"
@@ -406,7 +409,9 @@ fn filters(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                                             .fleet
                                             .table
                                             .filter_tag((!active).then(|| tag.clone()));
-                                        shell.fleet.sync_list(true, cx);
+                                        shell.fleet.sync_list(cx);
+                                        shell.fleet.reveal_cursor();
+                                        cx.notify();
                                     })),
                             )
                     })),
@@ -425,13 +430,23 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .items_center()
         .gap(px(6.))
         .child(
-            Pill::new("fleet-clear", format!("{n} selected"))
-                .icon(Icon::Close)
-                .disabled(n == 0)
-                .on_click(cx.listener(|shell, _, _, cx| {
-                    shell.fleet.table.clear_selection();
-                    cx.notify();
-                })),
+            div()
+                .id("fleet-selection-count")
+                .role(gpui::Role::Status)
+                .aria_label("Fleet selection")
+                .aria_value(format!("{n} selected"))
+                .a11y_synthetic_children(|tree| {
+                    tree.parent_node().set_live(accesskit::Live::Polite)
+                })
+                .child(
+                    Pill::new("fleet-clear", format!("{n} selected"))
+                        .icon(Icon::Close)
+                        .disabled(n == 0)
+                        .on_click(cx.listener(|shell, _, _, cx| {
+                            shell.fleet.table.clear_selection();
+                            cx.notify();
+                        })),
+                ),
         )
         .child(
             div().debug_selector(|| "fleet-search".into()).child(
@@ -462,7 +477,7 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
             div().debug_selector(|| "fleet-actions".into()).child(
                 Button::new("fleet-actions", "Actions…")
                     .disabled(n == 0)
-                    .on_click(cx.listener(|s, _, _, cx| s.maintain(None, cx))),
+                    .on_click(cx.listener(|s, _, window, cx| s.maintain(None, window, cx))),
             ),
         )
         .child(div().w(px(120.)).child(fleet.tag.clone()))

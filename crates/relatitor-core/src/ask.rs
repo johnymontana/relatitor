@@ -7,10 +7,15 @@
 
 mod category;
 mod draft;
+mod explain_failure;
+mod starters;
 mod turn;
 pub use draft::{Draft, Rejection};
+pub use explain_failure::failure_question;
+pub use starters::{Starter, schema_starters};
 pub use turn::{
-    Answer, AskError, Attempt, Conversation, MAX_ATTEMPTS, Outcome, Progress, Question, Trace, Turn,
+    Answer, AskError, Attempt, Conversation, CorrectionPreview, MAX_ATTEMPTS, Outcome, Preview,
+    PreviewChange, Progress, Question, Request, Trace, Turn,
 };
 
 use std::collections::BTreeMap;
@@ -45,9 +50,25 @@ pub enum ContextSource {
 pub struct AskContext {
     text: String,
     source: ContextSource,
-    samples: usize,
-    rows: usize,
+    records: Vec<(Section, std::ops::Range<usize>)>,
     truncated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Graph,
+    Index,
+    Sample,
+    Row,
+}
+
+/// Borrowed JSON lines grouped for local review, in the original encoding.
+#[derive(Default)]
+pub struct ContextSections<'a> {
+    pub graph: Vec<&'a str>,
+    pub indexes: Vec<&'a str>,
+    pub samples: Vec<&'a str>,
+    pub rows: Vec<&'a str>,
 }
 
 impl fmt::Debug for AskContext {
@@ -55,8 +76,8 @@ impl fmt::Debug for AskContext {
         f.debug_struct("AskContext")
             .field("source", &self.source)
             .field("bytes", &self.text.len())
-            .field("samples", &self.samples)
-            .field("rows", &self.rows)
+            .field("samples", &self.samples())
+            .field("rows", &self.rows())
             .field("truncated", &self.truncated)
             .finish()
     }
@@ -72,14 +93,35 @@ impl AskContext {
         self.source
     }
 
+    pub fn sections(&self) -> ContextSections<'_> {
+        let mut sections = ContextSections::default();
+        for (section, range) in &self.records {
+            let lines = match section {
+                Section::Graph => &mut sections.graph,
+                Section::Index => &mut sections.indexes,
+                Section::Sample => &mut sections.samples,
+                Section::Row => &mut sections.rows,
+            };
+            lines.push(&self.text[range.clone()]);
+        }
+        sections
+    }
+
+    fn count(&self, section: Section) -> usize {
+        self.records
+            .iter()
+            .filter(|(kind, _)| *kind == section)
+            .count()
+    }
+
     /// The number of property samples included.
     pub fn samples(&self) -> usize {
-        self.samples
+        self.count(Section::Sample)
     }
 
     /// The number of rows included from the previous answer.
     pub fn rows(&self) -> usize {
-        self.rows
+        self.count(Section::Row)
     }
 
     /// Whether the byte budget left out any records.
@@ -91,15 +133,14 @@ impl AskContext {
         Self {
             text: String::new(),
             source,
-            samples: 0,
-            rows: 0,
+            records: Vec::new(),
             truncated: false,
         }
     }
 
     /// Keep a prefix of whole records. JSON quoting keeps newlines inside a
     /// name, ontology or value from introducing another record.
-    fn push(&mut self, record: impl Serialize, budget: usize) -> bool {
+    fn push(&mut self, section: Section, record: impl Serialize, budget: usize) -> bool {
         let line = serde_json::to_string(&record).expect("context records serialize as JSON");
         let separator = usize::from(!self.text.is_empty());
         if line.len() + separator > budget - self.text.len() {
@@ -109,7 +150,9 @@ impl AskContext {
         if separator != 0 {
             self.text.push('\n');
         }
+        let start = self.text.len();
         self.text.push_str(&line);
+        self.records.push((section, start..self.text.len()));
         true
     }
 }
@@ -139,6 +182,7 @@ pub fn context(
             for row in &answer.rows {
                 check(cancel)?;
                 if !output.push(
+                    Section::Row,
                     AnswerRow {
                         columns: &answer.columns,
                         row,
@@ -147,7 +191,6 @@ pub fn context(
                 ) {
                     break;
                 }
-                output.rows += 1;
             }
         }
         check(cancel)?;
@@ -224,6 +267,7 @@ fn metadata(
             EntityKind::Relationship => "relationship",
         };
         if !output.push(
+            Section::Index,
             json!({
                 "index": index.name, "kind": index.kind.to_string(), "entity": entity,
                 "labelsOrTypes": index.labels_or_types, "properties": index.properties
@@ -240,6 +284,7 @@ fn metadata(
             patterns = catalog::observed_patterns(engine, &options, cancel)?;
             for edge in &patterns {
                 if !output.push(
+                    Section::Graph,
                     json!({"from": edge.from, "via": edge.rel_type, "to": edge.to}),
                     budget,
                 ) {
@@ -249,6 +294,7 @@ fn metadata(
             for (owner, entries) in owners(&properties) {
                 let types: BTreeMap<_, _> = entries.iter().map(|p| (&p.name, &p.types)).collect();
                 if !output.push(
+                    Section::Graph,
                     json!({ (key(&owner)): owner.name(), "properties": types }),
                     budget,
                 ) {
@@ -301,7 +347,7 @@ impl AskContext {
     /// A document that does not fit still supplies its first complete YAML
     /// lines. Indicate explicitly that the model sees only a prefix.
     fn ontology(&mut self, document: &str, budget: usize) {
-        if self.push(json!({"ontology": document}), budget) {
+        if self.push(Section::Graph, json!({"ontology": document}), budget) {
             return;
         }
         let mut prefix = String::new();
@@ -314,7 +360,11 @@ impl AskContext {
             remaining = left;
             prefix.push_str(line);
         }
-        self.push(json!({"ontology": prefix, "partial": true}), budget);
+        self.push(
+            Section::Graph,
+            json!({"ontology": prefix, "partial": true}),
+            budget,
+        );
     }
 
     /// One non-null example per property among at most 256 entities of its
@@ -345,10 +395,9 @@ impl AskContext {
                     let record = json!({
                         (key(&owner)): owner.name(), "property": property.name, "sample": sample
                     });
-                    if !self.push(record, budget) {
+                    if !self.push(Section::Sample, record, budget) {
                         return Ok(());
                     }
-                    self.samples += 1;
                 }
             }
         }

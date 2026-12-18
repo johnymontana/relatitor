@@ -563,6 +563,18 @@ impl SettingsStore {
         &self,
         id: &StoreIdentity,
     ) -> Result<Vec<OntologyVersion>, SettingsError> {
+        Ok(self
+            .ontology_revisions(id)?
+            .into_iter()
+            .map(|(_, version)| version)
+            .collect())
+    }
+
+    /// Include stable keys when the caller needs to preserve a selection.
+    pub(crate) fn ontology_revisions(
+        &self,
+        id: &StoreIdentity,
+    ) -> Result<Vec<(String, OntologyVersion)>, SettingsError> {
         self.ensure_loaded();
         self.flush()?;
         let shared = &self.inner.shared;
@@ -571,11 +583,11 @@ impl SettingsStore {
             return Ok(Vec::new());
         }
         let session = shared.open_snapshot().map_err(SettingsError::Engine)?;
-        let mut versions = model::read_versions(&session, id).map_err(SettingsError::Engine)?;
+        let mut versions = model::read_versions(&session, id)?;
         if versions.len() < MAX_ONTOLOGY_VERSIONS
             && let Some(old) = id.path_only()
         {
-            versions.extend(model::read_versions(&session, &old).map_err(SettingsError::Engine)?);
+            versions.extend(model::read_versions(&session, &old)?);
             versions.truncate(MAX_ONTOLOGY_VERSIONS);
         }
         Ok(versions)

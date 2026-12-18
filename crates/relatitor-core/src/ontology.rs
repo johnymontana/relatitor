@@ -10,7 +10,7 @@ pub mod drift;
 mod review;
 pub mod studio;
 pub mod yaml;
-pub use review::{Review, SaveError};
+pub use review::{ChangeGroups, Review, Revision, RevisionComparison, SaveError, history};
 
 use std::path::Path;
 
@@ -23,6 +23,30 @@ pub use crate::engine::ontology::{
     Neo4jType, Node, PINNED_SCHEMA_URI, Position, Problem, Property, Relationship,
     RelationshipTarget,
 };
+pub(crate) use crate::engine::ontology::{IndexMap, required_keys};
+
+/// The trimmed, case-sensitive metadata of a validated ontology document.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DocumentMetadata {
+    pub name: Option<String>,
+    pub id: Option<String>,
+    pub version: Option<String>,
+}
+
+impl Document {
+    pub fn metadata(&self) -> DocumentMetadata {
+        fn optional(text: &str) -> Option<String> {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        }
+        let model = self.model();
+        DocumentMetadata {
+            name: optional(&model.name),
+            id: optional(&model.id),
+            version: optional(&model.version),
+        }
+    }
+}
 
 const GET: &str = "CALL db.ontology.get()";
 const SET: &str = "CALL db.ontology.set($ontology)";

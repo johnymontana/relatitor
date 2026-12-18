@@ -9,14 +9,31 @@ use crate::shell::{edit::review::Proposal, tabs::ontology::TypeReview};
 use relatitor_core::{
     explore::lines::{CandidatePath, PathStep},
     fleet::{
-        clarification::{Draft, Mapping as NoteMapping, Preview, Vocabulary},
-        references::MAX_EXCERPT,
+        clarification::{Draft, Mapping as NoteMapping, Preview, Role, Vocabulary},
+        references::{MAX_EXCERPT, exact_excerpt},
     },
     result::{Value, table::cell_text},
     session::Pending,
     shell::Mode,
 };
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
+
+actions!(fleet, [UseSelection, RestoreSource]);
+
+pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), RegistryError> {
+    r.register(ActionEntry::new::<UseSelection>(
+        "fleet.use_selection",
+        "Use selection as the clarification excerpt",
+        ActionScope::Fleet,
+        MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<RestoreSource>(
+        "fleet.restore_source",
+        "Restore the clarification excerpt from the source",
+        ActionScope::Fleet,
+        MapsTo::AppOnly,
+    ))
+}
 
 pub(in crate::shell) fn problem(issue: Issue) -> &'static str {
     match issue {
@@ -36,8 +53,11 @@ pub(in crate::shell) fn problem(issue: Issue) -> &'static str {
 pub(super) struct Form {
     id: DatabaseId,
     source: RecordRef,
+    route: String,
     task: RecordRef,
     field: String,
+    source_text: Entity<TextInput>,
+    chosen: Range<usize>,
     reference: Entity<TextInput>,
     excerpt: Entity<TextInput>,
     wording: Entity<TextInput>,
@@ -53,13 +73,34 @@ enum Step {
     Draft,
     Mapping {
         vocabulary: Box<Vocabulary>,
-        link: Option<PathStep>,
+        destination: Destination,
     },
     Pending(Rc<Request>),
-    Preview {
-        preview: Box<Preview>,
-        acknowledged: bool,
+    Preview(Box<Preview>),
+}
+
+enum Destination {
+    Unavailable,
+    Existing {
+        mapping: NoteMapping,
+        picker: Option<Picker>,
     },
+    Proposal,
+}
+
+struct Picker {
+    role: Role,
+    filter: Entity<TextInput>,
+    _input: Subscription,
+}
+
+impl Destination {
+    fn existing(vocab: &Vocabulary, step: &PathStep) -> Self {
+        Self::Existing {
+            mapping: vocab.suggested(step),
+            picker: None,
+        }
+    }
 }
 
 enum Work {
@@ -74,33 +115,48 @@ struct Request {
     work: Work,
 }
 
+enum NextAction<'a> {
+    Reselect,
+    Inspect,
+    Preview(&'a NoteMapping),
+    ReviewTypes,
+    Stage(&'a Preview),
+}
+
 impl Step {
-    fn blocked(&self) -> bool {
+    fn next_action(&self) -> Option<NextAction<'_>> {
         match self {
-            Self::Pending(_) => true,
-            Self::Preview {
-                preview,
-                acknowledged,
-            } => !acknowledged && preview.duplicates().next().is_some(),
-            _ => false,
+            Self::Destination => Some(NextAction::Reselect),
+            Self::Draft => Some(NextAction::Inspect),
+            Self::Pending(_) => None,
+            Self::Mapping {
+                vocabulary,
+                destination,
+            } => match destination {
+                Destination::Unavailable => None,
+                Destination::Existing { mapping, .. } => vocabulary
+                    .validate(mapping)
+                    .ok()
+                    .map(|()| NextAction::Preview(mapping)),
+                Destination::Proposal => Some(NextAction::ReviewTypes),
+            },
+            Self::Preview(preview) => {
+                (!preview.needs_duplicate_review()).then_some(NextAction::Stage(preview))
+            }
         }
     }
 }
 
-fn first_excerpt(text: &str) -> String {
-    text.chars()
-        .skip_while(|c| c.is_whitespace())
-        .take(MAX_EXCERPT)
-        .collect()
-}
-
 impl Investigation {
     pub(super) fn compose(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
-        let (Some((source, record)), Some(task)) = (self.citation_record(), self.task_record())
-        else {
+        let (Some((source, record)), Some(route), Some(task)) = (
+            self.citation_record(),
+            self.citation_route(),
+            self.task_record(),
+        ) else {
             return;
         };
-        let field = results::wording_property(record).or_else(|| {
+        let field = record.wording_property(&[]).or_else(|| {
             record
                 .node
                 .properties
@@ -123,22 +179,47 @@ impl Investigation {
             .as_deref()
             .map(|key| format!("{context} · {} {key}", source.owner().name()))
             .unwrap_or_default();
+        let source_text = cx.new(|cx| {
+            TextInput::new(cx)
+                .multiline()
+                .read_only()
+                .placeholder("Source text")
+        });
+        let excerpt = cx.new(|cx| {
+            TextInput::new(cx)
+                .multiline()
+                .placeholder("Excerpt to copy")
+        });
+        for field in [&source_text, &excerpt] {
+            cx.observe(field, |_, _, cx| cx.notify()).detach();
+        }
         let mut input = |text: &str| cx.new(|cx| TextInput::new(cx).text_value(text));
-        self.page = Page::Clarification(Box::new(Form {
+        let mut form = Form {
             id,
             source,
+            route,
             task,
             field: field.into(),
             reference: input(&reference),
-            excerpt: input(&first_excerpt(record.text(field).unwrap())),
+            source_text,
+            chosen: 0..0,
+            excerpt,
             wording: input(""),
             step: Step::Draft,
             label: input("Clarification"),
             kind: input("CLARIFIES"),
             forward: false,
             properties: ["text", "citation", "excerpt"].map(input),
-        }));
+        };
+        form.restore_source(cx);
+        self.page = Page::Clarification(Box::new(form));
     }
+}
+
+fn selection_position(text: &str, bytes: Range<usize>) -> Option<(usize, usize)> {
+    let selected = text.get(bytes.clone())?;
+    let prefix = text.get(..bytes.start)?;
+    Some((prefix.chars().count(), selected.chars().count()))
 }
 
 impl Form {
@@ -182,20 +263,102 @@ impl Form {
         value
     }
 
+    fn restore_source(&mut self, cx: &mut Context<Shell>) {
+        let text = self.original();
+        let first = text.trim_start();
+        let start = text.len() - first.len();
+        let end = first
+            .char_indices()
+            .nth(MAX_EXCERPT)
+            .map_or(text.len(), |(i, _)| start + i);
+        self.source_text
+            .update(cx, |input, cx| input.set_verbatim(text, start..end, cx));
+        self.use_selection(cx);
+    }
+
+    fn selection(&self, cx: &App) -> Result<Range<usize>, &'static str> {
+        let input = self.source_text.read(cx);
+        let bytes = input.selection();
+        let selected = input
+            .text()
+            .get(bytes.clone())
+            .ok_or("Select a passage again.")?;
+        exact_excerpt(self.original(), bytes, selected)
+    }
+
+    fn selection_status(&self, cx: &App) -> (String, bool, bool) {
+        let input = self.source_text.read(cx);
+        let bytes = input.selection();
+        let checked = self.selection(cx);
+        let valid = checked.is_ok();
+        let (label, warn) = match selection_position(input.text(), bytes) {
+            Some((_, 0)) => (format!("0/{MAX_EXCERPT} selected"), false),
+            Some((start, count)) => (
+                format!(
+                    "Characters {}–{} · {count}/{MAX_EXCERPT} selected",
+                    start + 1,
+                    start + count
+                ),
+                !valid,
+            ),
+            None => (format!("0/{MAX_EXCERPT} selected"), true),
+        };
+        let label = match checked {
+            Err(problem) if warn => format!("{label} · {problem}"),
+            _ => label,
+        };
+        (label, valid, warn)
+    }
+
+    fn excerpt_status(&self, cx: &App) -> (String, bool) {
+        let count = self.excerpt.read(cx).text().chars().count();
+        let checked = self.excerpt_bytes(cx);
+        let hint = match &checked {
+            Ok(bytes) => {
+                let (start, _) = selection_position(self.original(), bytes.clone())
+                    .expect("exact excerpt has valid source boundaries");
+                format!(
+                    "Source characters {}–{} · Commit copies only these three fields.",
+                    start + 1,
+                    start + count
+                )
+            }
+            Err(problem) => problem.to_string(),
+        };
+        (
+            format!("{count}/{MAX_EXCERPT} characters · {hint}"),
+            checked.is_ok(),
+        )
+    }
+
+    fn use_selection(&mut self, cx: &mut Context<Shell>) {
+        if let Ok(bytes) = self.selection(cx) {
+            let text = &self.original()[bytes.clone()];
+            self.excerpt.update(cx, |input, cx| {
+                input.set_verbatim(text, text.len()..text.len(), cx)
+            });
+            self.chosen = bytes;
+        }
+    }
+
+    fn excerpt_bytes(&self, cx: &App) -> Result<Range<usize>, &'static str> {
+        exact_excerpt(
+            self.original(),
+            self.chosen.clone(),
+            self.excerpt.read(cx).text(),
+        )
+    }
+
     fn draft(&self, cx: &App) -> Result<Draft, String> {
         let wording = self.wording.read(cx).text();
         let reference = self.reference.read(cx).text();
-        let quote = self.excerpt.read(cx).text();
+        let bytes = self.excerpt_bytes(cx)?;
         if wording.trim().is_empty() || reference.trim().is_empty() {
             return Err("Enter both a clarification and a source reference.".into());
         }
         let citation = self
-            .original()
-            .find(quote)
-            .and_then(|start| {
-                self.source
-                    .citation(reference, &self.field, start..start + quote.len())
-            })
+            .source
+            .citation(reference, &self.field, bytes)
             .ok_or_else(|| {
                 format!(
                     "Keep one exact excerpt of 1–{MAX_EXCERPT} characters from the source field."
@@ -208,33 +371,92 @@ impl Form {
         })
     }
 
-    fn mapping(&self, link: Option<PathStep>, cx: &App) -> NoteMapping {
+    fn proposal(&self, cx: &App) -> NoteMapping {
         let [text, citation, excerpt] = self
             .properties
             .each_ref()
             .map(|input| input.read(cx).text().to_owned());
-        NoteMapping {
-            link: link.unwrap_or_else(|| PathStep {
+        NoteMapping::new(
+            PathStep {
                 to: self.label.read(cx).text().into(),
                 rel_type: self.kind.read(cx).text().into(),
                 forward: self.forward,
-            }),
+            },
             text,
             citation,
             excerpt,
-        }
+        )
+    }
+
+    fn show_mapping(&mut self, vocabulary: Vocabulary) {
+        let destination = vocabulary
+            .preferred_link()
+            .map_or(Destination::Unavailable, |step| {
+                Destination::existing(&vocabulary, step)
+            });
+        self.step = Step::Mapping {
+            vocabulary: Box::new(vocabulary),
+            destination,
+        };
     }
 
     fn show_preview(&mut self, preview: Box<Preview>) {
         self.task = preview.draft().task.clone();
-        self.step = Step::Preview {
-            preview,
-            acknowledged: false,
-        };
+        self.step = Step::Preview(preview);
     }
 }
 
 impl Shell {
+    pub(super) fn use_selection(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self.form()
+            && matches!(form.step, Step::Draft | Step::Destination)
+        {
+            form.use_selection(cx);
+        }
+    }
+
+    pub(super) fn restore_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = self.form()
+            && matches!(form.step, Step::Draft | Step::Destination)
+        {
+            form.restore_source(cx);
+        }
+    }
+
+    fn set_clarification_picker(&mut self, role: Option<Role>, cx: &mut Context<Self>) {
+        if let Some(form) = self.form()
+            && let Step::Mapping {
+                destination: Destination::Existing { picker, .. },
+                ..
+            } = &mut form.step
+        {
+            *picker = role.map(|role| {
+                let filter =
+                    cx.new(|cx| TextInput::new(cx).placeholder("Search string properties"));
+                let input = cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify());
+                Picker {
+                    role,
+                    filter,
+                    _input: input,
+                }
+            });
+            cx.notify();
+        }
+    }
+
+    fn choose_clarification_property(&mut self, role: Role, name: &str) {
+        if let Some(form) = self.form()
+            && let Step::Mapping {
+                vocabulary,
+                destination: Destination::Existing { mapping, picker },
+            } = &mut form.step
+            && picker.as_ref().is_some_and(|p| p.role == role)
+            && vocabulary.assign(mapping, role, name)
+        {
+            *picker = None;
+        }
+    }
+
     pub(super) fn start_clarification(&mut self, cx: &mut Context<Self>) {
         if !showing(&self.route) {
             return;
@@ -324,90 +546,85 @@ impl Shell {
         let Page::Clarification(form) = &mut tab.page else {
             return;
         };
-        if form.step.blocked() {
-            return;
-        }
-        if matches!(form.step, Step::Destination) {
-            if let Some(task) = tab.task {
-                self.open_record(task, true, cx);
-            }
-            return;
-        }
-        tab.notice = None;
-        let id = form.id;
-        let Some(session) = self
-            .route
-            .workspace()
-            .get(id)
-            .filter(|db| db.mode() == Mode::ReadOnlySnapshot)
-            .and_then(|db| db.session())
-        else {
-            tab.notice = Some(
-                "Finish any edits and open a read-only snapshot of the destination first.".into(),
-            );
+        let Some(action) = form.step.next_action() else {
             return;
         };
-        match &form.step {
-            Step::Pending(_) | Step::Destination => {}
-            Step::Preview { preview, .. } => {
+        let id = form.id;
+        let snapshot = |notice: &mut Option<String>| {
+            let session = self
+                .route
+                .workspace()
+                .get(id)
+                .filter(|db| db.mode() == Mode::ReadOnlySnapshot)
+                .and_then(|db| db.session());
+            *notice = session.is_none().then(|| {
+                "Finish any edits and open a read-only snapshot of the destination first.".into()
+            });
+            session
+        };
+        let mut prepare = || {
+            let session = snapshot(&mut tab.notice)?;
+            match form.draft(cx) {
+                Ok(draft) => Some((session, draft)),
+                Err(e) => {
+                    tab.notice = Some(e);
+                    None
+                }
+            }
+        };
+        match action {
+            NextAction::Reselect => {
+                if let Some(task) = tab.task {
+                    self.open_record(task, true, cx);
+                }
+            }
+            NextAction::Inspect => {
+                let Some((session, draft)) = prepare() else {
+                    return;
+                };
+                let read = draft.inspect(session);
+                self.read_clarification(Work::Inspect, read, Form::show_mapping, cx);
+            }
+            NextAction::Preview(mapping) => {
+                let Some((session, draft)) = prepare() else {
+                    return;
+                };
+                let read = draft.preview(session, mapping.clone());
+                self.read_clarification(
+                    Work::Preview,
+                    read,
+                    |f, preview| f.show_preview(Box::new(preview)),
+                    cx,
+                );
+            }
+            NextAction::ReviewTypes => {
+                let Some((reader, draft)) = prepare() else {
+                    return;
+                };
+                let mapping = form.proposal(cx);
+                let read = draft.inspect(reader);
+                let (request, previous) = form.begin(Work::Types);
+                self.review_clarification_types(
+                    (id, read),
+                    &draft,
+                    &mapping,
+                    move |shell, id, result, cx| {
+                        shell.finish_type_review(id, request, previous, result, cx);
+                    },
+                    cx,
+                );
+            }
+            NextAction::Stage(preview) => {
+                if snapshot(&mut tab.notice).is_none() {
+                    return;
+                }
                 let proposal = Proposal::Clarification {
-                    preview: preview.clone(),
+                    preview: Box::new(preview.clone()),
                     source: Box::new(form.source.clone()),
                     owner: form.wording.entity_id(),
                 };
                 self.activate_database(id, cx);
                 self.switch_edit(Some(proposal), cx);
-            }
-            Step::Draft | Step::Mapping { .. } => {
-                let draft = match form.draft(cx) {
-                    Ok(draft) => draft,
-                    Err(e) => {
-                        tab.notice = Some(e);
-                        return;
-                    }
-                };
-                if matches!(form.step, Step::Draft) {
-                    let read = draft.inspect(session);
-                    self.read_clarification(
-                        Work::Inspect,
-                        read,
-                        |f, vocab| {
-                            let link = vocab
-                                .links
-                                .iter()
-                                .find(|(_, properties)| properties.len() >= 3)
-                                .map(|(step, _)| step.clone());
-                            f.step = Step::Mapping {
-                                vocabulary: Box::new(vocab),
-                                link,
-                            };
-                        },
-                        cx,
-                    );
-                } else if let Step::Mapping {
-                    link: Some(link), ..
-                } = &form.step
-                {
-                    let read = draft.preview(session, form.mapping(Some(link.clone()), cx));
-                    self.read_clarification(
-                        Work::Preview,
-                        read,
-                        |f, preview| f.show_preview(Box::new(preview)),
-                        cx,
-                    );
-                } else {
-                    let mapping = form.mapping(None, cx);
-                    let (request, previous) = form.begin(Work::Types);
-                    self.review_clarification_types(
-                        id,
-                        &draft,
-                        &mapping,
-                        move |shell, id, result, cx| {
-                            shell.finish_type_review(id, request, previous, result, cx);
-                        },
-                        cx,
-                    );
-                }
             }
         }
     }

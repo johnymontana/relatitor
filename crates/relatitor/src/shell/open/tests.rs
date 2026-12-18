@@ -7,6 +7,12 @@
 //! folder, so nothing in `fixtures/out` is ever opened live or recorded. A
 //! missing fixture skips with a message unless `RELATITOR_REQUIRE_FIXTURES=1`.
 
+mod commit_receipt;
+mod guard_quit;
+mod recovery_copy;
+mod reveal_problem;
+mod vault_capability;
+
 use std::path::{Path, PathBuf};
 
 use gpui::{
@@ -34,6 +40,8 @@ fn open_shell(
         theme::init_for_tests(choice, cx);
         ui::init(cx);
         cx.bind_keys(key_bindings());
+        cx.bind_keys(crate::shell::registry().bindings_for("app.quit"));
+        cx.on_action(crate::window::quit);
     });
     let (shell, cx) = cx.add_window_view(|window, cx| {
         let mut shell = Shell::new(
@@ -159,7 +167,9 @@ fn click(selector: &'static str, cx: &mut VisualTestContext) {
 
 fn message(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
     shell.read_with(cx, |s, _| {
-        s.status_bar().message().map(|m| m.text.to_string())
+        s.status_bar()
+            .message(s.route())
+            .map(|m| m.text.to_string())
     })
 }
 
@@ -271,6 +281,40 @@ fn open_paths_opens_a_folder_and_a_file_as_snapshots(cx: &mut TestAppContext) {
         assert_eq!(recents, [folder.clone(), file.clone()]);
     });
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[gpui::test]
+fn cancelled_open_paths_and_mode_switch_cannot_reopen_a_closed_database(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let dir = scratch("cancel-opening");
+        let Some((folder, file)) = basic_copies(&dir) else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let (cancelled, live) = shell.update(cx, |s, cx| {
+            let cancelled = s.open_paths(vec![file.clone()], cx)[0];
+            s.close_database(cancelled, cx);
+            let live = s.open_paths(vec![folder.clone()], cx)[0];
+            (cancelled, live)
+        });
+        wait_until(&shell, cx, "directory snapshot opened", |s| {
+            settled(s, &[live])
+        });
+        shell.update(cx, |s, cx| {
+            assert!(s.follow_live(live, cx));
+            s.close_database(live, cx);
+        });
+        wait_until(&shell, cx, "directory snapshot closed", |s| {
+            s.workspace().is_empty()
+        });
+        redraw(&shell, cx);
+        assert_eq!(state(&shell, cancelled, cx), None);
+        assert_eq!(state(&shell, live, cx), None);
+        assert!(!drawn("cancel-open", cx));
+        shell.read_with(cx, |s, _| assert_eq!(s.recents(), &[folder]));
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
 
 #[gpui::test]
@@ -760,12 +804,13 @@ fn edit_leases_on_a_folder_and_bundle_end_on_quit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
+fn required_properties_link_to_review_and_reset_the_override_when_the_stage_changes(
     cx: &mut TestAppContext,
 ) {
     use relatitor_core::{
-        edit::Validation,
+        edit::{Change, ElementId, Target, Validation},
         result::{Map, Value},
+        session::{Params, RunOptions},
     };
     let dir = scratch("validation");
     let Some(source) = fixture("ontology.rl") else {
@@ -781,9 +826,33 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
         redraw(&shell, cx);
         click("edit-toggle", cx);
         wait_until(&shell, cx, "editing", editing);
+        let rows = shell
+            .read_with(cx, |s, _| {
+                s.workspace().get(id).unwrap().session().unwrap().run(
+                    "MATCH (p:Person) RETURN id(p) ORDER BY p.id LIMIT 1",
+                    Params::new(),
+                    RunOptions::default(),
+                )
+            })
+            .wait()
+            .unwrap();
+        let Value::Integer(person) = rows.rows[0][0] else {
+            panic!("person id")
+        };
+        let target = Target::Node(ElementId::Stored(person));
         shell.update(cx, |s, cx| {
             let stage = s.edits.stage_mut(id).unwrap();
-            stage.create_node(vec!["Unknown".into()], Map::new());
+            // Keep the offending row below the first screen of statements.
+            for _ in 0..5 {
+                stage.create_node(
+                    vec!["City".into()],
+                    Map::from([("name".into(), Value::String("Lisbon".into()))]),
+                );
+            }
+            stage.push(Change::RemoveProperty {
+                target,
+                key: "name".into(),
+            });
             stage.create_node(
                 vec!["Person".into()],
                 Map::from([("id".into(), Value::Integer(7))]),
@@ -796,8 +865,13 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
         redraw(&shell, cx);
         assert!(drawn("edit-problem", cx));
         assert!(!drawn("edit-override", cx));
+        // Inspecting a warning while another change blocks never offers an override.
+        cx.dispatch_action(crate::shell::edit::NextEditProblem);
+        cx.run_until_parked();
+        assert!(drawn("edit-show-field", cx));
+        assert!(!drawn("edit-override", cx));
         shell.update(cx, |s, cx| {
-            s.edits.stage_mut(id).unwrap().remove(1);
+            s.edits.stage_mut(id).unwrap().remove(6);
             assert!(s.edits.validation(id).is_none());
             cx.notify();
         });
@@ -807,13 +881,47 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
                 .is_some_and(|v| !v.blocked() && v.problems().len() == 1)
         });
         redraw(&shell, cx);
-        click("edit-override", cx);
+        shell.read_with(cx, |s, _| {
+            let report = s.edits.validation(id).unwrap();
+            let problem = &report.problems()[0];
+            assert_eq!(problem.index, 5);
+            assert_eq!(problem.missing_property(), Some("name"));
+        });
+        let bar = cx.debug_bounds("edit-checks").unwrap();
+        let link = cx.debug_bounds("edit-show-field").unwrap();
+        let button = cx.debug_bounds("edit-override").unwrap();
+        assert!(cx.debug_bounds("edit-problem").unwrap().right() <= link.left());
+        assert!(link.right() <= button.left() && button.right() <= bar.right());
+        click("edit-show-field", cx);
+        let marker = cx.debug_bounds("review-missing-5").unwrap();
+        let panel = cx.debug_bounds("review-panel").unwrap();
+        assert!(panel.top() <= marker.top() && marker.bottom() <= panel.bottom());
+        // Tab from Show in Review to the override, then activate on key-up.
+        cx.simulate_keystrokes("tab enter");
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+        });
+        cx.run_until_parked();
         assert!(shell.read_with(cx, |s, _| s.edits.approval(id).is_some()));
         shell.update(cx, |s, cx| {
-            let stage = s.edits.stage_mut(id).unwrap();
-            stage.clear();
-            stage.create_node(vec!["Company".into()], Map::new());
+            s.edits.stage_mut(id).unwrap().push(Change::RemoveProperty {
+                target,
+                key: "age".into(),
+            });
             assert!(s.edits.approval(id).is_none());
+            cx.notify();
+        });
+        wait_until(&shell, cx, "fresh warning", |s| {
+            s.edits.validation(id).is_some()
+        });
+        assert!(shell.read_with(cx, |s, _| s.edits.approval(id).is_none()));
+        assert!(drawn("edit-override", cx));
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().push(Change::SetProperty {
+                target,
+                key: "name".into(),
+                value: Value::String("Restored".into()),
+            });
             cx.notify();
         });
         wait_until(&shell, cx, "clean", |s| {
@@ -823,6 +931,7 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
         });
         redraw(&shell, cx);
         assert!(!drawn("edit-problem", cx));
+        assert!(!drawn("review-missing-5", cx));
         shell.update(cx, |s, cx| {
             s.edits.stage_mut(id).unwrap().clear();
             s.close_database(id, cx);
@@ -832,12 +941,166 @@ fn edit_checks_block_duplicates_and_reset_the_override_when_the_stage_changes(
     std::fs::remove_dir_all(dir).ok();
 }
 
-#[gpui::test]
-fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut TestAppContext) {
-    use crate::query_runner::POLL_INTERVAL;
+fn edit_copy(shell: &Entity<Shell>, file: &Path, cx: &mut VisualTestContext) -> DatabaseId {
+    let id = shell.update(cx, |s, cx| s.open_recent(file, cx));
+    wait_until(shell, cx, "open", |s| settled(s, &[id]));
+    shell.update(cx, |s, cx| s.toggle_edit(cx));
+    wait_until(shell, cx, "editing", editing);
+    id
+}
+
+fn wait_for_read(shell: &Entity<Shell>, cx: &mut VisualTestContext, done: impl Fn(&Shell) -> bool) {
+    for _ in 0..250 {
+        cx.executor()
+            .advance_clock(crate::query_runner::POLL_INTERVAL);
+        cx.run_until_parked();
+        if shell.read_with(cx, |s, _| done(s)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("read did not finish");
+}
+
+fn select_people(
+    shell: &Entity<Shell>,
+    id: DatabaseId,
+    last: &'static str,
+    count: usize,
+    cx: &mut VisualTestContext,
+) {
     use crate::shell::tabs::query::ResultView;
     use relatitor_core::query::RunKind;
-    use relatitor_core::shell::{DatabaseTab, ResultSlot};
+    use relatitor_core::shell::ResultSlot;
+    shell.update(cx, |s, cx| {
+        s.open_in_query(
+            id,
+            "MATCH (p:Person) RETURN p ORDER BY p.id LIMIT 5".into(),
+            Default::default(),
+            cx,
+        );
+        s.run_query(id, RunKind::Run, cx);
+    });
+    wait_for_read(shell, cx, |s| {
+        matches!(
+            s.workspace().get(id).unwrap().result(),
+            ResultSlot::Ready(_)
+        )
+    });
+    shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Table, cx));
+    redraw(shell, cx);
+    click("chip-0-0", cx);
+    let at = cx.debug_bounds(last).expect("last selected node").center();
+    cx.simulate_click(
+        at,
+        Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        shell.read_with(cx, |s, _| s
+            .workspace()
+            .get(id)
+            .unwrap()
+            .selected_elements()
+            .len()),
+        count
+    );
+}
+
+#[gpui::test]
+fn detach_impact_before_confirmation_and_in_review(cx: &mut TestAppContext) {
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    let dir = scratch("detach");
+    let path = dir.join("ontology.rl");
+    copy_store(&source, &path);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&path, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_until(&shell, cx, "editing", editing);
+        select_people(&shell, id, "chip-3-0", 4, cx);
+        let propose = |cx: &mut VisualTestContext| {
+            click("bulk-open", cx);
+            click("bulk-action-4", cx);
+            crate::shell::tests::press("tab space", cx);
+            crate::shell::tests::press("tab enter", cx);
+        };
+        propose(cx);
+        assert!(drawn("bulk-confirm", cx));
+        let unchanged = shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision());
+        click("bulk-cancel", cx);
+        assert!(!drawn("bulk-confirm", cx));
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision()),
+            unchanged
+        );
+        propose(cx);
+        assert!(drawn("bulk-confirm", cx));
+        assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        let check = |selectors: &[&'static str], cx: &mut VisualTestContext| {
+            for _ in 0..250 {
+                cx.run_until_parked();
+                if drawn(selectors[0], cx) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            for &selector in selectors {
+                let bounds = cx
+                    .debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("missing {selector}"));
+                assert!(bounds.left() >= px(0.) && bounds.right() <= px(1280.));
+                assert!(bounds.top() >= px(0.) && bounds.bottom() <= px(800.));
+            }
+        };
+        check(
+            &[
+                "bulk-impact-4-21",
+                "bulk-impact-KNOWS-13",
+                "bulk-impact-WORKS_AT-4",
+                "bulk-impact-LIVES_IN-4",
+            ],
+            cx,
+        );
+        click("bulk-confirm", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            4
+        );
+        click("review-open", cx);
+        check(
+            &[
+                "review-impact-4-21",
+                "review-impact-KNOWS-13",
+                "review-impact-WORKS_AT-4",
+                "review-impact-LIVES_IN-4",
+            ],
+            cx,
+        );
+        assert!(shell.read_with(cx, |s, _| s.edits.checkpoint_for_test(id)));
+        assert!(cx.debug_bounds("review-commit").unwrap().bottom() < px(800.));
+        click("review-remove-0", cx);
+        assert!(!drawn("review-impact-4-21", cx));
+        check(&["review-impact-3-16"], cx);
+        click("review-discard", cx);
+        click("review-discard-confirm", cx);
+        assert!(!drawn("review-impact", cx));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut TestAppContext) {
+    use relatitor_core::shell::DatabaseTab;
     let dir = scratch("bulk");
     let Some((folder, _)) = basic_copies(&dir) else {
         return;
@@ -849,49 +1112,7 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
         wait_until(&shell, cx, "open", |s| settled(s, &[id]));
         shell.update(cx, |s, cx| s.toggle_edit(cx));
         wait_until(&shell, cx, "editing", editing);
-        shell.update(cx, |s, cx| {
-            s.open_in_query(
-                id,
-                "MATCH (p:Person) RETURN p LIMIT 5".into(),
-                Default::default(),
-                cx,
-            );
-            s.run_query(id, RunKind::Run, cx);
-        });
-        for _ in 0..250 {
-            cx.executor().advance_clock(POLL_INTERVAL);
-            cx.run_until_parked();
-            if shell.read_with(cx, |s, _| {
-                matches!(
-                    s.workspace().get(id).unwrap().result(),
-                    ResultSlot::Ready(_)
-                )
-            }) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        shell.update(cx, |s, cx| s.show_result_view(id, ResultView::Table, cx));
-        redraw(&shell, cx);
-        click("chip-0-0", cx);
-        let at = cx.debug_bounds("chip-2-0").expect("third node").center();
-        cx.simulate_click(
-            at,
-            Modifiers {
-                shift: true,
-                ..Modifiers::none()
-            },
-        );
-        cx.run_until_parked();
-        assert_eq!(
-            shell.read_with(cx, |s, _| s
-                .workspace()
-                .get(id)
-                .unwrap()
-                .selected_elements()
-                .len()),
-            3
-        );
+        select_people(&shell, id, "chip-2-0", 3, cx);
         click("bulk-open", cx);
         click("bulk-name", cx);
         cx.simulate_keystrokes("r a n k");
@@ -907,6 +1128,7 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
 
         shell.update(cx, |s, cx| {
             s.select_tab(DatabaseTab::Explore, cx);
+            s.route.workspace_mut().get_mut(id).unwrap().select(None);
             s.route
                 .workspace_mut()
                 .get_mut(id)
@@ -916,7 +1138,9 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
                 .set_label("Person");
         });
         redraw(&shell, cx);
-        shell.update(cx, |s, cx| s.open_bulk(true, cx));
+        click("bulk-open", cx);
+        assert!(!drawn("bulk-stage", cx));
+        click("bulk-scope-1", cx);
         for _ in 0..250 {
             cx.run_until_parked();
             if drawn("bulk-stage", cx) {
@@ -924,11 +1148,51 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        click("bulk-name", cx);
-        cx.simulate_keystrokes("r a n k");
-        click("bulk-value", cx);
-        cx.simulate_keystrokes("b");
-        click("bulk-stage", cx);
+        let propose = |cx: &mut VisualTestContext| {
+            click("bulk-name", cx);
+            cx.simulate_keystrokes("r a n k");
+            click("bulk-value", cx);
+            cx.simulate_keystrokes("b");
+            click("bulk-stage", cx);
+        };
+        propose(cx);
+        assert!(drawn("bulk-confirm", cx));
+        let revision = shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision());
+        shell.update(cx, |s, cx| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .explore_mut()
+                .frame
+                .set_label("Company");
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("bulk-confirm", cx));
+        click("bulk-cancel", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision()),
+            revision
+        );
+        shell.update(cx, |s, cx| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .explore_mut()
+                .frame
+                .set_label("Person");
+            s.open_bulk(true, cx);
+        });
+        for _ in 0..250 {
+            cx.run_until_parked();
+            if drawn("bulk-stage", cx) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        propose(cx);
         assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
         click("bulk-confirm", cx);
         assert_eq!(
@@ -937,6 +1201,238 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
         );
         click("bulk-remove-group", cx);
         assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppContext) {
+    use crate::shell::{
+        tabs::query::ResultView,
+        tests::{focused_label, press},
+    };
+    use relatitor_core::{
+        edit::{Change, ElementId, canvas::graph_id},
+        graph::Point,
+        query::RunKind,
+        shell::{DatabaseTab, Selected, SelectedElements},
+    };
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    let dir = scratch("pending-counts");
+    let file = dir.join("graph.rl");
+    copy_store(&source, &file);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        cx.simulate_accessibility_activation();
+        let id = edit_copy(&shell, &file, cx);
+        select_people(&shell, id, "chip-1-0", 2, cx);
+        let (node, edge, caption) = shell.update(cx, |s, cx| {
+            s.show_result_view(id, ResultView::Graph, cx);
+            let stage = s.edits.stage_mut(id).unwrap();
+            let element = stage.create_node(vec!["Person".into()], Default::default());
+            let edge = stage.create_relationship(
+                ElementId::Stored(20),
+                ElementId::Stored(21),
+                "KNOWS".into(),
+                Default::default(),
+            );
+            let ElementId::Temporary(temporary) = element else {
+                unreachable!()
+            };
+            s.edits
+                .canvas_mut(id)
+                .unwrap()
+                .positions
+                .insert(temporary, Point { x: 10., y: 20. });
+            let caption = s
+                .query
+                .get(id)
+                .unwrap()
+                .views
+                .graph
+                .node_caption("20")
+                .unwrap()
+                .to_owned();
+            cx.notify();
+            (graph_id(element), graph_id(edge), caption)
+        });
+        let selected = || {
+            [
+                Selected::Node(node.clone()),
+                Selected::Relationship(edge.clone()),
+            ]
+        };
+        let select = |items: &[Selected], cx: &mut VisualTestContext| {
+            shell.update(cx, |s, cx| {
+                s.route
+                    .workspace_mut()
+                    .get_mut(id)
+                    .unwrap()
+                    .select_many(SelectedElements::from_items(items.iter().cloned()));
+                cx.notify();
+            });
+        };
+        let check_selection = |items: &[Selected], cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                assert_eq!(
+                    s.workspace().get(id).unwrap().selected_elements().items(),
+                    items
+                );
+            });
+        };
+        wait_until(&shell, cx, "checked", |s| s.edits.validation(id).is_some());
+        let check =
+            |visible: &str, label: &str, pending: &str, rows: usize, cx: &mut VisualTestContext| {
+                redraw(&shell, cx);
+                let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+                let original =
+                    format!("Original result · {rows} rows · {rows} nodes · 0 relationships");
+                for text in [visible, label, &original] {
+                    assert!(tree.contains(text), "missing {text}");
+                }
+                assert_eq!(drawn("graph-pending-counts", cx), !pending.is_empty());
+                if !pending.is_empty() {
+                    assert!(
+                        tree.contains(&format!("Pending · {pending}\"")),
+                        "{pending}"
+                    );
+                    let legend = cx.debug_bounds("graph-legend").unwrap();
+                    let counts = cx.debug_bounds("graph-pending-counts").unwrap();
+                    assert!(legend.left() <= counts.left() && counts.right() <= legend.right());
+                    assert!(counts.bottom() <= legend.bottom() && legend.right() <= px(1280.));
+                }
+                let status = cx.debug_bounds("query-status").unwrap();
+                let summary = cx.debug_bounds("query-result-summary").unwrap();
+                assert!(summary.right() <= status.right() && status.bottom() < px(800.));
+            };
+        let all = "6 nodes · 1 relationship in view";
+        let pending = "+1 Person · +1 KNOWS";
+        check(all, "Person 6", pending, 5, cx);
+        let tree = cx.update(|w, _| w.debug_a11y_tree_json().unwrap());
+        for label in ["Create node…", "Draw edge", "Connect nodes…"] {
+            assert!(tree.contains(label), "missing canvas control {label}");
+        }
+        shell.update(cx, |s, cx| {
+            s.change_preferences(
+                id,
+                |p| p.graph_style.set_colour_by("Person", Some("name".into())),
+                cx,
+            );
+        });
+        redraw(&shell, cx);
+        assert!(drawn("legend-other", cx));
+        shell.read_with(cx, |s, _| {
+            let legend = s.query.get(id).unwrap().views.graph.legend();
+            assert!(matches!(
+                legend,
+                relatitor_core::graph::style::Legend::Groups { other: 1, .. }
+            ));
+        });
+        shell.update(cx, |s, cx| {
+            s.change_preferences(id, |p| p.graph_style.set_colour_by("Person", None), cx);
+        });
+        redraw(&shell, cx);
+        select(&selected(), cx);
+        click("graph-search", cx);
+        press("tab", cx);
+        assert_eq!(focused_label(cx), "Person 6");
+        press("tab enter", cx);
+        assert_eq!(focused_label(cx), "Show Person in the graph");
+        check(
+            "0 nodes · 0 relationships in view",
+            "Person 6 · hidden",
+            pending,
+            5,
+            cx,
+        );
+        check_selection(&selected(), cx);
+        shell.read_with(cx, |s, _| {
+            assert_eq!(
+                s.query.get(id).unwrap().views.graph.node_caption("20"),
+                Some(caption.as_str())
+            );
+        });
+        press("enter", cx);
+        check(all, "Person 6", pending, 5, cx);
+        check_selection(&selected(), cx);
+        let assert_pinned = |pinned, cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                let model = s
+                    .workspace()
+                    .get(id)
+                    .unwrap()
+                    .graph(DatabaseTab::Query)
+                    .unwrap();
+                assert_eq!(model.node(&node).unwrap().pinned, pinned);
+            });
+        };
+        assert_pinned(Some(Point { x: 10., y: 20. }), cx);
+        palette_action("Unpin every node and lay the graph out again", cx);
+        assert_pinned(None, cx);
+        check_selection(&selected(), cx);
+        palette_action("Undo the last staged edit", cx);
+        check(
+            "6 nodes · 0 relationships in view",
+            "Person 6",
+            "+1 Person",
+            5,
+            cx,
+        );
+        check_selection(&[Selected::Node(node.clone())], cx);
+        palette_action("Redo the last staged edit", cx);
+        check(all, "Person 6", pending, 5, cx);
+        assert_pinned(None, cx);
+        palette_action("Remove the selected elements from the view", cx);
+        check(
+            "5 nodes · 1 relationship in view",
+            "Person 6",
+            pending,
+            5,
+            cx,
+        );
+        palette_action("Show the last result again", cx);
+        check(all, "Person 6", pending, 5, cx);
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().push(Change::DeleteNode {
+                id: ElementId::Stored(24),
+                detach: true,
+            });
+            cx.notify();
+        });
+        check(all, "Person 6", "+1 Person · −1 Person · +1 KNOWS", 5, cx);
+        shell.update(cx, |s, cx| {
+            s.open_in_query(
+                id,
+                "MATCH (p:Person) RETURN p ORDER BY p.id LIMIT 2".into(),
+                Default::default(),
+                cx,
+            );
+            s.run_query(id, RunKind::Run, cx);
+        });
+        wait_for_read(&shell, cx, |s| {
+            s.query
+                .get(id)
+                .unwrap()
+                .summary
+                .is_some_and(|summary| summary.rows == 2)
+        });
+        check(
+            "3 nodes · 1 relationship in view",
+            "Person 3",
+            pending,
+            2,
+            cx,
+        );
+        select(&selected(), cx);
+        palette_action("Discard staged changes", cx);
+        click("review-discard-confirm", cx);
+        check("2 nodes · 0 relationships in view", "Person 2", "", 2, cx);
+        check_selection(&[], cx);
         shell.update(cx, |s, cx| s.close_database(id, cx));
         wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
     }
@@ -1009,6 +1505,199 @@ fn undo_off_query_drops_the_preview_before_another_writer_lease(cx: &mut TestApp
     shell.update(cx, |s, _| s.edits.stage_mut(id).unwrap().clear());
     shell.update(cx, |s, cx| s.close_database(id, cx));
     wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn typed_diff_reviews_person_fields_and_replaces_stale_values(cx: &mut TestAppContext) {
+    use crate::shell::{edit::review::Review, tests::press};
+    use relatitor_core::{
+        edit::{Change, ElementId, Target},
+        result::Value,
+    };
+    let Some(source) = fixture("ontology.rl") else {
+        return;
+    };
+    let dir = scratch("typed-diff");
+    let file = dir.join("edits.rl");
+    copy_store(&source, &file);
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = edit_copy(&shell, &file, cx);
+        let checked = |cx: &mut VisualTestContext| {
+            wait_until(&shell, cx, "property values", |s| {
+                s.edits.validation(id).is_some()
+            });
+            redraw(&shell, cx);
+        };
+        // Person 00 in the release capture and the synthetic ontology fixture.
+        let target = Target::Node(ElementId::Stored(20));
+        let age = |value| Change::SetProperty {
+            target,
+            key: "age".into(),
+            value,
+        };
+        let script = shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.push(age(Value::String("22".into())));
+            cx.notify();
+            stage.script()
+        });
+        checked(cx);
+        cx.dispatch_action(Review);
+        cx.run_until_parked();
+        shell.read_with(cx, |s, _| {
+            let diff = s.edits.validation(id).unwrap().property_diff(0).unwrap();
+            assert!(diff.caption.contains("Person 00"));
+            assert_eq!(
+                diff.review_text(false).0,
+                r#"Net · INTEGER 22 → STRING "22""#
+            );
+        });
+        press("enter", cx);
+        let list = cx.debug_bounds("review-list").unwrap();
+        let values = cx.debug_bounds("review-diff-0").unwrap();
+        let statement = cx.debug_bounds("review-statement-0").unwrap();
+        assert!(list.top() <= values.top() && values.bottom() <= statement.top());
+        assert!(values.right() <= list.right() && list.right() <= px(1280.));
+        assert!(list.bottom() <= cx.debug_bounds("review-commit").unwrap().top());
+        assert!(cx.debug_bounds("review-commit").unwrap().bottom() < px(800.));
+        click("review-copy", cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), script);
+        shell.update(cx, |s, cx| {
+            s.edits.stage_mut(id).unwrap().push_group([
+                age(Value::String("long value ".repeat(200))),
+                Change::RemoveProperty {
+                    target,
+                    key: "name".into(),
+                },
+            ]);
+            assert!(s.edits.validation(id).is_none());
+            cx.notify();
+        });
+        checked(cx);
+        cx.dispatch_action(Review);
+        cx.run_until_parked();
+        press("home", cx);
+        assert!(drawn("review-values-0", cx));
+        press("tab tab enter", cx);
+        assert!(cx.debug_bounds("review-diff-0").unwrap().bottom() > list.bottom());
+        assert!(!drawn("review-statement-0", cx));
+        press("pagedown", cx);
+        assert!(cx.debug_bounds("review-diff-0").unwrap().top() < list.top());
+        press("end enter", cx);
+        assert!(drawn("review-diff-2", cx) && drawn("review-statement-2", cx));
+        shell.read_with(cx, |s, _| {
+            let diff = s.edits.validation(id).unwrap().property_diff(2).unwrap();
+            assert_eq!(
+                diff.review_text(false).0,
+                r#"Net · STRING "Person 00" → absent"#
+            );
+        });
+        click("review-undo", cx);
+        checked(cx);
+        assert!(drawn("review-diff-0", cx) && !drawn("review-values-0", cx));
+        assert!(!drawn("review-diff-2", cx));
+        click("review-discard", cx);
+        click("review-discard-confirm", cx);
+        assert!(!drawn("review-diff-0", cx));
+        shell.update(cx, |s, cx| {
+            assert!(s.edits.validation(id).is_none());
+            s.close_database(id, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn review_list_traverses_group_resizes_and_restores_focus(cx: &mut TestAppContext) {
+    use crate::shell::{edit::review::Review, tests::press};
+    use relatitor_core::{
+        edit::{Change, ElementId, Target},
+        result::Value,
+    };
+    let dir = scratch("review-list");
+    let Some((folder, _)) = basic_copies(&dir) else {
+        return;
+    };
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, None, &mut app);
+        let id = shell.update(cx, |s, cx| s.open_recent(&folder, cx));
+        wait_until(&shell, cx, "open", |s| settled(s, &[id]));
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_until(&shell, cx, "editing", editing);
+        let before = shell.update(cx, |s, cx| {
+            let stage = s.edits.stage_mut(id).unwrap();
+            stage.push_group((0..30).map(|i| Change::SetProperty {
+                target: Target::Node(ElementId::Stored(i)),
+                key: "score".into(),
+                value: if i == 0 {
+                    Value::String("very long block ".repeat(180))
+                } else {
+                    Value::Integer(i)
+                },
+            }));
+            cx.notify();
+            (stage.revision(), stage.group(0), stage.script())
+        });
+        wait_until(&shell, cx, "checked", |s| s.edits.validation(id).is_some());
+        redraw(&shell, cx);
+        let previous = cx.update(|w, cx| w.focused(cx).unwrap());
+        cx.dispatch_action(Review);
+        cx.run_until_parked();
+        let compact = cx.debug_bounds("review-list").unwrap();
+        assert_eq!(
+            cx.debug_bounds("review-scroll").unwrap().size.height,
+            compact.size.height
+        );
+        click("review-checkpoint", cx);
+        click("review-details-0", cx);
+        let long = cx.debug_bounds("review-statement-0").unwrap();
+        assert!(long.bottom() > compact.bottom());
+        press("pagedown", cx);
+        let shifted = cx.debug_bounds("review-statement-0").unwrap();
+        assert!(shifted.top() < long.top() && shifted.bottom() > compact.top());
+        assert!(cx.debug_bounds("review-commit").unwrap().top() >= compact.bottom());
+        press("enter", cx);
+        assert!(drawn("review-current-0", cx));
+        press("pagedown", cx);
+        assert!(!drawn("review-description-0", cx));
+        press("end", cx);
+        assert!(drawn("review-current-29", cx));
+        press("up enter", cx);
+        assert!(drawn("review-statement-28", cx));
+        click("review-resize", cx);
+        let large = cx.debug_bounds("review-list").unwrap();
+        assert!(large.size.height > compact.size.height);
+        assert!(large.bottom() <= cx.debug_bounds("review-commit").unwrap().top());
+        cx.simulate_resize(size(px(1200.), px(750.)));
+        cx.run_until_parked();
+        assert!(drawn("review-current-28", cx));
+        assert!(drawn("review-statement-28", cx));
+        click("review-resize", cx);
+        press("down enter", cx);
+        let last = cx.debug_bounds("review-statement-29").unwrap();
+        assert!(last.bottom() <= cx.debug_bounds("review-commit").unwrap().top());
+        press("pageup", cx);
+        assert!(!drawn("review-current-29", cx) && !drawn("review-current-0", cx));
+        press("home", cx);
+        assert!(drawn("review-group-0", cx) && drawn("review-current-0", cx));
+        assert!(drawn("review-remove-0", cx) && drawn("review-remove-1", cx));
+        press("escape", cx);
+        assert!(!drawn("review-list", cx));
+        assert!(cx.update(|w, _| previous.is_focused(w)));
+        shell.update(cx, |s, cx| {
+            assert!(s.edits.checkpoint_for_test(id));
+            let stage = s.edits.stage_mut(id).unwrap();
+            assert_eq!((stage.revision(), stage.group(29), stage.script()), before);
+            stage.clear();
+            s.close_database(id, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -1106,6 +1795,149 @@ fn review_rolls_back_marks_the_failed_change_and_discards_with_confirmation(
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// Choose a named action through the same search field and bindings as the user.
+fn palette_action(title: &str, cx: &mut VisualTestContext) {
+    use crate::shell::tests::press;
+
+    press(command!("k"), cx);
+    assert!(drawn("command-palette", cx));
+    cx.simulate_input(title);
+    press("enter", cx);
+    assert!(!drawn("command-palette", cx));
+}
+
+#[gpui::test]
+fn session_notices_follow_the_vault_through_fleet_and_keyboard_switches(cx: &mut TestAppContext) {
+    let Some(typed) = fixture("typed.rl") else {
+        return;
+    };
+    let dir = scratch("session-notices");
+    let vault = dir.join("notes");
+    std::fs::create_dir(&vault).unwrap();
+    std::fs::write(vault.join("Note.md"), "# Note").unwrap();
+    let file = dir.join("typed.rl");
+    copy_store(&typed, &file);
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(choice, None, &mut app);
+        let notes = shell.update(cx, |s, cx| s.open_recent(&vault, cx));
+        wait_until(&shell, cx, "vault opened", |s| settled(s, &[notes]));
+        palette_action("Enter or leave edit mode", cx);
+        assert!(drawn("vault-explanation", cx));
+        crate::shell::tests::press("escape", cx);
+        let warning = message(&shell, cx).expect("vault edit warning");
+        assert!(warning.contains("unbootstrapped"));
+        let bar = cx.debug_bounds("status-bar").unwrap();
+        assert_eq!(bar.size.width, px(1280.));
+        assert_eq!(bar.bottom(), px(800.));
+        assert!(bar.contains(&cx.debug_bounds("status-message").unwrap().center()));
+
+        palette_action("Show fleet home", cx);
+        assert!(drawn("home", cx));
+        assert!(!drawn("status-message", cx), "Fleet has no vault warning");
+        let typed = shell.update(cx, |s, cx| s.open_recent(&file, cx));
+        assert_eq!(
+            message(&shell, cx),
+            None,
+            "already gone before opening finishes"
+        );
+        wait_until(&shell, cx, "typed opened", |s| settled(s, &[typed]));
+        assert_eq!(state(&shell, typed, cx), Some(OpenState::Open));
+        assert!(!drawn("status-message", cx));
+        palette_action("Show the previous open database", cx);
+        assert_eq!(message(&shell, cx).as_ref(), Some(&warning));
+        // Leave before the next frame can draw the explanation.
+        shell.update(cx, |s, cx| {
+            s.toggle_edit(cx);
+            s.activate_database(typed, cx);
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("vault-explanation", cx));
+        assert_eq!(message(&shell, cx), None);
+        palette_action("Show the previous open database", cx);
+        assert_eq!(message(&shell, cx), Some(warning));
+        palette_action("Show the next open database", cx);
+        assert_eq!(message(&shell, cx), None);
+        assert!(!drawn("status-message", cx));
+
+        shell.update(cx, |s, cx| {
+            s.open_paths(vec![dir.join("photo.png")], cx);
+        });
+        let global = message(&shell, cx).expect("rejected path");
+        assert!(global.contains("photo.png"));
+        palette_action("Enter or leave edit mode", cx);
+        wait_until(&shell, cx, "typed editing", editing);
+        assert_eq!(message(&shell, cx).as_ref(), Some(&global));
+        palette_action("Show fleet home", cx);
+        assert_eq!(message(&shell, cx), Some(global));
+        shell.update(cx, |s, cx| {
+            s.close_database(typed, cx);
+            s.close_database(notes, cx);
+        });
+        wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[gpui::test]
+fn session_notices_route_delayed_replies_by_id_and_operation(cx: &mut TestAppContext) {
+    let Some(source) = fixture("basic.rl") else {
+        return;
+    };
+    let dir = scratch("same-name");
+    let paths = ["one", "two"].map(|name| {
+        let parent = dir.join(name);
+        std::fs::create_dir(&parent).unwrap();
+        let path = parent.join("memory.rl");
+        copy_store(&source, &path);
+        path
+    });
+    let (shell, cx) = open_shell(ThemeChoice::Light, None, cx);
+    let ids = shell.update(cx, |s, cx| s.open_paths(paths.to_vec(), cx));
+    wait_until(&shell, cx, "both opened", |s| settled(s, &ids));
+    let (a, b) = (ids[0], ids[1]);
+
+    // Complete A's operation after switching to B, without racing a worker.
+    let pending = shell.update(cx, |s, cx| {
+        s.activate_database(a, cx);
+        let pending = s.begin_notice(a, cx).unwrap();
+        s.activate_database(b, cx);
+        s.edit_warning(b, "Second", cx);
+        s.set_notice(pending, Some(StatusMessage::warning("First")), cx);
+        pending
+    });
+    assert_eq!(message(&shell, cx).as_deref(), Some("Second"));
+    click("database-menu-trigger", cx);
+    click("database-menu-row-0", cx);
+    assert_eq!(message(&shell, cx).as_deref(), Some("First"));
+    let retry = shell.update(cx, |s, cx| {
+        let retry = s.begin_notice(a, cx).unwrap();
+        s.set_notice(retry, Some(StatusMessage::warning("Retry")), cx);
+        s.set_notice(pending, None, cx);
+        retry
+    });
+    assert_eq!(message(&shell, cx).as_deref(), Some("Retry"));
+    shell.update(cx, |s, cx| s.close_database(a, cx));
+    wait_until(&shell, cx, "first closed", |s| {
+        s.workspace().get(a).is_none()
+    });
+    assert_eq!(message(&shell, cx).as_deref(), Some("Second"));
+    let reopened = shell.update(cx, |s, cx| s.open_recent(&paths[0], cx));
+    wait_until(&shell, cx, "reopened", |s| settled(s, &[reopened]));
+    assert_eq!(state(&shell, reopened, cx), Some(OpenState::Open));
+    assert_ne!(a, reopened);
+    shell.update(cx, |s, cx| {
+        s.set_notice(retry, Some(StatusMessage::warning("Closed")), cx);
+    });
+    assert_eq!(message(&shell, cx), None);
+    shell.update(cx, |s, cx| {
+        s.close_database(reopened, cx);
+        s.close_database(b, cx);
+    });
+    wait_until(&shell, cx, "closed", |s| s.workspace().is_empty());
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[gpui::test]
 fn vault_dialog_shows_full_note_text_and_explains_read_only(cx: &mut TestAppContext) {
     use relatitor_core::shell::{DatabaseTab, Selected};
@@ -1137,9 +1969,9 @@ fn vault_dialog_shows_full_note_text_and_explains_read_only(cx: &mut TestAppCont
         });
         redraw(&shell, cx);
         assert!(!drawn("mode-toggle", cx));
-        click("edit-toggle", cx);
-        wait_until(&shell, cx, "reader restored", |s| settled(s, &[id]));
-        assert!(message(&shell, cx).unwrap().contains("unbootstrapped"));
+        click("vault-why", cx);
+        assert!(drawn("vault-explanation", cx));
+        crate::shell::tests::press("escape", cx);
         let read = shell.read_with(cx, |s, _| {
             s.workspace().get(id).unwrap().session().unwrap().run(
                 "MATCH (n) RETURN id(n) LIMIT 1",

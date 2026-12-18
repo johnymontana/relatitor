@@ -2,11 +2,12 @@
 //! separate read-only snapshot. Only result columns are aligned. There is
 //! no join and node identities never cross a store boundary.
 
+mod export;
 mod stack;
-pub use stack::{Entry, Progress, Stack, Target};
+pub use stack::{Entry, Progress, Stack, Target, Totals};
 
 use std::path::Path;
-use std::sync::mpsc::TryRecvError;
+use std::sync::{Arc, mpsc::TryRecvError};
 
 use super::{
     Row,
@@ -60,7 +61,7 @@ fn validate(statement: &str, params: &Params) -> Result<(), String> {
 /// without waiting for a store. Dropping a run cancels its remaining reads.
 pub struct Across {
     reads: Reads<ResultSet>,
-    stack: Stack,
+    stack: Arc<Stack>,
     pending: usize,
 }
 
@@ -84,7 +85,7 @@ impl Across {
         .map_err(|e| format!("Could not start the query. {e}"))?;
         let mut run = Self {
             reads,
-            stack: Stack::new(targets),
+            stack: Arc::new(Stack::new(targets)),
             pending: targets.len(),
         };
         run.poll();
@@ -94,39 +95,60 @@ impl Across {
     pub fn stack(&self) -> &Stack {
         &self.stack
     }
+
+    /// Change the visible rows only. The selected data and any export
+    /// keep using the same target and data row indices.
+    pub fn toggle_group(&mut self, index: usize) {
+        Arc::make_mut(&mut self.stack).toggle_group(index);
+    }
+
+    /// Keep a completed run alive through the save dialog, even if the
+    /// editor has already started a new run. Never clone its typed rows.
+    pub fn completed(&self) -> Option<Arc<Stack>> {
+        (self.pending == 0).then(|| self.stack.clone())
+    }
+
     pub fn pending(&self) -> usize {
         self.pending
     }
 
     pub fn poll(&mut self) -> bool {
+        if self.pending == 0 {
+            return false;
+        }
+        let stack = Arc::make_mut(&mut self.stack);
         let mut changed = false;
         let before = self.pending;
         while self.pending > 0 {
             match self.reads.take() {
-                Ok(Event::Started(i)) => self.stack.reading(i),
+                Ok(Event::Started(i)) => stack.reading(i),
                 Ok(Event::Done(i, result)) => {
-                    self.stack.finish(i, result);
+                    stack.finish(i, result);
                     self.pending -= 1;
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
-                    self.stack.end_pending(SessionError::Closed);
+                    stack.end_pending(SessionError::Closed);
                     self.pending = 0;
                 }
             }
             changed = true;
         }
         if self.pending != before {
-            self.stack.align();
+            stack.align();
         }
         changed
     }
 
     pub fn stop(&mut self) {
         self.poll();
+        if self.pending == 0 {
+            return;
+        }
         self.reads.cancel();
-        self.stack.end_pending(SessionError::Cancelled);
-        self.stack.align();
+        let stack = Arc::make_mut(&mut self.stack);
+        stack.end_pending(SessionError::Cancelled);
+        stack.align();
         self.pending = 0;
     }
 }

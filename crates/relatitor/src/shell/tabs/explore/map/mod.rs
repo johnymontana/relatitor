@@ -36,6 +36,8 @@
 
 mod bar;
 mod brush;
+mod coordinates;
+mod drawing;
 mod lines;
 mod load;
 mod matches;
@@ -68,9 +70,11 @@ use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, R
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::empty_state::EmptyState;
-use crate::ui::map::overlay::{Dot, OverlayColour, OverlayLayer, OverlayShape};
 use crate::ui::map::{MapEvent, MapTool, MapView, REGION_LAYER};
 use crate::ui::progress::InlineProgress;
+#[cfg(test)]
+use drawing::dots;
+use drawing::draw;
 use relatitor_core::basemap::regions::Level;
 
 /// The id of the dots' overlay layer.
@@ -247,6 +251,7 @@ pub enum MapPopover {
     Weight,
     Lines,
     Dates,
+    Coordinates,
 }
 
 /// The Map lens of one database.
@@ -255,6 +260,7 @@ pub struct MapLens {
     pub(super) state: MapLensState,
     shade: Option<Level>,
     matches: matches::Matches,
+    coordinates: Option<coordinates::Coordinates>,
     runner: Entity<QueryRunner<MapPoints>>,
     load: load::PlacesLoad,
     /// Bumped when the plotted places change, so the overlays are built again.
@@ -295,6 +301,7 @@ impl MapLens {
             state: MapLensState::default(),
             shade: None,
             matches: Default::default(),
+            coordinates: None,
             runner,
             load: load::PlacesLoad::Starting { previous: None },
             generation: 0,
@@ -393,72 +400,6 @@ fn selected_node(shell: &Shell, id: DatabaseId) -> Option<String> {
     }
 }
 
-/// The dots of `places`: sized by weight, faded outside the filter, the
-/// selected node's with the selection ring.
-pub fn dots(places: &[Place], selected: Option<&str>) -> Vec<Dot> {
-    let max = max_weight(places);
-    places
-        .iter()
-        .map(|place| Dot {
-            at: place.at,
-            area: false,
-            radius: dot_radius(place.weight, max),
-            faded: !place.in_filter,
-            selected: selected == Some(place.id.as_str()),
-        })
-        .collect()
-}
-
-/// Builds the dots again when the load or the selection changed.
-fn draw(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let selected = selected_node(shell, id);
-    let label = state::point_choice(shell, id).map(|(label, _)| label);
-    let slot = label.as_deref().map_or(0, |l| dot_slot(shell, id, l));
-    let Some(lens) = shell.explore.get_mut(id).map(|tab| &mut tab.map) else {
-        return;
-    };
-    if let Some(db) = shell.route.workspace().get(id)
-        && let relatitor_core::shell::PreferencesState::Loaded(prefs) = db.preferences()
-        && lens.matches.off != prefs.place_dots
-    {
-        lens.matches.off.clone_from(&prefs.place_dots);
-        lens.drawn = None;
-        cx.notify();
-    }
-    let now = (lens.generation, selected.clone(), lens.lines.generation);
-    if lens.drawn.as_ref() == Some(&now) {
-        return;
-    }
-    lens.drawn = Some(now);
-    let highlights = matches::update(lens, selected.as_deref(), slot);
-    let shading = lens.points().and_then(|p| p.shading.clone());
-    let layers = if lens.places().is_empty() {
-        Vec::new()
-    } else {
-        let (mut layers, over) = lines::layers(&lens.lines, &lens.matches);
-        if lens.shade.is_none() {
-            let mut markers = dots(lens.places(), selected.as_deref());
-            for (place, dot) in lens.places().iter().zip(&mut markers) {
-                if let Some(label) = lens.matches.label(&place.id) {
-                    dot.area = true;
-                    dot.at = label;
-                    dot.radius = 9.;
-                }
-            }
-            layers.push(OverlayLayer::new(
-                PLACES_LAYER,
-                OverlayShape::Dots(markers),
-                OverlayColour::LabelSlot(slot),
-            ));
-            layers.extend(over);
-        }
-        layers
-    };
-    lens.view.update(cx, |map, cx| {
-        map.set_layers(layers, shading, highlights, cx)
-    });
-}
-
 /// The map's pointer events: hover shows a tooltip, a click selects.
 fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Context<Shell>) {
     match event {
@@ -477,7 +418,13 @@ fn map_event(shell: &mut Shell, id: DatabaseId, event: &MapEvent, cx: &mut Conte
             cx.notify();
         }
         MapEvent::Click(Some((layer, at))) if layer.as_ref() == PLACES_LAYER => {
-            shell.select_map_place(id, *at, cx);
+            if let Some(place) = shell
+                .explore
+                .get(id)
+                .and_then(|tab| tab.map.places().get(*at))
+            {
+                shell.select_map_place(id, place.id.clone(), cx);
+            }
         }
         MapEvent::Click(Some((layer, at))) if layer.as_ref() == lines::LINES_LAYER => {
             shell.click_map_line(id, *at, cx);
@@ -549,6 +496,7 @@ pub(super) fn render(
             popover: lens.popover,
             slot,
             tool: lens.view.read(cx).tool(),
+            coordinates: lens.coordinates.as_ref(),
             shade: lens.shade,
             has_area: shown.as_ref().is_some_and(|(f, _)| f.area.is_some()),
             lines: lines::LinesPill::of(shell, id),
@@ -585,6 +533,7 @@ pub(super) fn render(
         selected.as_deref(),
         filter.area.as_ref(),
         &theme,
+        window,
         cx,
     );
     column(
@@ -824,19 +773,22 @@ impl Shell {
         self.explore.get(id).map(|tab| tab.map.view.clone())
     }
 
-    /// Selects the node of the `at`-th place, heaviest first, as a click on
-    /// its dot does. Returns its id.
+    /// Selects a place by its node id while it is still on the map.
     pub(crate) fn select_map_place(
         &mut self,
         id: DatabaseId,
-        at: usize,
+        node: String,
         cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let node = self.explore.get(id)?.map.places().get(at)?.id.clone();
-        let db = self.route.workspace_mut().get_mut(id)?;
-        db.select(Some(Selected::Node(node.clone())));
-        cx.notify();
-        Some(node)
+    ) {
+        if self
+            .explore
+            .get(id)
+            .is_some_and(|tab| tab.map.places().iter().any(|p| p.id == node))
+            && let Some(db) = self.route.workspace_mut().get_mut(id)
+        {
+            db.select(Some(Selected::Node(node)));
+            cx.notify();
+        }
     }
 
     /// Shows `label`'s point `property` on the map. The shared filter takes
@@ -931,8 +883,11 @@ impl Shell {
     /// Sets what a press-drag on the Map lens of `id` does.
     pub(crate) fn set_map_tool(&mut self, id: DatabaseId, tool: MapTool, cx: &mut Context<Self>) {
         if let Some(lens) = self.map_lens_mut(id) {
-            let view = lens.view.clone();
-            view.update(cx, |map, cx| map.set_tool(tool, cx));
+            if lens.view.read(cx).tool() != tool {
+                lens.popover = None;
+                lens.coordinates = coordinates::Coordinates::new(id, tool, cx);
+            }
+            lens.view.update(cx, |map, cx| map.set_tool(tool, cx));
         }
         cx.notify();
     }

@@ -95,6 +95,16 @@ pub fn schema_patterns(result: &ResultSet) -> Result<Vec<SchemaPattern>, Session
     Ok(patterns.into_iter().collect())
 }
 
+/// The observed endpoint pairs for the Overview cache shared with Ask.
+/// A synthesized pair would suggest questions about links that never occur.
+pub fn load_observed_patterns(
+    session: &Session,
+    options: RunOptions,
+) -> Pending<Vec<SchemaPattern>> {
+    let options = options.as_background();
+    session.submit(move |engine, cancel| observed_patterns(engine, &options, cancel))
+}
+
 /// The schema's patterns from an open session, in one job on the session's
 /// thread. Returns at once. Runs with the catalog's options: the caller's
 /// safe mode, no row limit, a timeout always (ADR-0048), the data namespace.

@@ -51,6 +51,8 @@ pub mod settings;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod shell;
 #[cfg(not(target_arch = "wasm32"))]
+mod store;
+#[cfg(not(target_arch = "wasm32"))]
 mod vault;
 pub mod vectors;
 

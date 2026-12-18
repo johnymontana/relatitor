@@ -8,9 +8,9 @@
 //!   [`start`] sends it to a session; [`check`] first reports any `$name` the
 //!   statement uses that has no value, so nothing is sent.
 //! - [`QueryResult`] and [`QueryFailure`] are what the app keeps of a
-//!   statement that ended, with how long it took. The workspace holds the last
-//!   one in `OpenDatabase::result()` (`crate::shell::ResultSlot`), and the
-//!   result views and the history read it from there.
+//!   statement that ended, with how long it took. The views and Pin share
+//!   `OpenDatabase::result()`. A failed rerun updates only
+//!   `OpenDatabase::query_failure()`.
 //! - [`QueryGuardrails`] are the toolbar's pills: a timeout that is always on,
 //!   a row limit that is a display limit ("Show first N rows"), and the
 //!   namespace (ADR-0031, ADR-0048). Safe mode is the session's own
@@ -46,14 +46,18 @@ pub use guardrails::{
     ROW_LIMIT_PRESETS, RowLimit, TIMEOUT_PRESETS, duration_text, parse_row_limit, parse_timeout,
     row_limit_label, timeout_label,
 };
-pub(crate) use params::from_json;
 pub use params::{
     ParamDiagnostic, ParamError, ParamKind, ParamRow, missing_parameters, param_row,
     parameter_names, params_from_rows, parse_param,
 };
-pub use request::{QueryFailure, QueryOutput, QueryRequest, QueryResult, RunKind};
+pub(crate) use params::{from_json, to_json};
+pub use request::{
+    EditorDifference, QueryFailure, QueryOutput, QueryRequest, QueryResult, RunKind,
+};
 pub use run::{MissingParameters, check, start};
-pub use summary::{ResultSummary, plan_line, status_line, took_text, truncation_note};
+pub use summary::{
+    ResultSummary, plan_line, status_line, took_text, truncation_note, truncation_note_for_rows,
+};
 
 #[cfg(test)]
 mod tests;
