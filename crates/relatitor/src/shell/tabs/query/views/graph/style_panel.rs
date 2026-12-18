@@ -24,9 +24,10 @@
 
 use gpui::{AnyElement, Context, ElementId, Rgba, SharedString, div, prelude::*, px};
 use relatitor_core::catalog::PropertyEntry;
+use relatitor_core::fleet::compose;
 use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::style::{
-    MAX_NODE_SIZE, MAX_REL_WIDTH, MIN_NODE_SIZE, MIN_REL_WIDTH, STATUS, fixed_node_size,
+    MAX_NODE_SIZE, MAX_REL_WIDTH, MIN_NODE_SIZE, MIN_REL_WIDTH, colours_by_status, fixed_node_size,
     fixed_rel_width, is_number_property, short_number,
 };
 use relatitor_core::settings::{ColourSlot, DatabasePreferences};
@@ -250,8 +251,23 @@ fn panel(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shell>) 
         })
         .collect();
     let mut body = base;
-    if catalog.as_ref().is_some_and(composed_catalog) {
-        body = body.child(colouring_row(&prefs, id, theme, cx));
+    let names = || {
+        catalog
+            .iter()
+            .flat_map(|c| c.labels.iter())
+            .flat_map(|l| l.properties.iter().map(|p| p.name.as_str()))
+    };
+    if compose::is_composed(names()) {
+        let choice = shell
+            .query
+            .get(id)
+            .and_then(|t| t.views.graph.exploration().status_colouring());
+        body = body.child(colouring_row(
+            colours_by_status(choice, names()),
+            id,
+            theme,
+            cx,
+        ));
     }
     let mut body = body.child(div().flex().flex_wrap().gap(px(4.)).children(target_chips));
 
@@ -289,22 +305,13 @@ fn panel(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shell>) 
     body.into_any_element()
 }
 
-/// Whether the catalog is a composed graph's: its nodes carry `rt_status`.
-fn composed_catalog(catalog: &relatitor_core::catalog::Catalog) -> bool {
-    catalog
-        .labels
-        .iter()
-        .any(|l| l.properties.iter().any(|p| p.name == STATUS))
-}
-
 /// A composed graph's choice between colouring by status and by label.
 fn colouring_row(
-    prefs: &DatabasePreferences,
+    by_status: bool,
     id: DatabaseId,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let by_status = prefs.graph_style.status_colouring.unwrap_or(true);
     let chips = [("Status", true), ("Labels", false)]
         .into_iter()
         .map(|(text, status)| {
@@ -316,11 +323,7 @@ fn colouring_row(
             )
             .debug_selector(move || format!("style-colouring-{text}"))
             .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.change_preferences(
-                    id,
-                    move |p| p.graph_style.status_colouring = Some(status),
-                    cx,
-                );
+                shell.set_status_colouring(id, status, cx);
             }))
             .into_any_element()
         })

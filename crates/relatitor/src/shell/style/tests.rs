@@ -577,9 +577,7 @@ fn a_composed_session_starts_coloured_by_status_and_an_ordinary_one_by_label(
     assert_eq!(chips.iter().map(|c| c.count).sum::<usize>(), 3);
 
     // The Style panel's choice switches to label colours.
-    shell.update(cx, |s, cx| {
-        s.change_preferences(id, |p| p.graph_style.status_colouring = Some(false), cx)
-    });
+    shell.update(cx, |s, cx| s.set_status_colouring(id, false, cx));
     cx.run_until_parked();
     assert!(matches!(legend(&shell, id, cx), Legend::Labels(_)));
 

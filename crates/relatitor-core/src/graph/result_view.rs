@@ -124,11 +124,17 @@ pub struct ResultGraph {
 /// property. With none, as before the preferences are loaded or with no
 /// settings store, labels take slots by node count in this result.
 pub fn result_graph(rows: &ResultSet, prefs: Option<&DatabasePreferences>) -> ResultGraph {
-    graph_of(&rows.graph(), prefs)
+    graph_of(&rows.graph(), prefs, None)
 }
 
 /// The graph of the elements in `graph`. See [`result_graph`].
-pub fn graph_of(graph: &result::Graph, prefs: Option<&DatabasePreferences>) -> ResultGraph {
+/// `status_colouring` is the session's choice of colouring a composed graph
+/// by status or by label ([`style::colours_by_status`]).
+pub fn graph_of(
+    graph: &result::Graph,
+    prefs: Option<&DatabasePreferences>,
+    status_colouring: Option<bool>,
+) -> ResultGraph {
     let mut model = match prefs {
         Some(prefs) => {
             GraphModel::from_result_with(graph, LabelSlots::from_colours(&prefs.label_colours))
@@ -171,10 +177,14 @@ pub fn graph_of(graph: &result::Graph, prefs: Option<&DatabasePreferences>) -> R
             .expect("every node changed is in the model");
     }
     let colour_by = prefs.and_then(|p| style::apply_style(&mut model, graph, &p.graph_style));
-    // A composed graph starts coloured by status; the style can say otherwise.
-    let by_status = prefs
-        .and_then(|p| p.graph_style.status_colouring)
-        .unwrap_or_else(|| style::is_composed(graph));
+    // A composed graph starts coloured by status; the session can say otherwise.
+    let by_status = style::colours_by_status(
+        status_colouring,
+        graph
+            .nodes
+            .iter()
+            .flat_map(|n| n.properties.keys().map(String::as_str)),
+    );
     let legend = if by_status {
         style::apply_status(&mut model, graph);
         style::status_legend(&model)

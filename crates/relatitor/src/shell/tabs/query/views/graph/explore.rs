@@ -508,6 +508,20 @@ impl Shell {
         refresh(self, id, cx);
     }
 
+    /// Colours database `id`'s Query graph by status or by label, for this
+    /// session only.
+    pub(in crate::shell) fn set_status_colouring(
+        &mut self,
+        id: DatabaseId,
+        by_status: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.views.graph.exploration.set_status_colouring(by_status);
+        }
+        refresh(self, id, cx);
+    }
+
     /// Shows only what the store with `letter` contributed to composed
     /// database `id`'s Query graph, or every store with None.
     pub(in crate::shell) fn set_store_filter(

@@ -370,10 +370,6 @@ impl FromIterator<(String, ColourSlot)> for LabelColours {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GraphStyle {
-    /// Colour a composed graph by `rt_status` (`true`) or by label (`false`).
-    /// `None` takes the default: status for a composed graph. Kept for the
-    /// session only, not saved.
-    pub status_colouring: Option<bool>,
     /// Style per node label.
     pub labels: BTreeMap<String, LabelStyle>,
     /// Style per relationship type.

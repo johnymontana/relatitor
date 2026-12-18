@@ -42,8 +42,14 @@ use merge::{Rules, StoreData, StoreNode, StoreRel};
 /// one is not composed.
 pub const RESERVED: [&str; 3] = [SOURCES, STATUS, CONFLICTS];
 pub const SOURCES: &str = "rt_sources";
-pub const STATUS: &str = crate::graph::style::STATUS;
+pub const STATUS: &str = "rt_status";
 pub const CONFLICTS: &str = "rt_conflicts";
+
+/// Whether a database is composed: some node or relationship property of
+/// its schema, catalog or result is named one of [`RESERVED`].
+pub fn is_composed<'a>(property_names: impl IntoIterator<Item = &'a str>) -> bool {
+    property_names.into_iter().any(|n| RESERVED.contains(&n))
+}
 /// Composing and opening stay within a few seconds up to this many nodes
 /// per store (measured for v1). A larger store needs chosen labels.
 pub const NODE_CAP_PER_STORE: u64 = 60_000;
