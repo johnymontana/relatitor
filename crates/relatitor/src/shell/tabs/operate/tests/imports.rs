@@ -103,6 +103,23 @@ fn import_columns_edits_both_views_and_requires_a_new_check(cx: &mut TestAppCont
         click("import-type-1", cx);
         press("down down enter", cx);
         assert_eq!(header(cx), "id:ID(Project),name:string");
+        click("import-skip-1", cx);
+        assert_eq!(header(cx), "id:ID(Project),:IGNORE");
+        click("import-header", cx);
+        press("home", cx);
+        cx.simulate_input("project_");
+        cx.run_until_parked();
+        click("import-skip-1", cx);
+        assert_eq!(header(cx), "project_id:ID(Project),name:string");
+        click("import-header", cx);
+        replace("key:ID(Team),:IGNORE", cx);
+        click("import-skip-1", cx);
+        assert_eq!(header(cx), "key:ID(Team),name");
+        click("import-header", cx);
+        replace("key:ID(Team),:LABEL(Team)", cx);
+        assert!(drawn("import-error-1", cx));
+        assert!(!drawn("import-type-1", cx));
+        assert!(!drawn("import-run", cx));
         assert!(!target.exists());
         shell.update(cx, |s, cx| {
             import::start(s, id, true, cx);

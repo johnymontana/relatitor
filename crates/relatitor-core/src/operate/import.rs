@@ -108,20 +108,33 @@ impl Source {
     pub fn columns(&self) -> &[String] {
         &self.names
     }
+    pub fn suggests_relationships(&self) -> bool {
+        self.has_role(columns::START_ID)
+    }
+
+    fn has_role(&self, token: &str) -> bool {
+        let marker = format!(":{token}");
+        self.names
+            .iter()
+            .any(|name| name.to_ascii_uppercase().contains(&marker))
+    }
+
     pub fn suggest(&self, relationships: bool) -> String {
         let mut names = self.names.clone();
-        if !names.iter().any(|n| {
-            n.to_ascii_uppercase().contains(":ID") || n.to_ascii_uppercase().contains(":START_ID")
-        }) {
+        if !self.has_role(columns::ID) && !self.suggests_relationships() {
             if relationships && names.len() >= 2 {
-                names[0] = ":START_ID".into();
-                names[1] = ":END_ID".into();
+                names[0] = format!(":{}", columns::START_ID);
+                names[1] = format!(":{}", columns::END_ID);
             } else if !relationships {
                 let key = names
                     .iter()
                     .position(|n| n.eq_ignore_ascii_case("id"))
                     .unwrap_or(0);
-                names[key] = format!("{}:ID", names[key].split(':').next().unwrap_or_default());
+                names[key] = format!(
+                    "{}:{}",
+                    names[key].split(':').next().unwrap_or_default(),
+                    columns::ID
+                );
             }
         }
         columns::record(names)

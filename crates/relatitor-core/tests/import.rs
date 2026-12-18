@@ -1,6 +1,6 @@
 use relatitor_core::{
     cli::{CliCommand, CliError, CliOutput, CliRunner, CliStatus, SystemCli},
-    operate::import::{ColumnSpec, Mapping, Plan, Source},
+    operate::import::{ColumnRole, ColumnSpec, Mapping, Plan, Source},
 };
 use std::{
     fs,
@@ -229,7 +229,7 @@ fn import_columns_checks_and_imports_two_projects_without_header_syntax() {
     fs::write(&path, "id,name\n1,\"Blue, green\"\n2,Pear\n").unwrap();
     let source = Source::inspect(&path).unwrap();
     let mut columns = source.parse_header(&source.suggest(false)).unwrap();
-    columns[1].kind = "string".into();
+    columns[1].role = ColumnRole::Property("string".into());
     assert!(source.problems(&columns, false).iter().all(Option::is_none));
     let target = tmp.path().join("new.rl");
     let checked = Plan {
