@@ -14,7 +14,7 @@ use crate::{
         LABEL_SLOTS,
         style::{GroupChip, colour_groups},
     },
-    inspect::similar::{MAX_NEIGHBOURS, SimilarHit},
+    inspect::similar::{MAX_NEIGHBOURS, SimilarHit, SimilarSearch},
     query::QueryRequest,
     result::{
         Map, ResultSet, Value, group_thousands,
@@ -153,9 +153,33 @@ pub const SHOW_NODES: &str = "MATCH (n) WHERE id(n) IN $ids RETURN n LIMIT $limi
 pub const SHOW_RANKED: &str = "UNWIND $selection.hits AS hit MATCH (node) WHERE id(node) = hit.id \
 RETURN hit.rank AS rank, hit.score AS score, node ORDER BY rank LIMIT $limit";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RankingColumns {
+    rank: &'static str,
+    score: &'static str,
+    node: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RankedOrigin {
+    pub search: SimilarSearch,
+    pub caption: String,
+    columns: RankingColumns,
+}
+
+#[derive(Clone)]
+pub struct RankedSelection {
+    pub params: Params,
+    pub origin: RankedOrigin,
+}
+
 /// Preserve the index's order (including ties) and exact scores. Only the
 /// node ids need a fresh read. Never forward a search vector or prompt.
-pub fn ranked_neighbours(hits: &[SimilarHit], source: String) -> Params {
+pub fn ranked_neighbours(
+    hits: &[SimilarHit],
+    search: SimilarSearch,
+    caption: String,
+) -> RankedSelection {
     let hits: Vec<_> = hits
         .iter()
         .take(MAX_NEIGHBOURS)
@@ -168,37 +192,35 @@ pub fn ranked_neighbours(hits: &[SimilarHit], source: String) -> Params {
             ]))
         })
         .collect();
-    Params::from([
-        ("limit".into(), Value::Integer(hits.len() as i64)),
-        (
-            "selection".into(),
-            Value::Map(Map::from([
-                ("hits".into(), Value::List(hits)),
-                ("source".into(), Value::String(source)),
-            ])),
-        ),
-    ])
-}
-
-/// Read the provenance from the request that produced the rows, even if
-/// the user has since changed the editor or the selection in Explore.
-pub fn ranked_source(request: &QueryRequest) -> Option<&str> {
-    if request.statement == SHOW_RANKED
-        && let Some(Value::Map(selection)) = request.params.get("selection")
-        && let Some(Value::String(source)) = selection.get("source")
-    {
-        Some(source)
-    } else {
-        None
+    RankedSelection {
+        params: Params::from([
+            ("limit".into(), Value::Integer(hits.len() as i64)),
+            (
+                "selection".into(),
+                Value::Map(Map::from([("hits".into(), Value::List(hits))])),
+            ),
+        ]),
+        origin: RankedOrigin {
+            search,
+            caption,
+            columns: RankingColumns {
+                rank: "rank",
+                score: "score",
+                node: "node",
+            },
+        },
     }
 }
 
-/// Only this projection gives the score alias its special display role.
-/// Resolve the alias against the returned columns, regardless of their order.
+/// Resolve the projected roles against the returned columns, regardless of
+/// their order. Ordinary requests have no ranked roles.
 pub fn ranked_table(request: &QueryRequest, rows: &ResultSet) -> Option<RankedTable> {
+    let origin = request.ranked_origin.as_ref()?;
+    rows.column_index(origin.columns.rank)?;
+    rows.column_index(origin.columns.node)?;
     Some(RankedTable {
-        source: ranked_source(request)?.to_owned(),
-        score_column: rows.column_index("score"),
+        source: origin.caption.clone(),
+        score_column: Some(rows.column_index(origin.columns.score)?),
     })
 }
 
@@ -431,8 +453,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ranked_neighbours_cap_hits_and_only_identify_the_ranked_read() {
-        use crate::{query::RunKind, result::Node};
+    fn ranked_neighbours_cap_hits() {
+        use crate::{inspect::similar::SimilarSource, result::Node};
         let hit = SimilarHit {
             node: Node {
                 id: 1,
@@ -441,24 +463,25 @@ mod tests {
             },
             score: 0.5,
         };
-        let mut request = QueryRequest {
-            statement: SHOW_RANKED.into(),
-            params: ranked_neighbours(&vec![hit; MAX_NEIGHBOURS + 1], "Search by meaning".into()),
-            kind: RunKind::Run,
-            options: RunOptions::default(),
-        };
+        let ranked = ranked_neighbours(
+            &vec![hit; MAX_NEIGHBOURS + 1],
+            SimilarSearch {
+                index: "item_embedding".into(),
+                source: SimilarSource::Meaning,
+            },
+            "Search by meaning".into(),
+        );
         assert_eq!(
-            request.params["limit"],
+            ranked.params["limit"],
             Value::Integer(MAX_NEIGHBOURS as i64)
         );
-        assert_eq!(ranked_source(&request), Some("Search by meaning"));
-        request.statement = SHOW_TABLE.into();
-        assert_eq!(ranked_source(&request), None);
     }
 
     #[test]
     fn ranked_neighbours_keep_ties_and_full_scores_in_safe_mode() {
-        use crate::{engine::RelateEngine, result::Node, session::Location};
+        use crate::{
+            engine::RelateEngine, inspect::similar::SimilarSource, result::Node, session::Location,
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("items.rl");
         let writer = Session::create_writer(&RelateEngine, &path, false).unwrap();
@@ -481,11 +504,19 @@ mod tests {
                 },
                 score,
             });
-        let params = ranked_neighbours(&hits, "Item 18".into());
-        assert_eq!(params["limit"], Value::Integer(3));
-        let request = QueryRequest {
+        let selection = ranked_neighbours(
+            &hits,
+            SimilarSearch {
+                index: "item_embedding".into(),
+                source: SimilarSource::Node(18),
+            },
+            "Item 18".into(),
+        );
+        assert_eq!(selection.params["limit"], Value::Integer(3));
+        let mut request = QueryRequest {
             statement: SHOW_RANKED.into(),
-            params,
+            params: selection.params,
+            ranked_origin: Some(selection.origin),
             kind: crate::query::RunKind::Run,
             options: RunOptions::default(),
         };
@@ -496,6 +527,8 @@ mod tests {
         let ranked = ranked_table(&request, &result).unwrap();
         assert_eq!(ranked.source, "Item 18");
         assert_eq!(ranked.score_column, Some(1));
+        request.ranked_origin = None;
+        assert!(ranked_table(&request, &result).is_none());
         assert_eq!(result.rows.len(), hits.len());
         for (i, hit) in hits.iter().enumerate() {
             assert_eq!(

@@ -234,6 +234,7 @@ pub fn check_request(statement: String, params: Params, options: RunOptions) -> 
         statement,
         params,
         kind: RunKind::Explain,
+        ranked_origin: None,
         options,
     }
 }

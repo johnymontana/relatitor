@@ -2,7 +2,9 @@
 use super::super::tests::{click, copy_of, drawn, open_explore, open_shell, settle};
 use super::*;
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
-use relatitor_core::settings::ThemeChoice;
+use relatitor_core::{
+    inspect::similar::SimilarSearch, result::Value, session::Params, settings::ThemeChoice,
+};
 
 #[gpui::test]
 fn vectors_dark(cx: &mut TestAppContext) {
@@ -229,6 +231,23 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
         );
         assert_eq!(crate::shell::inspector::caption(&hits[0].node), "Item 08");
         assert_eq!(similar::score_text(hits[0].score), "0.765");
+        // The query already ran. Display and selection must use the submitted
+        // search metadata even if the copy of the engine parameters differs.
+        shell.update(cx, |s, _| {
+            let search = s
+                .vector_view_mut(id)
+                .unwrap()
+                .neighbours
+                .request
+                .as_mut()
+                .unwrap();
+            assert_eq!(search.search.index, "item_embedding");
+            assert_eq!(search.search.source, SimilarSource::Node(18));
+            search
+                .params
+                .insert("index".into(), Value::String("other_index".into()));
+            search.params.insert("id".into(), Value::Integer(7));
+        });
         click("vectors-fit", cx);
         press("tab tab tab tab tab", cx);
         assert_eq!(focused_label(cx), "Select neighbours");
@@ -287,6 +306,9 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             };
             assert_eq!(s.query.get(id).unwrap().view, ResultView::Table);
             assert_eq!(result.request.statement, scatter::SHOW_RANKED);
+            let origin = result.request.ranked_origin.as_ref().unwrap();
+            assert_eq!(origin.search.index, "item_embedding");
+            assert_eq!(origin.search.source, SimilarSource::Node(18));
             assert_eq!(result.request.params["limit"], Value::Integer(10));
             check_rows(result.output.rows().unwrap());
             (
@@ -335,21 +357,72 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             let tab = s.query.get(id).unwrap();
             assert_eq!(tab.view, ResultView::Graph);
             assert_eq!(tab.summary.as_ref().unwrap().nodes, 10);
+            let submitted = tab.last_request.as_ref().unwrap();
+            assert_eq!(submitted.statement, scatter::SHOW_NODES);
+            assert!(submitted.ranked_origin.is_none());
+        });
+
+        // Even the same statement with the old source parameter shape is
+        // ordinary when submitted from the editor.
+        let mut params = request.params.clone();
+        let Value::Map(selection) = params.get_mut("selection").unwrap() else {
+            panic!("the generated selection contains a map");
+        };
+        selection.insert("source".into(), Value::String("Untrusted caption".into()));
+        shell.update(cx, |s, cx| {
+            s.open_in_query(id, request.statement.clone(), params, cx);
+            s.run_query(id, RunKind::Run, cx);
+        });
+        settle(
+            &shell,
+            cx,
+            "ordinary query with identical Cypher",
+            |s, cx| s.query.get(id).is_some_and(|tab| !tab.is_busy(cx)),
+        );
+        let check_ordinary = |s: &Shell, _: &gpui::App| {
+            let tab = s.query.get(id).unwrap();
+            assert_eq!(tab.view, ResultView::Graph);
+            assert_eq!(tab.summary.as_ref().unwrap().nodes, 10);
+            assert!(tab.last_request.as_ref().unwrap().ranked_origin.is_none());
+            let pin = tab.history.pins.first().unwrap();
+            assert_eq!(pin.request, request);
+            check_rows(&pin.result);
+        };
+        shell.read_with(cx, check_ordinary);
+        assert!(!drawn("neighbour-source", cx));
+
+        let edited = format!("{}\n// Rerun from the editor", request.statement);
+        shell.update(cx, |s, cx| {
+            let editor = s.query.get(id).unwrap().editor.clone();
+            editor.update(cx, |editor, cx| editor.set_text_at_start(&edited, cx));
+            s.run_query(id, RunKind::Run, cx);
+        });
+        settle(&shell, cx, "edited rerun", |s, cx| {
+            s.query.get(id).is_some_and(|tab| !tab.is_busy(cx))
+        });
+        shell.read_with(cx, |s, cx| {
+            check_ordinary(s, cx);
             assert_eq!(
-                tab.last_request.as_ref().unwrap().statement,
-                scatter::SHOW_NODES
+                s.query
+                    .get(id)
+                    .unwrap()
+                    .last_request
+                    .as_ref()
+                    .unwrap()
+                    .statement,
+                edited
             );
         });
     }
 }
 
 #[gpui::test]
-fn search_by_meaning_dark(cx: &mut TestAppContext) {
+fn ranked_neighbours_search_by_meaning_dark(cx: &mut TestAppContext) {
     search_by_meaning(ThemeChoice::Dark, cx);
 }
 
 #[gpui::test]
-fn search_by_meaning_light(cx: &mut TestAppContext) {
+fn ranked_neighbours_search_by_meaning_light(cx: &mut TestAppContext) {
     search_by_meaning(ThemeChoice::Light, cx);
 }
 
@@ -447,7 +520,14 @@ fn search_by_meaning(choice: ThemeChoice, cx: &mut TestAppContext) {
     assert!(drawn("vectors-statement", cx));
     shell.read_with(cx, |s, _| {
         let view = s.vector_view(id).unwrap();
-        assert!(view.neighbours.semantic);
+        assert!(view.neighbours.is_meaning_search());
+        assert_eq!(
+            view.neighbours.request.as_ref().unwrap().search,
+            SimilarSearch {
+                index: "item_embedding".into(),
+                source: SimilarSource::Meaning,
+            }
+        );
         let hits = &view.neighbours.hits;
         assert_eq!(hits.len(), 10);
         assert!(hits.windows(2).all(|p| p[0].score >= p[1].score));
@@ -470,6 +550,13 @@ fn search_by_meaning(choice: ThemeChoice, cx: &mut TestAppContext) {
                 2
             ]
     );
+    let hits = shell.update(cx, |s, _| {
+        let neighbours = &mut s.vector_view_mut(id).unwrap().neighbours;
+        let search = neighbours.request.as_mut().unwrap();
+        search.params.insert("id".into(), Value::Integer(18));
+        search.params.remove("index");
+        neighbours.hits.clone()
+    });
     click("vectors-select-neighbours", cx);
     assert_eq!(
         shell.read_with(cx, |s, _| s.vector_view(id).unwrap().selection.ids.len()),
@@ -480,15 +567,40 @@ fn search_by_meaning(choice: ThemeChoice, cx: &mut TestAppContext) {
         s.query.get(id).is_some_and(|tab| !tab.is_busy(cx))
     });
     shell.read_with(cx, |s, _| {
-        let request = s.query.get(id).unwrap().last_request.as_ref().unwrap();
+        use crate::shell::tabs::query::ResultView;
+        use relatitor_core::shell::ResultSlot;
+
+        let tab = s.query.get(id).unwrap();
+        assert_eq!(tab.view, ResultView::Table);
+        let db = s.workspace().get(id).unwrap();
+        let ResultSlot::Ready(result) = db.result() else {
+            panic!("{:?}", db.result());
+        };
+        let request = &result.request;
         assert_eq!(request.statement, scatter::SHOW_RANKED);
+        let origin = request.ranked_origin.as_ref().unwrap();
+        assert_eq!(origin.search.source, SimilarSource::Meaning);
+        assert_eq!(origin.search.index, "item_embedding");
         assert_eq!(
-            scatter::ranked_source(request),
-            Some("Search by meaning · item_embedding · rebounded cosine")
+            origin.caption,
+            "Search by meaning · item_embedding · rebounded cosine"
         );
+        let rows = result.output.rows().unwrap();
+        assert_eq!(rows.rows.len(), hits.len());
+        for (i, (row, hit)) in rows.rows.iter().zip(&hits).enumerate() {
+            assert_eq!(
+                row,
+                &[
+                    Value::Integer(i as i64 + 1),
+                    Value::Float(hit.score),
+                    Value::Node(hit.node.clone()),
+                ]
+            );
+        }
         assert!(!format!("{:?}", request.params).contains(text));
         assert!(!request.params.contains_key("vector"));
     });
+    assert!(drawn("neighbour-source", cx));
     store.flush().unwrap();
     let history = store.history(&key).unwrap();
     assert_eq!(history[0].statement, scatter::SHOW_RANKED);

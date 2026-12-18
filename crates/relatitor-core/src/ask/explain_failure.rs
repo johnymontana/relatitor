@@ -67,6 +67,7 @@ mod tests {
                 statement: statement.into(),
                 params: Params::from([("name".into(), Value::String("private".into()))]),
                 kind: RunKind::Run,
+                ranked_origin: None,
                 options: Default::default(),
             },
             error: SessionError::Rejected {

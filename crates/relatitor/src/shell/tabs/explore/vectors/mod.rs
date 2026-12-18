@@ -20,10 +20,9 @@ use relatitor_core::{
         projection::{self, Progress, Property},
         scatter::{self, Plot},
     },
-    inspect::similar::{self, SimilarHit, SimilarRequest, VectorIndexChoice},
+    inspect::similar::{self, SimilarHit, SimilarRequest, SimilarSource, VectorIndexChoice},
     query::RunKind,
-    result::Value,
-    session::{Params, RunOptions},
+    session::RunOptions,
     settings::Lens,
     shell::{DatabaseId, DatabaseTab, Selected, SelectedElements},
 };
@@ -135,7 +134,6 @@ struct Request {
 
 #[derive(Default)]
 struct Neighbours {
-    semantic: bool,
     job: Option<Job>,
     request: Option<SimilarRequest>,
     error: Option<String>,
@@ -150,11 +148,17 @@ struct Selection {
 }
 
 struct Ranked {
-    params: Params,
+    selection: scatter::RankedSelection,
     graph_focus: FocusHandle,
 }
 
 impl Neighbours {
+    fn is_meaning_search(&self) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|request| request.search.source == SimilarSource::Meaning)
+    }
+
     fn selection(
         &self,
         shell: &Shell,
@@ -162,29 +166,25 @@ impl Neighbours {
         graph_focus: FocusHandle,
     ) -> Option<Selection> {
         use crate::shell::inspector;
-        let params = &self.request.as_ref()?.params;
-        let Value::String(index) = params.get("index")? else {
-            return None;
-        };
+        let search = &self.request.as_ref()?.search;
         if self.hits.is_empty() {
             return None;
         }
-        let source = match params.get("id") {
-            Some(Value::Integer(node)) => inspector::selected_vector_node(shell, id)
-                .filter(|n| n.id == *node)
+        let source = match search.source {
+            SimilarSource::Node(node) => inspector::selected_vector_node(shell, id)
+                .filter(|n| n.id == node)
                 .map(inspector::caption)
                 .map_or_else(
                     || format!("Node #{node}"),
                     |name| format!("{name} (#{node})"),
                 ),
-            _ if self.semantic => "Search by meaning".to_owned(),
-            _ => return None,
+            SimilarSource::Meaning => "Search by meaning".to_owned(),
         };
-        let source = format!("{source} · {index} · rebounded cosine");
+        let caption = format!("{source} · {} · rebounded cosine", search.index);
         Some(Selection {
             ids: self.hits.iter().map(|h| h.node.id).collect(),
             ranked: Some(Ranked {
-                params: scatter::ranked_neighbours(&self.hits, source),
+                selection: scatter::ranked_neighbours(&self.hits, search.clone(), caption),
                 graph_focus,
             }),
         })
@@ -438,7 +438,7 @@ impl Shell {
         };
         self.set_vector_selection(id, Selection { ids, ranked: None });
         if let Some(request) = request {
-            self.search_vectors(id, request, false, cx);
+            self.search_vectors(id, request, cx);
         }
         cx.notify();
     }
@@ -464,13 +464,7 @@ impl Shell {
         }
     }
 
-    fn search_vectors(
-        &mut self,
-        id: DatabaseId,
-        request: SimilarRequest,
-        semantic: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn search_vectors(&mut self, id: DatabaseId, request: SimilarRequest, cx: &mut Context<Self>) {
         let Some(session) = self.workspace().get(id).and_then(|db| db.session()) else {
             return;
         };
@@ -487,7 +481,6 @@ impl Shell {
         });
         if let Some(v) = self.vector_view_mut(id) {
             v.neighbours = Neighbours {
-                semantic,
                 request: Some(request),
                 job: Some(job),
                 ..Default::default()
@@ -532,16 +525,24 @@ impl Shell {
                 if matches!(cmd, Command::NeighboursGraph) {
                     ids.extend(v.neighbours.hits.iter().map(|h| h.node.id));
                 }
-                let (statement, params) = match (cmd, &v.selection.ranked) {
-                    (Command::Table, Some(ranked)) => (scatter::SHOW_RANKED, ranked.params.clone()),
-                    (Command::Table, None) => (scatter::SHOW_TABLE, scatter::selected_nodes(&ids)),
-                    _ => (scatter::SHOW_NODES, scatter::selected_nodes(&ids)),
+                let ranked = match (cmd, &v.selection.ranked) {
+                    (Command::Table, Some(ranked)) => Some(ranked.selection.clone()),
+                    _ => None,
                 };
                 if ids.is_empty() || self.query.get(id).is_some_and(|tab| tab.is_busy(cx)) {
                     return;
                 }
-                self.open_in_query(id, statement.into(), params, cx);
-                self.run_query(id, RunKind::Run, cx);
+                if let Some(ranked) = ranked {
+                    self.run_ranked_query(id, ranked, cx);
+                } else {
+                    let statement = if matches!(cmd, Command::Table) {
+                        scatter::SHOW_TABLE
+                    } else {
+                        scatter::SHOW_NODES
+                    };
+                    self.open_in_query(id, statement.into(), scatter::selected_nodes(&ids), cx);
+                    self.run_query(id, RunKind::Run, cx);
+                }
             }
         }
         cx.notify();
