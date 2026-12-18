@@ -10,7 +10,7 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab};
 use std::time::Duration;
 
 use super::{
-    AskTabs, Shell, Thread, choice, prepare, sharing,
+    Shell, Thread, choice, prepare, sharing,
     view::{column, row},
     visible,
 };
@@ -41,34 +41,31 @@ impl Thread {
             Conversation::default().preview(session, question)
         }
     }
-}
 
-impl AskTabs {
     pub(super) fn take_send_intent(
         &mut self,
-        id: DatabaseId,
+        ordinary: bool,
         session: &Session,
         model: &ModelChoice,
         switches: AiDataSwitches,
         options: RunOptions,
         cx: &mut Context<Shell>,
     ) -> Option<SendIntent> {
-        let composer = self.composer_mut(id)?;
-        if composer.running.is_some() {
+        if self.running.is_some() {
             return None;
         }
-        let text = composer.ready_text(cx)?;
-        if let Some(review) = &composer.review {
+        let text = self.ready_text(cx)?;
+        if let Some(review) = &self.review {
             if review.change(session, model, text, switches, options) == PreviewChange::Unchanged
                 && review.preview().ready()
             {
-                return composer.review.take().map(|r| r.intent);
+                return self.review.take().map(|r| r.intent);
             }
             cx.notify();
             return None;
         }
         // The global Ask action has the same review requirement as the button.
-        if self.correction(id).is_some() {
+        if !ordinary {
             return None;
         }
         let question = Question {
@@ -78,9 +75,7 @@ impl AskTabs {
             options,
         };
         Some(SendIntent::Question(
-            self.threads
-                .get(&id)?
-                .question_preview(session, model, question),
+            self.question_preview(session, model, question),
         ))
     }
 }
@@ -141,8 +136,7 @@ pub(super) fn refresh(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
     let switches = sharing(shell, id);
     let options = shell.ask_guardrails(id).run_options();
     let session = shell.route.workspace().get(id).and_then(|db| db.session());
-    let correction = shell.ask.correction(id).is_some();
-    let Some(thread) = shell.ask.composer_mut(id) else {
+    let Some((thread, correction)) = shell.ask.composer_parts_mut(id) else {
         return;
     };
     let (Some(model), Some(switches), Some(session), Some(text)) =
@@ -170,18 +164,24 @@ pub(super) fn refresh(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
         switches,
         options,
     };
-    let intent = if correction {
+    let intent = if correction.is_some() {
         SendIntent::Correction(CorrectionPreview::new(session, question))
     } else {
         SendIntent::Question(thread.question_preview(session, &model, question))
     };
+    let owner = thread.field.entity_id();
     let timer = cx.spawn(async move |this, cx| {
         loop {
             cx.background_executor()
                 .timer(Duration::from_millis(25))
                 .await;
             let done = this.update(cx, |s, cx| {
-                let Some(review) = s.ask.composer_mut(id).and_then(|t| t.review.as_mut()) else {
+                let Some(review) = s
+                    .ask
+                    .composer_mut(id)
+                    .filter(|t| t.field.entity_id() == owner)
+                    .and_then(|t| t.review.as_mut())
+                else {
                     return true;
                 };
                 let done = match &mut review.intent {
