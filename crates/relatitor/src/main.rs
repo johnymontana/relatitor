@@ -5,10 +5,13 @@
 mod assets;
 mod build_info;
 mod device_zone;
+#[cfg(target_os = "macos")]
+mod finder;
 mod gallery;
 mod graph;
 mod icons;
 mod log_file;
+mod open_requests;
 mod popup_probe;
 mod query_runner;
 mod services;
@@ -23,8 +26,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use gpui::{App, Menu, MenuItem, actions};
+use gpui::{App, Application, Menu, MenuItem, actions};
 use relatitor_core::settings::ThemeChoice;
+
+use open_requests::OpenRequests;
 
 actions!(relatitor, [Quit]);
 
@@ -112,14 +117,50 @@ impl Args {
                 other => return Err(format!("unknown argument {other:?}")),
             }
         }
-        let other_mode = parsed.gallery
-            || parsed.selftest.is_some()
-            || parsed.key_probe
-            || parsed.popup_probe.is_some();
-        if other_mode && !parsed.open.is_empty() {
+        if !matches!(parsed.launch(), Launch::Main(_)) && !parsed.open.is_empty() {
             return Err("a path opens only in the main window".into());
         }
         Ok(parsed)
+    }
+
+    /// The one window this run opens. When several modes are asked for, the
+    /// first of this order wins.
+    fn launch(&self) -> Launch {
+        if let Some(options) = &self.popup_probe {
+            Launch::PopupProbe(options.clone())
+        } else if let Some(options) = &self.selftest {
+            Launch::SelfTest(options.clone())
+        } else if self.key_probe {
+            Launch::KeyProbe
+        } else if self.gallery {
+            Launch::Gallery(self.gallery_section)
+        } else {
+            Launch::Main(self.open.clone())
+        }
+    }
+}
+
+/// The window a run opens, decided once from [`Args`].
+#[derive(Debug)]
+enum Launch {
+    PopupProbe(popup_probe::ProbeOptions),
+    SelfTest(graph::SelfTestOptions),
+    KeyProbe,
+    Gallery(Option<usize>),
+    /// The main window, opening these stores.
+    Main(Vec<PathBuf>),
+}
+
+impl Launch {
+    /// The stores the system will ask this run's window to open. Only the main
+    /// window takes them; every mode is named, so a new one has to choose.
+    fn open_requests(&self, app: &Application) -> OpenRequests {
+        match self {
+            Launch::Main(_) => OpenRequests::from_system(app),
+            Launch::PopupProbe(_) | Launch::SelfTest(_) | Launch::KeyProbe | Launch::Gallery(_) => {
+                OpenRequests::none()
+            }
+        }
     }
 }
 
@@ -152,6 +193,9 @@ fn main() {
     let app = graph::linux::application();
     #[cfg(not(target_os = "linux"))]
     let app = gpui_platform::application();
+    let launch = args.launch();
+    // The system can ask for documents before the launch closure runs.
+    let requests = launch.open_requests(&app);
     app.with_assets(assets::Assets).run(move |cx: &mut App| {
         #[cfg(target_os = "linux")]
         graph::linux::dispatch_gtk(cx);
@@ -178,19 +222,17 @@ fn main() {
             disabled: false,
         }]);
 
-        if let Some(options) = args.popup_probe.clone() {
-            popup_probe::run(options, cx);
-        } else if let Some(options) = args.selftest.clone() {
-            graph::run_selftest(options, cx);
-        } else if args.key_probe {
-            graph::probe::open_window(cx);
-        } else if args.gallery {
-            gallery::open_gallery_window(args.gallery_section, cx);
-        } else {
-            // The keychain and the relate CLI, for the Serve panel (issue #332).
-            // Only the main window has them; nothing is touched until it is used.
-            services::init(cx);
-            window::open_main_window(args.open.clone(), cx);
+        match launch {
+            Launch::PopupProbe(options) => popup_probe::run(options, cx),
+            Launch::SelfTest(options) => graph::run_selftest(options, cx),
+            Launch::KeyProbe => graph::probe::open_window(cx),
+            Launch::Gallery(section) => gallery::open_gallery_window(section, cx),
+            Launch::Main(paths) => {
+                // The keychain and the relate CLI, for the Serve panel (issue #332).
+                // Only the main window has them; nothing is touched until it is used.
+                services::init(cx);
+                window::open_main_window(paths, requests, cx);
+            }
         }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

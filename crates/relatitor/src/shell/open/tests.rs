@@ -8,6 +8,8 @@
 //! missing fixture skips with a message unless `RELATITOR_REQUIRE_FIXTURES=1`.
 
 mod commit_receipt;
+#[cfg(target_os = "macos")]
+mod finder;
 mod guard_quit;
 mod recovery_copy;
 mod reveal_problem;
