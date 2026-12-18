@@ -634,7 +634,7 @@ impl Shell {
         let was_settings = self.route.scope() == Scope::Settings;
         change(&mut self.route);
         if was_settings && self.route.scope() != Scope::Settings {
-            self.prepare_provider(cx);
+            self.prepare_ask_provider(cx);
         }
         cx.notify();
     }
@@ -759,7 +759,7 @@ impl Render for Shell {
         tabs::prepare_operate(self, window, cx);
         preferences::prepare(self, cx);
         tabs::ask::prepare(self, cx);
-        self.prepare_provider(cx);
+        self.prepare_ask_provider(cx);
         self.prepare_remote();
         self.prepare_images(cx);
         edit::validation::prepare(self, cx);

@@ -7,15 +7,25 @@ use serde::Deserialize;
 
 use crate::settings::{ModelChoice, ModelProvider, SecretValue};
 
+/// The local credential lookup reports presence without retaining the key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CredentialLookup {
+    #[default]
+    Unchecked,
+    Pending,
+    Present,
+    Missing,
+    Unavailable(&'static str),
+}
+
 /// Local Ask setup, independent of whether the provider will accept a request.
-/// The worker reports key presence only. A failed lookup is not a missing key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AskReadiness {
+pub enum AskReadiness<'a> {
     Checking,
     Unavailable,
     MissingKey,
     MissingModel,
-    Ready,
+    Ready(&'a ModelChoice),
 }
 
 /// A different provider's saved model cannot be previewed or sent.
@@ -23,20 +33,14 @@ pub fn selected_model(provider: ModelProvider, choice: Option<ModelChoice>) -> O
     choice.filter(|c| c.provider == provider && valid_model_id(&c.model))
 }
 
-pub fn ask_readiness(
-    model: Option<&ModelChoice>,
-    saved: Option<bool>,
-    checking: bool,
-) -> AskReadiness {
-    use AskReadiness::*;
-    if checking {
-        return Checking;
-    }
-    match saved {
-        None => Unavailable,
-        Some(false) => MissingKey,
-        Some(true) if model.is_none() => MissingModel,
-        Some(true) => Ready,
+pub fn ask_readiness(lookup: CredentialLookup, model: Option<&ModelChoice>) -> AskReadiness<'_> {
+    use CredentialLookup::*;
+    match (lookup, model) {
+        (Unchecked | Pending, _) => AskReadiness::Checking,
+        (Unavailable(_), _) => AskReadiness::Unavailable,
+        (Missing, _) => AskReadiness::MissingKey,
+        (Present, None) => AskReadiness::MissingModel,
+        (Present, Some(model)) => AskReadiness::Ready(model),
     }
 }
 
@@ -170,25 +174,24 @@ mod tests {
     #[test]
     fn ask_readiness_requires_a_saved_key_and_a_model_for_the_same_provider() {
         use AskReadiness::*;
+        use CredentialLookup::{Missing, Pending, Present, Unchecked};
         let selected = ModelChoice {
             provider: ModelProvider::OpenAi,
             model: "recorded".into(),
         };
-        assert_eq!(ask_readiness(Some(&selected), Some(true), true), Checking);
-        assert_eq!(ask_readiness(Some(&selected), None, false), Unavailable);
-        assert_eq!(ask_readiness(None, Some(false), false), MissingKey);
+        assert_eq!(ask_readiness(Unchecked, Some(&selected)), Checking);
+        assert_eq!(ask_readiness(Pending, Some(&selected)), Checking);
         assert_eq!(
-            ask_readiness(Some(&selected), Some(false), false),
-            MissingKey
+            ask_readiness(CredentialLookup::Unavailable("locked"), Some(&selected)),
+            Unavailable
         );
-        assert_eq!(ask_readiness(None, Some(true), false), MissingModel);
+        assert_eq!(ask_readiness(Missing, None), MissingKey);
+        assert_eq!(ask_readiness(Missing, Some(&selected)), MissingKey);
+        assert_eq!(ask_readiness(Present, None), MissingModel);
         let model = selected_model(ModelProvider::OpenAi, Some(selected.clone()));
-        assert_eq!(ask_readiness(model.as_ref(), Some(true), false), Ready);
+        assert_eq!(ask_readiness(Present, model.as_ref()), Ready(&selected));
         let other = selected_model(ModelProvider::Anthropic, Some(selected.clone()));
-        assert_eq!(
-            ask_readiness(other.as_ref(), Some(true), false),
-            MissingModel
-        );
+        assert_eq!(ask_readiness(Present, other.as_ref()), MissingModel);
         let invalid = ModelChoice {
             model: "sk-private".into(),
             ..selected

@@ -10,7 +10,10 @@ use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
 
 use super::{Shell, Thread, ToggleStarterSchema, choice, sharing};
 use crate::icons::{Icon, icon};
-use crate::shell::{provider_settings, registry::registry};
+use crate::shell::{
+    provider_settings::{self, ProviderFocus},
+    registry::registry,
+};
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, MONO, SMALL};
 use crate::ui::button::{Button, ButtonKind, button_look};
@@ -204,6 +207,12 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> AnyElem
     }
 }
 
+#[derive(Clone, Copy)]
+enum SetupAction {
+    Retry,
+    Settings(ProviderFocus),
+}
+
 fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     let Some(db) = shell.route.workspace().active() else {
         return div().into_any_element();
@@ -216,18 +225,43 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
     let model = choice(shell);
     let readiness = shell.provider.readiness(id, model.as_ref());
     let provider = shell.provider.name();
-    let name = match readiness {
-        AskReadiness::Checking => format!("{provider} · Checking for a saved key…"),
-        AskReadiness::Unavailable => {
-            format!("{provider} · Keychain unavailable. Unlock it and retry.")
-        }
-        AskReadiness::MissingKey => format!("{provider} · No API key saved."),
-        AskReadiness::MissingModel => format!("{provider} · No model selected."),
-        AskReadiness::Ready => format!(
-            "{provider} · {}",
-            model.as_ref().expect("ready model").model
+    let (status, setup_label, setup_action, can_send) = match readiness {
+        AskReadiness::Checking => ("Checking for a saved key…", "AI settings", None, false),
+        AskReadiness::Unavailable => (
+            "Keychain unavailable. Unlock it and retry.",
+            "Retry",
+            Some(SetupAction::Retry),
+            false,
+        ),
+        AskReadiness::MissingKey => (
+            "No API key saved.",
+            "Add API key",
+            Some(SetupAction::Settings(ProviderFocus::Key)),
+            false,
+        ),
+        AskReadiness::MissingModel => (
+            "No model selected.",
+            "Choose model",
+            Some(SetupAction::Settings(ProviderFocus::Model)),
+            false,
+        ),
+        AskReadiness::Ready(model) => (
+            model.model.as_str(),
+            "AI settings",
+            Some(SetupAction::Settings(ProviderFocus::Model)),
+            true,
         ),
     };
+    let name = format!("{provider} · {status}");
+    let setup = Button::new("model-settings", setup_label)
+        .disabled(setup_action.is_none())
+        .on_click(cx.listener(move |shell, _, window, cx| match setup_action {
+            Some(SetupAction::Retry) => shell.retry_provider_key(cx),
+            Some(SetupAction::Settings(field)) => {
+                shell.open_ask_provider_settings(id, field, window, cx)
+            }
+            None => (),
+        }));
     let muted = cx.theme().muted;
     let switches = sharing(shell, id);
     let running = thread.running.is_some();
@@ -265,7 +299,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
             Some(review) => !review.preview().ready(),
             None => correction.is_some(),
         }
-        || readiness != AskReadiness::Ready;
+        || !can_send;
     let mut controls = column()
         .id("ask-controls")
         .track_scroll(&thread.controls_scroll)
@@ -292,7 +326,7 @@ fn content(shell: &Shell, panel: bool, cx: &mut Context<Shell>) -> AnyElement {
                         .text_color(muted)
                         .child(name),
                 )
-                .child(provider_settings::setup_button(id, readiness, cx))
+                .child(setup)
                 .child(reset)
                 .child(
                     div().debug_selector(|| "ask-review-context".into()).child(
