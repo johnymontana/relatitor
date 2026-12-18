@@ -69,7 +69,10 @@ fn typed_reported_becomes_filterable_only_after_reviewed_commit() {
     );
     preview.stage(&mut stage, None, false).unwrap();
     assert!(preview.stage(&mut stage, None, false).is_err());
-    stage.commit(&editor, false, options).wait().unwrap();
+    stage
+        .commit(&editor, false, options, None, None)
+        .wait()
+        .unwrap();
     let date = day(2024, 1, 8);
     assert_eq!(query(&editor, before), vec![vec![Value::Date(date)]]);
     let mut filter = Filter::label("Event");
@@ -125,7 +128,10 @@ fn only_parsed_values_change_in_place_and_years_can_keep_the_original() {
     assert!(times.unparsed.contains(&("\"bad\"".to_string(), 2)));
     assert!(times.format().contains("date-time"));
     times.stage(&mut stage, None, false).unwrap();
-    stage.commit(&editor, false, options).wait().unwrap();
+    stage
+        .commit(&editor, false, options, None, None)
+        .wait()
+        .unwrap();
     let rows = query(
         &editor,
         "MATCH (n:Event) RETURN n.at, n.y, n.`first day` ORDER BY n.id LIMIT 5",
@@ -174,7 +180,7 @@ fn schema_conversion_also_handles_relationships() {
         .stage(&mut stage, None, false)
         .unwrap();
     stage
-        .commit(&editor, false, RunOptions::default())
+        .commit(&editor, false, RunOptions::default(), None, None)
         .wait()
         .unwrap();
     assert_eq!(

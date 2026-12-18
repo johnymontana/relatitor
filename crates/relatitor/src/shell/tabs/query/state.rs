@@ -71,6 +71,22 @@ pub struct QueryTab {
 }
 
 impl QueryTab {
+    /// Keep the draft and historical pins while retiring all active result state.
+    pub(super) fn after_commit(&mut self, cx: &mut Context<Shell>) {
+        for pin in &mut self.history.pins {
+            pin.before_commit = true;
+        }
+        self.empty = super::status_line::EmptyReason::Committed;
+        self.pending = None;
+        self.result_stamp.clear();
+        self.show_result_statement = false;
+        self.summary = None;
+        self.notice = None;
+        self.editor
+            .update(cx, |editor, cx| editor.set_syntax_error(None, cx));
+        self.views = Default::default();
+    }
+
     /// A Query tab for `db`, starting with `guardrails`: the defaults, with
     /// the pills changed for the database in their place (issues #276, #321).
     pub fn new(db: &OpenDatabase, guardrails: QueryGuardrails, cx: &mut Context<Shell>) -> Self {

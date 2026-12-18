@@ -46,19 +46,24 @@ fn ontology_warnings_require_an_explicit_acknowledgement_of_this_exact_stage() {
             report.problems()
         );
     }
-    assert!(stage.commit(&session, false, opts).wait().is_err());
+    assert!(
+        stage
+            .commit(&session, false, opts, None, None)
+            .wait()
+            .is_err()
+    );
     stage.remove(0);
     stage.clear();
     stage.create_node(vec!["Unknown".into()], Map::new());
     assert!(
         stage
-            .commit_reviewed(&session, false, opts, Some(report))
+            .commit(&session, false, opts, Some(report), None)
             .wait()
             .is_err()
     );
     let accepted = stage.validate(&session, opts).wait().unwrap();
     let result = stage
-        .commit_reviewed(&session, false, opts, Some(accepted))
+        .commit(&session, false, opts, Some(accepted), None)
         .wait()
         .unwrap();
     assert_eq!(result.len(), 1);
@@ -179,7 +184,7 @@ fn required_properties_warn_on_removal_and_null_but_never_override_constraints()
         assert!(stage.undo());
         assert!(
             stage
-                .commit_reviewed(&session, false, options, Some(report))
+                .commit(&session, false, options, Some(report), None)
                 .wait()
                 .is_err()
         );
@@ -195,7 +200,7 @@ fn required_properties_warn_on_removal_and_null_but_never_override_constraints()
     assert_eq!(report.problems()[1].missing_property(), Some("name"));
     assert!(
         stage
-            .commit_reviewed(&session, false, options, Some(report))
+            .commit(&session, false, options, Some(report), None)
             .wait()
             .is_err()
     );

@@ -51,11 +51,10 @@ fn typed_value(value: Option<&Value>, expanded: bool) -> (String, bool) {
 
 fn typed_text(kind: &str, raw: &str, expanded: bool) -> (String, bool) {
     let folded = fold_text(raw, 1, 40);
-    let shown = if expanded { raw } else { folded.shown };
-    let suffix = if !expanded && folded.is_folded() {
-        "…"
+    let (shown, suffix) = if !expanded && folded.is_folded() {
+        (folded.shown, "…")
     } else {
-        ""
+        (raw, "")
     };
     let typed = if kind == "STRING" {
         format!("STRING {shown:?}{suffix}")
@@ -184,6 +183,12 @@ pub struct CommittedTarget {
     pub inspect: Option<Selected>,
 }
 
+enum Outcome {
+    Deleted,
+    UnknownAfterDetach,
+    Present,
+}
+
 impl Stage {
     /// Pair this frozen stage with its successful transaction in script order.
     /// Keep the allocated ids, never the draft values or temporary ids.
@@ -209,39 +214,44 @@ impl Stage {
                 continue;
             }
             let id = result.id.to_string();
-            let (selected, removed) = match at {
-                Target::Node(_) => (Selected::Node(id), Some(deleted.contains(&at))),
-                Target::Relationship(key) => {
-                    let removed = if deleted.contains(&at) {
-                        Some(true)
-                    } else if detach {
-                        impact.map(|i| i.removed.contains(&key))
+            let selected = match at {
+                Target::Node(_) => Selected::Node(id),
+                Target::Relationship(_) => Selected::Relationship(id),
+            };
+            let outcome = match at {
+                _ if deleted.contains(&at) => Outcome::Deleted,
+                Target::Relationship(key) if detach => match impact {
+                    Some(i) if i.removed.contains(&key) => Outcome::Deleted,
+                    Some(_) => Outcome::Present,
+                    None => Outcome::UnknownAfterDetach,
+                },
+                _ => Outcome::Present,
+            };
+            let name = format!("{} #{}", selected.kind().to_lowercase(), selected.key());
+            let (verb, suffix, inspect) = match outcome {
+                Outcome::Deleted => ("Deleted", String::new(), None),
+                Outcome::UnknownAfterDetach => ("Detach status unknown for", String::new(), None),
+                Outcome::Present => {
+                    let verb = if result.created.is_some() {
+                        "Created"
                     } else {
-                        Some(false)
+                        "Updated"
                     };
-                    (Selected::Relationship(id), removed)
+                    let suffix = match change {
+                        Change::SetProperty { key, .. } | Change::RemoveProperty { key, .. } => {
+                            format!(
+                                " · {}",
+                                crate::graph::result_view::truncate_caption(key, 48)
+                            )
+                        }
+                        _ => String::new(),
+                    };
+                    (verb, suffix, Some(selected))
                 }
             };
-            let verb = match removed {
-                Some(true) => "Deleted",
-                None => "Detach status unknown for",
-                Some(false) if result.created.is_some() => "Created",
-                Some(false) => "Updated",
-            };
-            let mut description = format!(
-                "{verb} {} #{}",
-                selected.kind().to_lowercase(),
-                selected.key()
-            );
-            if removed == Some(false)
-                && let Change::SetProperty { key, .. } | Change::RemoveProperty { key, .. } = change
-            {
-                description.push_str(" · ");
-                description.push_str(&crate::graph::result_view::truncate_caption(key, 48));
-            }
             targets.push(CommittedTarget {
-                description,
-                inspect: (removed == Some(false)).then_some(selected),
+                description: format!("{verb} {name}{suffix}"),
+                inspect,
             });
         }
         targets
@@ -309,6 +319,21 @@ impl Stage {
 mod tests {
     use super::*;
     use crate::result::{Date, Map, Value};
+
+    #[test]
+    fn folded_values_keep_the_disclosure_when_expanded() {
+        let long = "λ".repeat(60);
+        let (shown, folded) = typed_text("STRING", &long, false);
+        assert!(folded && shown.ends_with("…"));
+        assert_eq!(
+            typed_text("STRING", &long, true),
+            (format!("STRING {long:?}"), true)
+        );
+        assert_eq!(
+            typed_text("INTEGER", "23", false),
+            ("INTEGER 23".into(), false)
+        );
+    }
 
     #[test]
     fn review_list_group_numbers_survive_removal_and_positions_follow_the_script() {

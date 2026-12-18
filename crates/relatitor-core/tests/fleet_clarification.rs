@@ -122,7 +122,10 @@ fn only_the_reviewed_note_and_link_commit_and_their_ids_are_inspectable() {
     assert!(!compiled[0].statement.contains(REFERENCE));
     assert!(!compiled[0].statement.contains(EXCERPT));
     assert_eq!(compiled[1].bindings["start"], compiled[0].creates.unwrap());
-    let ids = stage.commit(&editor, false, opts).wait().unwrap();
+    let ids = stage
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap();
     assert_eq!(ids.len(), 2);
     assert!(ids.iter().all(|result| result.created.is_some()));
     let rows = editor.run(
@@ -145,7 +148,12 @@ fn only_the_reviewed_note_and_link_commit_and_their_ids_are_inspectable() {
     assert_eq!(ontology(&editor), before);
     assert_eq!(one(&docs, DECISION), decision);
     assert!(!docs.is_editor());
-    assert!(stage.commit(&editor, false, opts).wait().is_err());
+    assert!(
+        stage
+            .commit(&editor, false, opts, None, None)
+            .wait()
+            .is_err()
+    );
     assert_eq!(one(&editor, NOTES), Value::Integer(2));
 }
 
@@ -164,7 +172,7 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
         assert!(stage.is_empty());
         assert!(
             stage
-                .commit(&editor, false, opts)
+                .commit(&editor, false, opts, None, None)
                 .wait()
                 .unwrap()
                 .is_empty()
@@ -177,7 +185,10 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
     assert!(stage.redo());
     assert_eq!(stage.len(), 2);
     stage.create_node(vec!["Note".into()], Map::new());
-    let mixed = stage.commit(&editor, false, opts).wait().unwrap_err();
+    let mixed = stage
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap_err();
     assert!(mixed.to_string().contains("on its own"));
     assert!(stage.undo());
     // Feed the same two typed changes to the transaction with a missing
@@ -192,7 +203,7 @@ fn one_group_for_removal_undo_discard_and_transaction_rollback() {
     // A missing endpoint may also produce an ontology warning.
     let report = broken.validate(&editor, opts).wait().unwrap();
     let failure = broken
-        .commit_reviewed(&editor, false, opts, Some(report))
+        .commit(&editor, false, opts, Some(report), None)
         .wait()
         .unwrap_err();
     assert_eq!(failure.index, Some(1), "{failure}");
@@ -278,7 +289,10 @@ fn proposals_require_a_separate_save_and_fresh_review_for_both_first_and_existin
             Value::Integer(0)
         );
         let stage = review.stage(&editor).wait().unwrap().unwrap();
-        stage.commit(&editor, false, opts).wait().unwrap();
+        stage
+            .commit(&editor, false, opts, None, None)
+            .wait()
+            .unwrap();
         assert_eq!(
             one(
                 &editor,
@@ -404,7 +418,7 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
         .wait()
         .unwrap()
         .unwrap()
-        .commit(&editor, false, opts)
+        .commit(&editor, false, opts, None, None)
         .wait()
         .unwrap();
     assert_eq!(
@@ -426,14 +440,22 @@ fn a_duplicate_needs_explicit_review_and_a_changed_note_invalidates_it() {
         key: "excerpt".into(),
         value: Value::String("Changed.".into()),
     });
-    correction.commit(&editor, false, opts).wait().unwrap();
+    correction
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap();
     assert_eq!(
         duplicate.stage(&editor).wait().unwrap().unwrap_err(),
         Issue::Changed
     );
     assert!(stage.undo());
     assert_eq!(stage.len(), 2);
-    assert!(stage.commit(&editor, false, opts).wait().is_err());
+    assert!(
+        stage
+            .commit(&editor, false, opts, None, None)
+            .wait()
+            .is_err()
+    );
     assert_eq!(one(&editor, NOTES), Value::Integer(2));
     assert!(preview(&draft, &editor).stage(&editor).wait().is_err());
 }
@@ -459,13 +481,21 @@ fn wrong_replaced_ambiguous_and_missing_targets_are_refused() {
     let editor = dest.enter_edit().unwrap();
     let stage = review.stage(&editor).wait().unwrap().unwrap();
     let opts = RunOptions::background();
-    assert!(stage.commit(&other, false, opts).wait().is_err());
+    assert!(
+        stage
+            .commit(&other, false, opts, None, None)
+            .wait()
+            .is_err()
+    );
     let mut duplicate = Stage::new();
     duplicate.create_node(
         vec!["Task".into()],
         Map::from([("id".into(), Value::String("T-42".into()))]),
     );
-    duplicate.commit(&editor, false, opts).wait().unwrap();
+    duplicate
+        .commit(&editor, false, opts, None, None)
+        .wait()
+        .unwrap();
     assert_eq!(
         review.stage(&editor).wait().unwrap().unwrap_err(),
         Issue::Ambiguous
@@ -555,7 +585,7 @@ fn a_constraint_blocks_even_an_acknowledged_review() {
     assert!(report.blocked());
     assert!(
         stage
-            .commit_reviewed(&editor, false, opts, Some(report))
+            .commit(&editor, false, opts, Some(report), None)
             .wait()
             .is_err()
     );
@@ -589,11 +619,16 @@ fn observed_fields_work_without_an_ontology_and_warnings_belong_to_one_revision(
                     .iter()
                     .any(|p| p.message.contains("quote"))
             );
-            assert!(stage.commit(&editor, false, opts).wait().is_err());
+            assert!(
+                stage
+                    .commit(&editor, false, opts, None, None)
+                    .wait()
+                    .is_err()
+            );
             assert!(stage.undo() && stage.redo());
             assert!(
                 stage
-                    .commit_reviewed(&editor, false, opts, Some(report))
+                    .commit(&editor, false, opts, Some(report), None)
                     .wait()
                     .is_err()
             );
@@ -602,7 +637,7 @@ fn observed_fields_work_without_an_ontology_and_warnings_belong_to_one_revision(
         }
         let accepted = stage.validate(&editor, opts).wait().unwrap();
         stage
-            .commit_reviewed(&editor, false, opts, Some(accepted))
+            .commit(&editor, false, opts, Some(accepted), None)
             .wait()
             .unwrap();
         assert_eq!(one(&editor, NOTES), Value::Integer(2));

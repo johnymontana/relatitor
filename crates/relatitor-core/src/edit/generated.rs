@@ -107,7 +107,10 @@ mod tests {
         let stage = Stage::from_ask(&session, draft(create), opts)
             .wait()
             .unwrap();
-        stage.commit(&session, false, opts).wait().unwrap();
+        stage
+            .commit(&session, false, opts, None, None)
+            .wait()
+            .unwrap();
         assert_eq!(count(), [[Value::Integer(3)]]);
     }
 }

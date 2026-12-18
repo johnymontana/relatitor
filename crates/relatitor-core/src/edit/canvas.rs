@@ -936,7 +936,7 @@ mod tests {
             .unwrap();
         assert!(!check.blocked(), "{:?}", check.problems());
         candidate
-            .commit(&session, true, RunOptions::default())
+            .commit(&session, true, RunOptions::default(), None, None)
             .wait()
             .unwrap();
         let remaining = session

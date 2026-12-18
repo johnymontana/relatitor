@@ -1,6 +1,6 @@
 //! The most recent ordinary commit for an open database (#713). The
 //! original result and the lease may both disappear before verification.
-use super::{DatabaseId, Shell, view::row};
+use super::{DatabaseId, Impact, Lease, OpenDatabase, Origin, Shell, receipt, view::row};
 use crate::{
     shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, inspector},
     theme::ActiveTheme,
@@ -16,7 +16,7 @@ use gpui::{
     px,
 };
 use relatitor_core::{
-    edit::{CommittedTarget, recovery::RecoveryCopy},
+    edit::{ChangeResult, CommittedTarget, recovery::RecoveryCopy},
     graph::result_view::truncate_caption,
     inspect::query_to_open,
     session::Namespace,
@@ -58,9 +58,10 @@ pub(in crate::shell) fn on_actions<E: InteractiveElement>(
     let Some(receipt) = shell.commit_receipt(id) else {
         return this;
     };
-    let this = this.on_action(cx.listener(move |s, _: &DismissReceipt, w, cx| {
-        s.receipt_action(id, Op::Dismiss, None, w, cx)
-    }));
+    let this =
+        this.on_action(cx.listener(move |s, _: &DismissReceipt, w, cx| {
+            s.receipt_action(id, Op::Dismiss, w, cx)
+        }));
     // The palette checks for handlers at the current focus. Never offer
     // Inspect or verification for a page of deletions or no matches.
     let Some(first) = receipt
@@ -70,10 +71,10 @@ pub(in crate::shell) fn on_actions<E: InteractiveElement>(
         return this;
     };
     this.on_action(cx.listener(move |s, _: &InspectCommitted, w, cx| {
-        s.receipt_action(id, Op::Inspect, Some(first), w, cx)
+        s.receipt_action(id, Op::Inspect(first), w, cx)
     }))
     .on_action(cx.listener(move |s, _: &OpenVerification, w, cx| {
-        s.receipt_action(id, Op::Verify, Some(first), w, cx)
+        s.receipt_action(id, Op::Verify(first), w, cx)
     }))
 }
 
@@ -94,17 +95,69 @@ pub(in crate::shell) struct Receipt {
 #[derive(Clone, Copy)]
 enum Op {
     OpenBackup,
-    Inspect,
-    Verify,
-    Replace,
-    Cancel,
+    Inspect(usize),
+    Verify(usize),
+    Replace(usize),
+    Cancel(usize),
     Previous,
     Next,
     Dismiss,
 }
 
+enum Verification {
+    AskBeforeReplacing,
+    ReplaceConfirmed,
+}
+
+pub(super) enum Prepared {
+    Clarification(Box<receipt::Receipt>),
+    Ordinary(Vec<CommittedTarget>),
+}
+
+impl Lease {
+    pub(super) fn prepare_receipt(&mut self, changes: &[ChangeResult]) -> Prepared {
+        if let Some(Origin::Clarification(group, evidence)) = self.review.origin.take()
+            && self.stage.group(0) == Some(group)
+            && let Some(receipt) = evidence.committed(changes)
+        {
+            return Prepared::Clarification(receipt);
+        }
+        let impact = self
+            .review
+            .summary
+            .as_ref()
+            .and_then(|summary| summary.impact.as_ref())
+            .and_then(Impact::known);
+        Prepared::Ordinary(self.stage.committed_targets(changes, impact))
+    }
+}
+
 impl Shell {
-    pub(super) fn show_commit_receipt(
+    pub(super) fn show_receipt(
+        &mut self,
+        id: DatabaseId,
+        prepared: Prepared,
+        count: usize,
+        backup: Option<Arc<RecoveryCopy>>,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let noun = if count == 1 { "change" } else { "changes" };
+        let summary = format!("Committed {count} {noun}");
+        match prepared {
+            Prepared::Clarification(receipt) => {
+                self.receipts.remove(&id);
+                if let Some(lease) = self.edits.0.get_mut(&id) {
+                    lease.review.receipt = Some(receipt);
+                }
+            }
+            Prepared::Ordinary(targets) => {
+                self.show_commit_receipt(id, summary.clone(), targets, backup, cx)
+            }
+        }
+        summary
+    }
+
+    fn show_commit_receipt(
         &mut self,
         id: DatabaseId,
         summary: String,
@@ -191,7 +244,9 @@ impl Shell {
             return;
         };
         if let Err(reason) = copy.check_backup() {
-            self.receipts.get_mut(&id).unwrap().backup = None;
+            if let Some(receipt) = self.receipts.get_mut(&id) {
+                receipt.backup = None;
+            }
             self.edit_warning(id, reason, cx);
             return;
         }
@@ -215,14 +270,15 @@ impl Shell {
         &mut self,
         id: DatabaseId,
         op: Op,
-        index: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.workspace().active_id() != Some(id) || self.commit_receipt(id).is_none() {
             return;
         }
-        let receipt = self.receipts.get_mut(&id).unwrap();
+        let Some(receipt) = self.receipts.get_mut(&id) else {
+            return;
+        };
         let confirming = receipt.confirming.take();
         cx.notify();
         match op {
@@ -231,70 +287,92 @@ impl Shell {
                 self.receipts.remove(&id);
                 window.focus(&self.focus_handle, cx);
             }
-            Op::Cancel => window.focus(&self.focus_handle, cx),
+            Op::Cancel(_) => window.focus(&self.focus_handle, cx),
             Op::Previous => receipt.start = receipt.start.saturating_sub(PAGE),
             Op::Next if receipt.start + PAGE < receipt.matches.len() => receipt.start += PAGE,
-            Op::Inspect | Op::Verify | Op::Replace => {
-                let Some(index) = index else { return };
-                let Some(selected) = receipt.targets.get(index).and_then(|t| t.inspect.clone())
-                else {
-                    return;
-                };
-                if matches!(op, Op::Inspect) {
+            Op::Inspect(index) => {
+                if let Some(selected) = receipt.selection(index) {
                     self.inspect_committed(id, selected, cx);
-                    return;
-                }
-                if let Some(tab) = self.query.get(id) {
-                    if tab.is_busy(cx) {
-                        self.edit_warning(
-                            id,
-                            "Wait for Query to finish before opening verification.",
-                            cx,
-                        );
-                        return;
-                    }
-                    if !(matches!(op, Op::Replace) && confirming == Some(index))
-                        && (!tab.editor.read(cx).text().is_empty() || !tab.params.rows().is_empty())
-                    {
-                        receipt.confirming = Some(index);
-                        window.focus(&receipt.cancel, cx);
-                        return;
-                    }
-                }
-                if let Some((statement, params)) = query_to_open(&selected) {
-                    self.open_in_query(id, statement.to_owned(), params, cx);
-                    self.set_query_namespace(id, Namespace::Data, cx);
-                    if let Some(tab) = self.query.get(id) {
-                        window.focus(&tab.editor.focus_handle(cx), cx);
-                    }
                 }
             }
+            Op::Verify(index) => {
+                self.verify_target(id, index, Verification::AskBeforeReplacing, window, cx)
+            }
+            Op::Replace(index) if confirming == Some(index) => {
+                self.verify_target(id, index, Verification::ReplaceConfirmed, window, cx);
+            }
             _ => {}
+        }
+    }
+
+    fn verify_target(
+        &mut self,
+        id: DatabaseId,
+        index: usize,
+        verification: Verification,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(receipt) = self.receipts.get_mut(&id) else {
+            return;
+        };
+        let Some(selected) = receipt.selection(index) else {
+            return;
+        };
+        if let Some(tab) = self.query.get(id) {
+            if tab.is_busy(cx) {
+                self.edit_warning(
+                    id,
+                    "Wait for Query to finish before opening verification.",
+                    cx,
+                );
+                return;
+            }
+            if matches!(verification, Verification::AskBeforeReplacing)
+                && (!tab.editor.read(cx).text().is_empty() || !tab.params.rows().is_empty())
+            {
+                receipt.confirming = Some(index);
+                window.focus(&receipt.cancel, cx);
+                return;
+            }
+        }
+        if let Some((statement, params)) = query_to_open(&selected) {
+            self.open_in_query(id, statement.to_owned(), params, cx);
+            self.set_query_namespace(id, Namespace::Data, cx);
+            if let Some(tab) = self.query.get(id) {
+                window.focus(&tab.editor.focus_handle(cx), cx);
+            }
         }
     }
 }
 
 impl Receipt {
+    fn selection(&self, index: usize) -> Option<Selected> {
+        let target = self.page().find(|&i| i == index)?;
+        self.targets[target].inspect.clone()
+    }
+
     fn page(&self) -> impl Iterator<Item = usize> + '_ {
         self.matches.iter().copied().skip(self.start).take(PAGE)
     }
 
-    pub(super) fn render(&self, id: DatabaseId, shell: &Shell, cx: &mut Context<Shell>) -> Div {
+    pub(super) fn render(&self, db: &OpenDatabase, cx: &mut Context<Shell>) -> Div {
+        let id = db.id();
         let total = self.matches.len();
-        let button = |op: Op, index: Option<usize>| {
-            let (name, label, disabled) = match op {
-                Op::OpenBackup => ("receipt-backup", "Open backup", false),
-                Op::Inspect => ("receipt-inspect", "Inspect", false),
-                Op::Verify => ("receipt-verify", "Open verification query", false),
-                Op::Cancel => ("receipt-cancel", "Cancel", false),
-                Op::Replace => ("receipt-replace", "Replace query", false),
-                Op::Dismiss => ("receipt-dismiss", "Dismiss", false),
-                Op::Previous => ("receipt-prev", "Previous", self.start == 0),
-                Op::Next => ("receipt-next", "Next", self.start + PAGE >= total),
+        let button = |op: Op| {
+            let (name, label, index, disabled) = match op {
+                Op::OpenBackup => ("receipt-backup", "Open backup", None, false),
+                Op::Inspect(i) => ("receipt-inspect", "Inspect", Some(i), false),
+                Op::Verify(i) => ("receipt-verify", "Open verification query", Some(i), false),
+                Op::Cancel(i) => ("receipt-cancel", "Cancel", Some(i), false),
+                Op::Replace(i) => ("receipt-replace", "Replace query", Some(i), false),
+                Op::Dismiss => ("receipt-dismiss", "Dismiss", None, false),
+                Op::Previous => ("receipt-prev", "Previous", None, self.start == 0),
+                Op::Next => ("receipt-next", "Next", None, self.start + PAGE >= total),
             };
             let mut button =
                 Button::new((name, index.unwrap_or_default()), label).disabled(disabled);
-            if matches!(op, Op::Cancel) {
+            if matches!(op, Op::Cancel(_)) {
                 button = button.track_focus(&self.cancel);
             }
             if let Some(i) = index {
@@ -306,17 +384,16 @@ impl Receipt {
                     None => name.to_owned(),
                 })
                 .child(button.on_click(cx.listener(move |s: &mut Shell, _, w, cx| {
-                    s.receipt_action(id, op, index, w, cx);
+                    s.receipt_action(id, op, w, cx);
                 })))
         };
-        let db = shell.workspace().get(id).unwrap();
         let mut head = row()
             .child(format!(
                 "{} · {}",
                 self.summary,
                 truncate_caption(&db.database().name, 32)
             ))
-            .child(button(Op::Dismiss, None));
+            .child(button(Op::Dismiss));
         if self.targets.len() > PAGE {
             head = head
                 .child(
@@ -334,8 +411,8 @@ impl Receipt {
                         (self.start + PAGE).min(total)
                     )
                 })
-                .child(button(Op::Previous, None))
-                .child(button(Op::Next, None));
+                .child(button(Op::Previous))
+                .child(button(Op::Next));
         }
         let theme = cx.theme();
         let mut body = SMALL
@@ -352,7 +429,7 @@ impl Receipt {
             .border_color(theme.line)
             .child(head);
         if let Some(copy) = &self.backup {
-            body = body.child(row().child(button(Op::OpenBackup, None)).child(
+            body = body.child(row().child(button(Op::OpenBackup)).child(
                 div().flex_1().min_w_0().whitespace_normal().child(format!(
                     "Before commit · {} · {}",
                     copy.counts(),
@@ -374,12 +451,12 @@ impl Receipt {
             if self.confirming == Some(i) {
                 line = line
                     .child("Replace Query text and parameters?")
-                    .child(button(Op::Cancel, Some(i)))
-                    .child(button(Op::Replace, Some(i)));
+                    .child(button(Op::Cancel(i)))
+                    .child(button(Op::Replace(i)));
             } else if target.inspect.is_some() {
                 line = line
-                    .child(button(Op::Inspect, Some(i)))
-                    .child(button(Op::Verify, Some(i)));
+                    .child(button(Op::Inspect(i)))
+                    .child(button(Op::Verify(i)));
             }
             body = body.child(line);
         }
