@@ -1,39 +1,96 @@
 //! Column controls and the advanced CSV header describe the same ordered fields.
 use super::{Result, Source, message};
-use std::collections::HashMap;
+use std::{collections::HashMap, mem::discriminant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) const ID: &str = "ID";
+pub(super) const START_ID: &str = "START_ID";
+pub(super) const END_ID: &str = "END_ID";
+const LABEL: &str = "LABEL";
+const TYPE: &str = "TYPE";
+const IGNORE: &str = "IGNORE";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ColumnRole {
-    Property,
-    Id,
-    Start,
-    End,
+    /// Empty means infer. Keep arrays, aliases and vector declarations intact.
+    Property(String),
+    Id(Option<String>),
+    Start(Option<String>),
+    End(Option<String>),
     Label,
     Type,
+    /// Keep a malformed declaration verbatim while another row is edited.
+    InvalidGroup(String),
 }
 
 impl ColumnRole {
     pub fn choices(relationships: bool) -> &'static [Self] {
-        if relationships {
-            &[Self::Property, Self::Start, Self::End, Self::Type]
-        } else {
-            &[Self::Property, Self::Id, Self::Label]
-        }
+        const NODES: &[ColumnRole] = &[
+            ColumnRole::Property(String::new()),
+            ColumnRole::Id(None),
+            ColumnRole::Label,
+        ];
+        const LINKS: &[ColumnRole] = &[
+            ColumnRole::Property(String::new()),
+            ColumnRole::Start(None),
+            ColumnRole::End(None),
+            ColumnRole::Type,
+        ];
+        if relationships { LINKS } else { NODES }
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
-            Self::Property => "Property",
-            Self::Id => "ID",
-            Self::Start => "Start ID",
-            Self::End => "End ID",
+            Self::Property(_) => "Property",
+            Self::Id(_) => ID,
+            Self::Start(_) => "Start ID",
+            Self::End(_) => "End ID",
             Self::Label => "Label",
             Self::Type => "Type",
+            Self::InvalidGroup(_) => "Invalid",
         }
     }
 
-    pub fn stores_name(self) -> bool {
-        matches!(self, Self::Property | Self::Id)
+    pub fn stores_name(&self) -> bool {
+        matches!(self, Self::Property(_) | Self::Id(_))
+    }
+
+    fn is_id(&self) -> bool {
+        matches!(self, Self::Id(_) | Self::Start(_) | Self::End(_))
+    }
+
+    fn parse(spec: &str) -> Self {
+        let token = spec.split(['(', ')']).next().unwrap_or_default();
+        let suffix = &spec[token.len()..];
+        let id = match token.trim_end().to_ascii_uppercase().as_str() {
+            ID => Self::Id,
+            START_ID => Self::Start,
+            END_ID => Self::End,
+            LABEL if suffix.is_empty() => return Self::Label,
+            TYPE if suffix.is_empty() => return Self::Type,
+            IGNORE if suffix.is_empty() => return Self::Property(String::new()),
+            LABEL | TYPE | IGNORE => return Self::InvalidGroup(spec.into()),
+            _ => return Self::Property(spec.into()),
+        };
+        if suffix.is_empty() {
+            return id(None);
+        }
+        match suffix.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+            Some(group) if !group.trim().is_empty() && !group.contains(['(', ')']) => {
+                id(Some(group.into()))
+            }
+            _ => Self::InvalidGroup(spec.into()),
+        }
+    }
+
+    fn declaration(&self) -> (&str, Option<&str>) {
+        match self {
+            Self::Property(kind) | Self::InvalidGroup(kind) => (kind, None),
+            Self::Id(group) => (ID, group.as_deref()),
+            Self::Start(group) => (START_ID, group.as_deref()),
+            Self::End(group) => (END_ID, group.as_deref()),
+            Self::Label => (LABEL, None),
+            Self::Type => (TYPE, None),
+        }
     }
 }
 
@@ -41,10 +98,7 @@ impl ColumnRole {
 pub struct ColumnSpec {
     pub name: String,
     pub role: ColumnRole,
-    /// Empty means infer. Keep arrays, aliases and vector declarations intact.
-    pub kind: String,
     pub skip: bool,
-    group: String,
 }
 
 pub(super) fn record(fields: impl IntoIterator<Item = String>) -> String {
@@ -59,61 +113,43 @@ pub(super) fn record(fields: impl IntoIterator<Item = String>) -> String {
 impl ColumnSpec {
     fn parse(field: &str, source: &str) -> Self {
         let (name, spec) = field.split_once(':').unwrap_or((field, ""));
-        let spec = spec.trim();
-        let token = spec.split('(').next().unwrap_or_default();
-        let skip = spec.eq_ignore_ascii_case("IGNORE");
-        let role = match token.to_ascii_uppercase().as_str() {
-            "ID" => ColumnRole::Id,
-            "START_ID" => ColumnRole::Start,
-            "END_ID" => ColumnRole::End,
-            "LABEL" => ColumnRole::Label,
-            "TYPE" => ColumnRole::Type,
-            _ => ColumnRole::Property,
+        let skip = spec.trim().eq_ignore_ascii_case(IGNORE);
+        // An explicit IGNORE contains no mapping to restore. Start with
+        // the source field, which may itself have a typed header.
+        let (name, spec) = if skip {
+            source.split_once(':').unwrap_or((source, ""))
+        } else {
+            (name, spec)
         };
         Self {
-            name: if skip { source.into() } else { name.into() },
-            role,
-            kind: if role == ColumnRole::Property && !skip {
-                spec.into()
-            } else {
-                String::new()
-            },
+            name: name.into(),
+            role: ColumnRole::parse(spec.trim()),
             skip,
-            group: if role == ColumnRole::Property {
-                String::new()
-            } else {
-                spec[token.len()..].into()
-            },
         }
     }
 
-    pub fn set_role(&mut self, role: ColumnRole, source: &str) {
-        if role != self.role {
-            self.role = role;
-            self.group.clear();
-            self.kind.clear();
-            if !role.stores_name() {
-                self.name.clear();
-            } else if self.name.is_empty() {
-                self.name = source.split(':').next().unwrap_or_default().into();
-            }
+    pub fn set_role(&mut self, role: &ColumnRole, source: &str) {
+        if discriminant(role) == discriminant(&self.role) {
+            return;
+        }
+        self.role = role.clone();
+        if !role.stores_name() {
+            self.name.clear();
+        } else if self.name.is_empty() {
+            self.name = source.split(':').next().unwrap_or_default().into();
         }
     }
 
     fn field(&self) -> String {
         if self.skip {
-            return ":IGNORE".into();
+            return format!(":{IGNORE}");
         }
-        let token = match self.role {
-            ColumnRole::Id => "ID",
-            ColumnRole::Start => "START_ID",
-            ColumnRole::End => "END_ID",
-            ColumnRole::Label => "LABEL",
-            ColumnRole::Type => "TYPE",
-            ColumnRole::Property if self.kind.is_empty() => return self.name.clone(),
-            ColumnRole::Property => &self.kind,
-        };
-        format!("{}:{token}{}", self.name, self.group)
+        let (token, group) = self.role.declaration();
+        match group {
+            Some(group) => format!("{}:{token}({group})", self.name),
+            None if token.is_empty() => self.name.clone(),
+            None => format!("{}:{token}", self.name),
+        }
     }
 
     pub fn header(columns: &[Self]) -> String {
@@ -129,41 +165,43 @@ impl ColumnSpec {
             .find_map(|ext| message.split_once(&format!("input-{}.{ext}:", file + 1)))?;
         let column = columns.iter().position(|c| {
             !c.skip
-                && ((c.role == ColumnRole::Property
+                && ((matches!(c.role, ColumnRole::Property(_))
                     && detail.contains(&format!("column '{}':", c.name)))
-                    || (c.role == ColumnRole::Id && detail.contains("duplicate id in group")))
+                    || (matches!(c.role, ColumnRole::Id(_))
+                        && detail.contains("duplicate id in group")))
         })?;
         Some((column, format!("Check failed · {detail}")))
     }
 
     fn problem(&self, relationships: bool, samples: &[String]) -> Option<String> {
-        if !ColumnRole::choices(relationships).contains(&self.role) {
+        if matches!(self.role, ColumnRole::InvalidGroup(_)) {
+            return Some("Only IDs take a group. Use one nonempty name in parentheses.".into());
+        }
+        if !ColumnRole::choices(relationships)
+            .iter()
+            .any(|role| discriminant(role) == discriminant(&self.role))
+        {
             return Some(format!(
                 "Choose a different role. {} does not apply to this file.",
                 self.role.label()
             ));
         }
-        if !self.group.is_empty()
-            && (!self.group.ends_with(')')
-                || matches!(self.role, ColumnRole::Label | ColumnRole::Type))
-        {
-            return Some("Only IDs take a group in parentheses.".into());
-        }
         if self.name.contains(':') || self.name.trim() != self.name {
             return Some("Remove colons and surrounding spaces from the output name.".into());
         }
-        if self.role == ColumnRole::Property && self.name.is_empty() {
+        if matches!(self.role, ColumnRole::Property(_)) && self.name.is_empty() {
             return Some("Enter an output name or skip this column.".into());
         }
-        let kind = self.kind.to_ascii_lowercase();
+        let kind = match &self.role {
+            ColumnRole::Property(kind) => kind.as_str(),
+            _ => "",
+        };
+        let normalized = kind.to_ascii_lowercase();
         for (i, value) in samples.iter().enumerate() {
             if value.ends_with('…') {
                 continue; // A shortened cell cannot tell us whether conversion will succeed.
             }
-            if matches!(
-                self.role,
-                ColumnRole::Id | ColumnRole::Start | ColumnRole::End
-            ) {
+            if self.role.is_id() {
                 if value.is_empty() {
                     return Some(format!(
                         "Empty {} in sample row {}.",
@@ -171,14 +209,14 @@ impl ColumnSpec {
                         i + 1
                     ));
                 }
-                if self.role == ColumnRole::Id && samples[..i].contains(value) {
+                if matches!(self.role, ColumnRole::Id(_)) && samples[..i].contains(value) {
                     return Some(format!("Duplicate ID in sample row {}.", i + 1));
                 }
             }
             if value.is_empty() {
                 continue;
             }
-            let valid = match kind.as_str() {
+            let valid = match normalized.as_str() {
                 "int" | "long" | "short" | "byte" | "integer" => {
                     value.trim().parse::<i64>().is_ok()
                 }
@@ -190,11 +228,7 @@ impl ColumnSpec {
                 _ => true, // The CLI checks all rows and advanced types.
             };
             if !valid {
-                return Some(format!(
-                    "Sample row {} is not a valid {}.",
-                    i + 1,
-                    self.kind
-                ));
+                return Some(format!("Sample row {} is not a valid {}.", i + 1, kind));
             }
         }
         None
@@ -253,22 +287,18 @@ impl Source {
                 errors[i] = Some("Choose a unique output name.".into());
                 errors[previous] = errors[i].clone();
             }
-            if matches!(
-                column.role,
-                ColumnRole::Id | ColumnRole::Start | ColumnRole::End
-            ) && let Some(previous) = ids.insert(column.role, i)
+            if column.role.is_id()
+                && let Some(previous) = ids.insert(discriminant(&column.role), i)
             {
                 errors[i] = Some(format!("Choose just one {}.", column.role.label()));
                 errors[previous] = errors[i].clone();
             }
         }
-        let required: &[ColumnRole] = if relationships {
-            &[ColumnRole::Start, ColumnRole::End]
-        } else {
-            &[ColumnRole::Id]
-        };
+        let mut required = ColumnRole::choices(relationships)
+            .iter()
+            .filter(|role| role.is_id());
         if let Some(first) = errors.first_mut()
-            && required.iter().any(|role| !ids.contains_key(role))
+            && required.any(|role| !ids.contains_key(&discriminant(role)))
         {
             first.get_or_insert_with(|| {
                 if relationships {
@@ -303,7 +333,7 @@ mod tests {
         assert_eq!(notes[2].chars().count(), 40);
         assert!(notes[2].ends_with('…'));
         let mut columns = source.parse_header(&source.suggest(false)).unwrap();
-        columns[1].kind = "string".into();
+        columns[1].role = ColumnRole::Property("string".into());
         columns[2].skip = true;
         assert_eq!(
             ColumnSpec::header(&columns),
@@ -321,6 +351,97 @@ mod tests {
     }
 
     #[test]
+    fn import_columns_round_trip_roles_and_keep_only_compatible_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("header.csv");
+        std::fs::write(&path, "key,title,cost,tags,kind,notes\n").unwrap();
+        let source = Source::inspect(&path).unwrap();
+        let nodes = "code:ID(Project),\"book,title\",price:double,tags:string[],:LABEL,:IGNORE";
+        let links = "from:START_ID(Project),to:END_ID(Team),n:long,\"vec:vector{coordinateType:FLOAT32,dimensions:3}\",:TYPE,:IGNORE";
+        for (header, relationships) in [(nodes, false), (links, true)] {
+            let fields = source.parse_header(header).unwrap();
+            assert_eq!(ColumnSpec::header(&fields), header);
+            assert!(
+                source
+                    .problems(&fields, relationships)
+                    .iter()
+                    .all(Option::is_none)
+            );
+        }
+
+        let mut ignored = ColumnSpec::parse(":ignore", "code:ID(Project)");
+        assert_eq!(ignored.field(), ":IGNORE");
+        ignored.skip = false;
+        assert_eq!(ignored.role, ColumnRole::Id(Some("Project".into())));
+        assert_eq!(ignored.name, "code");
+
+        let mut fields = source.parse_header(nodes).unwrap();
+        let id = &mut fields[0];
+        id.skip = true;
+        assert_eq!(id.field(), ":IGNORE");
+        id.skip = false;
+        id.set_role(&ColumnRole::Id(None), "key");
+        assert_eq!(id.field(), "code:ID(Project)");
+        id.set_role(&ColumnRole::Property(String::new()), "key");
+        assert_eq!(id.field(), "code");
+        let price = &mut fields[2];
+        price.set_role(&ColumnRole::Property(String::new()), "cost");
+        assert_eq!(price.field(), "price:double");
+        price.set_role(&ColumnRole::Id(None), "cost");
+        assert_eq!(price.field(), "price:ID");
+        price.set_role(&ColumnRole::Label, "cost");
+        assert_eq!(price.field(), ":LABEL");
+        price.set_role(&ColumnRole::Property(String::new()), "cost");
+        assert_eq!(price.field(), "cost");
+
+        let mut fields = source.parse_header(links).unwrap();
+        fields[0].set_role(&ColumnRole::End(None), "key");
+        assert_eq!(fields[0].field(), ":END_ID");
+        let errors = source.problems(&fields, true);
+        assert!(
+            errors[..2]
+                .iter()
+                .all(|why| why.as_ref().unwrap().contains("just one End ID"))
+        );
+    }
+
+    #[test]
+    fn import_columns_report_invalid_groups_and_file_roles_on_their_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("header.csv");
+        std::fs::write(&path, "key,item,other\n").unwrap();
+        let source = Source::inspect(&path).unwrap();
+        for invalid in [
+            "ID(",
+            "ID()",
+            "ID(  )",
+            "ID(a)(b)",
+            "START_ID((a))",
+            "END_ID(a)tail",
+            "LABEL(a)",
+            "TYPE(a)",
+            "IGNORE(a)",
+        ] {
+            let header = format!("key:ID,:{invalid},other");
+            let columns = source.parse_header(&header).unwrap();
+            assert_eq!(ColumnSpec::header(&columns), header);
+            let [first, second, third]: [_; 3] =
+                source.problems(&columns, false).try_into().unwrap();
+            assert!(first.is_none() && third.is_none());
+            assert!(second.unwrap().contains("group"), "{invalid}");
+        }
+        for (header, relationships) in [
+            ("key:ID,item,:TYPE", false),
+            (":START_ID(People),:END_ID(Company),:LABEL", true),
+        ] {
+            let columns = source.parse_header(header).unwrap();
+            let errors = source.problems(&columns, relationships);
+            assert!(errors[..2].iter().all(Option::is_none));
+            assert!(errors[2].as_ref().unwrap().contains("does not apply"));
+        }
+    }
+
+    #[test]
     fn import_columns_put_conflicts_and_bad_values_on_their_own_rows() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("links.csv");
@@ -330,11 +451,11 @@ mod tests {
         let errors = source.problems(&columns, false);
         assert!(errors.iter().all(Option::is_some));
         assert!(errors[2].as_ref().unwrap().contains("Sample row 2"));
-        columns[1].set_role(ColumnRole::Property, "to");
+        columns[1].set_role(&ColumnRole::Property(String::new()), "to");
         let errors = source.problems(&columns, false);
         assert!(errors[0].as_ref().unwrap().contains("Duplicate ID"));
-        columns[0].set_role(ColumnRole::Start, "from");
-        columns[1].set_role(ColumnRole::End, "to");
+        columns[0].set_role(&ColumnRole::Start(None), "from");
+        columns[1].set_role(&ColumnRole::End(None), "to");
         columns[2].skip = true;
         assert_eq!(ColumnSpec::header(&columns), ":START_ID,:END_ID,:IGNORE");
         assert_eq!(source.problems(&columns, true), [None, None, None]);

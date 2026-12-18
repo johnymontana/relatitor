@@ -61,10 +61,7 @@ impl EventEmitter<FileEvent> for FileRow {}
 
 impl FileRow {
     pub(super) fn new(source: Source, cx: &mut Context<Self>) -> Self {
-        let relationships = source
-            .columns()
-            .iter()
-            .any(|n| n.to_ascii_uppercase().contains(":START_ID"));
+        let relationships = source.suggests_relationships();
         let stem = source
             .path()
             .file_stem()
@@ -147,8 +144,14 @@ impl FileRow {
     fn parse(&mut self, cx: &mut Context<Self>) {
         match self.source.parse_header(self.header.read(cx).text()) {
             Err(error) => self.header_error = Some(error),
-            Ok(columns) => {
+            Ok(mut columns) => {
                 self.header_error = None;
+                // A skipped field carries no type or group in the header.
+                for (next, prior) in columns.iter_mut().zip(&self.columns) {
+                    if next.skip && prior.skip {
+                        next.clone_from(prior);
+                    }
+                }
                 self.columns = columns;
                 for (input, column) in self.names.iter().zip(&self.columns) {
                     input.update(cx, |field, cx| field.set_text(&column.name, cx));
@@ -199,11 +202,15 @@ impl FileRow {
                         let spec = &mut file.columns[column];
                         match picker {
                             Picker::Role => {
-                                spec.set_role(choices[index], &file.source.columns()[column]);
+                                spec.set_role(&choices[index], &file.source.columns()[column]);
                                 file.names[column]
                                     .update(cx, |field, cx| field.set_text(&spec.name, cx));
                             }
-                            Picker::Type => spec.kind = TYPES[index].into(),
+                            Picker::Type => {
+                                if let ColumnRole::Property(kind) = &mut spec.role {
+                                    *kind = TYPES[index].into();
+                                }
+                            }
                         }
                         file.write_header(cx);
                     })
@@ -232,11 +239,16 @@ impl FileRow {
         cx.notify();
     }
 
-    fn picker(&self, column: usize, picker: Picker, cx: &mut Context<Self>) -> gpui::Div {
-        let spec = &self.columns[column];
-        let (key, value) = match picker {
-            Picker::Role => ("role", spec.role.label()),
-            Picker::Type => ("type", type_name(&spec.kind)),
+    fn picker(
+        &self,
+        column: usize,
+        picker: Picker,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let key = match picker {
+            Picker::Role => "role",
+            Picker::Type => "type",
         };
         let id = format!("import-{key}-{column}");
         let label = format!("{} {key}, {value}", self.source.columns()[column]);
@@ -337,7 +349,7 @@ impl FileRow {
                                 if spec.skip {
                                     el.child("Skipped")
                                 } else {
-                                    el.child(self.picker(i, Picker::Role, cx))
+                                    el.child(self.picker(i, Picker::Role, spec.role.label(), cx))
                                 }
                             }))
                             .child(
@@ -352,8 +364,10 @@ impl FileRow {
                                     }),
                             )
                             .child(kind().map(|el| {
-                                if !spec.skip && spec.role == ColumnRole::Property {
-                                    el.child(self.picker(i, Picker::Type, cx))
+                                if !spec.skip
+                                    && let ColumnRole::Property(value) = &spec.role
+                                {
+                                    el.child(self.picker(i, Picker::Type, type_name(value), cx))
                                 } else {
                                     el.child("—")
                                 }
