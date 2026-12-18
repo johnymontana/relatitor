@@ -13,7 +13,7 @@ use relatitor_core::{
         self, ElementId, Target,
         fields::{Changes, editable},
     },
-    result::{Map, Value},
+    result::{Map, Value, fold_text, table::cell_text},
     shell::{DatabaseId, Mode, OpenDatabase},
 };
 use std::collections::BTreeSet;
@@ -84,6 +84,33 @@ impl<'a> Element<'a> {
     }
 }
 
+fn current_text(value: &Value) -> String {
+    if !editable(value) {
+        return "Vector · read-only".into();
+    }
+    let text;
+    let raw = match value {
+        Value::String(s) => s.as_str(),
+        _ => {
+            text = cell_text(value);
+            &text
+        }
+    };
+    let folded = fold_text(raw, 1, 48);
+    let suffix = if folded.is_folded() { "…" } else { "" };
+    format!("{} · {}{suffix}", value.type_name(), folded.shown)
+}
+
+impl Editing {
+    fn form_mut(&mut self) -> Option<&mut Form> {
+        match self {
+            Editing::Idle => None,
+            Editing::Inline(form) => Some(form),
+            Editing::Graph(panel) => panel.form.as_mut(),
+        }
+    }
+}
+
 /// Palette actions reach the form from the root, regardless of key focus.
 pub(in crate::shell) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     this.on_action(
@@ -93,6 +120,16 @@ pub(in crate::shell) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Cont
 }
 
 impl Shell {
+    fn cancel_field(&mut self, id: DatabaseId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(state) = self.inspector.get_mut(id)
+            && let Editing::Graph(panel) = std::mem::replace(&mut state.editing, Editing::Idle)
+        {
+            self.restore_graph_selection(id, panel, cx);
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
     fn add_inspector_field(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.workspace().active_id() else {
             return;

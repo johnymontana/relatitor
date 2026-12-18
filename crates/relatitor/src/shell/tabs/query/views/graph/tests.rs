@@ -2158,6 +2158,22 @@ fn property_target_replaces_inline_and_ignores_superseded_checks(cx: &mut TestAp
             )
         });
 
+        select_on_page(&shell, id, Selection::of_nodes(["22"]), cx);
+        wait_for_inspector(&shell, id, cx);
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.finish_property_check(id, old, Err("wrong selection".into()), notice, window, cx);
+                s.finish_property_check(id, old, Ok(Stage::new()), notice, window, cx);
+            })
+        });
+        redraw(&shell, cx);
+        assert!(cx.debug_bounds("graph-property-panel").is_none());
+        assert_eq!(selection(&shell, id, cx), Some(Selected::Node("22".into())));
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().len()),
+            1
+        );
+
         // The same target and stage revision in a new result still belong to
         // a new form. Deliver both kinds of late reply deterministically.
         run(&shell, id, PEOPLE, RunKind::Run, cx);
@@ -2211,6 +2227,99 @@ fn property_target_replaces_inline_and_ignores_superseded_checks(cx: &mut TestAp
             Some(Change::SetProperty { target: EditTarget::Node(n), key, value: Value::String(value) })
                 if *n == pending && key == "name" && value == "Boulder"
         )));
+    }
+}
+
+#[gpui::test]
+fn canvas_feedback_property_rejection_clears_on_boolean_kind_and_calendar_edits(
+    cx: &mut TestAppContext,
+) {
+    use crate::ui::date_picker::DatePicker;
+    use relatitor_core::result::{Date, Value};
+
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_dir, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(theme, cx));
+        let id = open_query(&shell, &path, cx);
+        shell.update(cx, |s, cx| s.toggle_edit(cx));
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).is_some());
+        run(
+            &shell,
+            id,
+            "MATCH (p:Person) RETURN p LIMIT 3",
+            RunKind::Run,
+            cx,
+        );
+        open_properties(&shell, id, Target::Node { id: "20".into() }, cx);
+        let click = |selector, cx: &mut VisualTestContext| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} is drawn"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let reject = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                shell.update(cx, |s, cx| {
+                    let check = s.inspector.get(id).unwrap().property_check().unwrap();
+                    let notice = s.begin_notice(id, cx).unwrap();
+                    s.finish_property_check(
+                        id,
+                        check,
+                        Err("synthetic refusal".into()),
+                        notice,
+                        window,
+                        cx,
+                    );
+                })
+            });
+            redraw(&shell, cx);
+            assert!(cx.debug_bounds("property-rejected").is_some());
+        };
+        let cleared = |cx: &mut VisualTestContext| {
+            assert!(cx.debug_bounds("property-rejected").is_none());
+            assert!(cx.debug_bounds("inspector-stage").is_some());
+        };
+
+        click("property-edit-active", cx);
+        reject(cx);
+        click("inspector-boolean-1", cx);
+        cleared(cx);
+        reject(cx);
+        click("inspector-field-kind-0", cx);
+        cleared(cx);
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("true")));
+        click("inspector-field-kind-4", cx);
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input("2026-12-17");
+        cx.run_until_parked();
+        reject(cx);
+        click("inspector-calendar", cx);
+        assert!(cx.debug_bounds("property-rejected").is_some());
+        let day = Date {
+            year: 2026,
+            month: 12,
+            day: 18,
+        };
+        let day_selector = DatePicker::day_selector("inspector-field-date", day);
+        click(Box::leak(day_selector.into_boxed_str()), cx);
+        cleared(cx);
+        click("inspector-stage", cx);
+        wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
+        assert_eq!(
+            shell.read_with(cx, |s, _| {
+                s.edits.stage(id).unwrap().compile()[0].params["value"].clone()
+            }),
+            Value::Date(day)
+        );
     }
 }
 
