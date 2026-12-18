@@ -25,18 +25,30 @@ impl Target {
         }
     }
 
-    /// Keep one result per section, including when a subheading matches.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Heading(section) => section.title(),
+            Self::EngineSettings => "Engine settings",
+        }
+    }
+
+    fn browse_visible(self) -> bool {
+        matches!(self, Self::Heading(_))
+    }
+
     pub fn matching(query: &str) -> impl Iterator<Item = Self> + use<> {
         let query = query.trim().to_ascii_lowercase();
-        Section::ALL.into_iter().filter_map(move |section| {
-            if section.title().to_ascii_lowercase().contains(&query) {
-                Some(Self::Heading(section))
-            } else if section == Section::Limits && "engine settings".contains(&query) {
-                Some(Self::EngineSettings)
-            } else {
-                None
-            }
-        })
+        Section::ALL
+            .into_iter()
+            .flat_map(Section::targets)
+            .copied()
+            .filter(move |target| {
+                if query.is_empty() {
+                    target.browse_visible()
+                } else {
+                    target.title().to_ascii_lowercase().contains(&query)
+                }
+            })
     }
 }
 
@@ -49,6 +61,25 @@ impl Section {
         Self::Extensions,
         Self::Limits,
     ];
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|section| *section == self)
+            .unwrap()
+    }
+
+    fn targets(self) -> &'static [Target] {
+        use Target::{EngineSettings, Heading};
+        match self {
+            Self::Serve => &[Heading(Self::Serve)],
+            Self::BackUp => &[Heading(Self::BackUp)],
+            Self::Sync => &[Heading(Self::Sync)],
+            Self::Import => &[Heading(Self::Import)],
+            Self::Extensions => &[Heading(Self::Extensions)],
+            Self::Limits => &[Heading(Self::Limits), EngineSettings],
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -83,7 +114,7 @@ mod tests {
             Section::ALL.map(Target::Heading)
         );
         for (index, section) in Section::ALL.into_iter().enumerate() {
-            assert_eq!(section as usize, index);
+            assert_eq!(section.index(), index);
             assert_eq!(
                 Target::matching(section.label()).next(),
                 Some(Target::Heading(section))
@@ -105,6 +136,12 @@ mod tests {
                 [Target::EngineSettings]
             );
         }
+        assert_eq!(
+            Target::matching("i")
+                .filter(|target| target.section() == Section::Limits)
+                .collect::<Vec<_>>(),
+            [Target::Heading(Section::Limits), Target::EngineSettings,]
+        );
         assert_eq!(Target::EngineSettings.section(), Section::Limits);
         assert_eq!(Target::matching("no such section").next(), None);
     }

@@ -6,9 +6,9 @@ use gpui::{
     actions, div, prelude::*, px,
 };
 use relatitor_core::operate::navigation::Target;
-use relatitor_core::shell::{DatabaseId, DatabaseTab, Mode, OpenState, Scope};
+use relatitor_core::shell::{DatabaseId, DatabaseTab, Scope};
 
-use super::{OperateTabs, Section};
+use super::{OperateTabs, Section, local_operate_available};
 use crate::{
     icons::Icon,
     shell::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell, keys},
@@ -84,15 +84,20 @@ impl OperateTabs {
 
 impl Shell {
     pub(crate) fn pick_operate_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(db) = self.workspace().active().filter(|db| {
-            self.route().scope() == Scope::Database
-                && db.state() == &OpenState::Open
-                && db.mode() != Mode::Remote
-        }) else {
+        let Some(db) = self
+            .workspace()
+            .active()
+            .filter(|db| self.route().scope() == Scope::Database && local_operate_available(db))
+        else {
             return;
         };
         let id = db.id();
-        if let Some(picker) = &self.operate.picker {
+        if let Some(picker) = self
+            .operate
+            .picker
+            .as_ref()
+            .filter(|picker| picker.id == id)
+        {
             window.focus(&picker.search.focus_handle(cx), cx);
             return;
         }
@@ -142,20 +147,7 @@ impl Shell {
 
 fn status(shell: &Shell, id: DatabaseId, section: Section) -> Option<&'static str> {
     match section {
-        Section::Serve => {
-            let panel = shell.serve.get(id)?;
-            if panel.confirming {
-                Some("Review")
-            } else {
-                use super::serve::ServeStatus;
-                match panel.status {
-                    ServeStatus::Starting { .. } => Some("Starting"),
-                    ServeStatus::Running { .. } => Some("Running"),
-                    ServeStatus::Stopping => Some("Stopping"),
-                    _ => None,
-                }
-            }
-        }
+        Section::Serve => shell.serve.get(id)?.navigation_status(),
         Section::BackUp => shell.operate.get(id)?.is_running().then_some("Running"),
         Section::Sync => shell.operate.sync.panels.get(&id)?.navigation_status(),
         Section::Import => shell.operate.imports.get(&id)?.navigation_status(),
@@ -174,11 +166,11 @@ impl Navigation {
         }
         if let Some(target) = self.anchor.get() {
             match target {
-                Target::Heading(section) => self.handle.scroll_to_top_of_item(section as usize),
+                Target::Heading(section) => self.handle.scroll_to_top_of_item(section.index()),
                 // The viewer is the last, height-limited part of Limits.
                 Target::EngineSettings => self.handle.scroll_to_bottom(),
             }
-            target.section() as usize
+            target.section().index()
         } else {
             self.handle.top_item()
         }
@@ -216,20 +208,69 @@ impl Navigation {
         // Reserve room for all six short labels with their activity text.
         let compact = super::super::centre_width(shell, window) < 820.;
         let statuses = Section::ALL.map(|section| status(shell, id, section));
-        let label = |section: Section, title: &str| match statuses[section as usize] {
+        let label = |section: Section, title: &str| match statuses[section.index()] {
             Some(state) => format!("{title} · {state}"),
             None => title.to_string(),
         };
         let current = Section::ALL[selected];
-        let trigger = if compact {
-            Button::new(
-                "operate-jump",
-                format!("{} ▾", label(current, current.label())),
+        let current_label = compact.then(|| label(current, current.label()));
+        let picker = Picker::render(shell, id, current_label, &self.trigger, label, cx);
+        let row = div()
+            .debug_selector(|| "operate-navigation".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .h(px(40.))
+            .px(px(16.))
+            .border_b_1()
+            .border_color(cx.theme().line)
+            .bg(cx.theme().ground)
+            .child(picker);
+        if compact {
+            let active = Section::ALL
+                .into_iter()
+                .filter(|s| *s != current && statuses[s.index()].is_some())
+                .map(|s| label(s, s.label()))
+                .collect::<Vec<_>>()
+                .join("   ");
+            row.child(SMALL.apply(div()).min_w_0().truncate().child(active))
+                .child(
+                    SMALL
+                        .apply(div())
+                        .flex_none()
+                        .text_color(cx.theme().muted)
+                        .child(SHORTCUT),
+                )
+        } else {
+            let tabs = Section::ALL.into_iter().fold(
+                TabBar::new("operate-tabs", TabBarKind::Secondary),
+                |tabs, section| {
+                    tabs.tab(Tab::new(label(section, section.label())).tooltip(section.title()))
+                },
+            );
+            row.child(
+                tabs.selected(selected)
+                    .on_select(cx.listener(move |shell, index, _, cx| {
+                        shell.operate.jump(id, Section::ALL[*index], cx)
+                    })),
             )
-            .aria_label(format!(
-                "Jump to an Operate section, current {}",
-                label(current, current.label())
-            ))
+        }
+    }
+}
+
+impl Picker {
+    fn render(
+        shell: &Shell,
+        id: DatabaseId,
+        current_label: Option<String>,
+        focus: &FocusHandle,
+        label: impl Fn(Section, &str) -> String,
+        cx: &mut Context<Shell>,
+    ) -> Popover {
+        let trigger = if let Some(current) = current_label {
+            Button::new("operate-jump", format!("{current} ▾"))
+                .aria_label(format!("Jump to an Operate section, current {current}"))
         } else {
             Button::icon_only(
                 "operate-jump",
@@ -237,7 +278,7 @@ impl Navigation {
                 format!("Jump to section ({SHORTCUT})"),
             )
         }
-        .track_focus(&self.trigger)
+        .track_focus(focus)
         .on_click(cx.listener(|shell, _, window, cx| {
             shell.pick_operate_section(window, cx);
         }));
@@ -272,61 +313,25 @@ impl Navigation {
                 menu = menu.child("No matching section");
             }
             for target in choices {
-                let section = target.section();
-                let title = match target {
-                    Target::Heading(Section::Limits) => "Limits and durability · Engine settings",
-                    Target::Heading(section) => section.title(),
-                    Target::EngineSettings => "Engine settings",
-                };
+                let title = target.title();
                 menu = menu.child(
-                    Button::new(("operate-choice", section as usize), label(section, title))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.choose_section(id, target, window, cx);
-                        })),
+                    div()
+                        .debug_selector(move || format!("operate-choice-{title}"))
+                        .child(
+                            Button::new(
+                                format!("operate-choice-{title}"),
+                                label(target.section(), title),
+                            )
+                            .on_click(cx.listener(
+                                move |shell, _, window, cx| {
+                                    shell.choose_section(id, target, window, cx);
+                                },
+                            )),
+                        ),
                 );
             }
             picker = picker.content(menu);
         }
-        let row = div()
-            .debug_selector(|| "operate-navigation".into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
-            .h(px(40.))
-            .px(px(16.))
-            .border_b_1()
-            .border_color(cx.theme().line)
-            .bg(cx.theme().ground)
-            .child(picker);
-        if compact {
-            let active = Section::ALL
-                .into_iter()
-                .filter(|s| *s != current && statuses[*s as usize].is_some())
-                .map(|s| label(s, s.label()))
-                .collect::<Vec<_>>()
-                .join("   ");
-            row.child(SMALL.apply(div()).min_w_0().truncate().child(active))
-                .child(
-                    SMALL
-                        .apply(div())
-                        .flex_none()
-                        .text_color(cx.theme().muted)
-                        .child(SHORTCUT),
-                )
-        } else {
-            let tabs = Section::ALL.into_iter().fold(
-                TabBar::new("operate-tabs", TabBarKind::Secondary),
-                |tabs, section| {
-                    tabs.tab(Tab::new(label(section, section.label())).tooltip(section.title()))
-                },
-            );
-            row.child(
-                tabs.selected(selected)
-                    .on_select(cx.listener(move |shell, index, _, cx| {
-                        shell.operate.jump(id, Section::ALL[*index], cx)
-                    })),
-            )
-        }
+        picker
     }
 }

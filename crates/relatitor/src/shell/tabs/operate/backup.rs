@@ -60,41 +60,22 @@ pub const NO_STOP: &str = "Relate's clone has no progress and cannot be stopped 
 
 /// The Back up and convert panel of every open database, by id.
 #[derive(Default)]
-pub struct OperateTabs {
+pub(super) struct BackupPanels {
     by_database: HashMap<DatabaseId, BackupPanel>,
-    pub(super) extensions: HashMap<DatabaseId, super::extensions::Panel>,
-    pub(super) sync: super::sync::Tabs,
-    pub(super) imports: HashMap<DatabaseId, super::import::Panel>,
-    /// The Limits and durability panel of every open database (issue #232).
-    pub engine_settings: super::engine_settings::EngineSettingsPanels,
-    pub(super) navigation: HashMap<DatabaseId, super::navigation::Navigation>,
-    pub(super) picker: Option<super::navigation::Picker>,
-    pub(super) visible: Option<DatabaseId>,
 }
 
-impl OperateTabs {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn get(&self, id: DatabaseId) -> Option<&BackupPanel> {
+impl BackupPanels {
+    pub(super) fn get(&self, id: DatabaseId) -> Option<&BackupPanel> {
         self.by_database.get(&id)
     }
 
-    pub fn get_mut(&mut self, id: DatabaseId) -> Option<&mut BackupPanel> {
+    fn get_mut(&mut self, id: DatabaseId) -> Option<&mut BackupPanel> {
         self.by_database.get_mut(&id)
     }
 
-    /// Forgets the panel of `id`. A copy that is running goes on to its end
-    /// on its background thread (the engine cannot stop it); its result is
-    /// dropped.
-    pub fn drop_for(&mut self, id: DatabaseId) {
+    /// A running copy finishes on its background thread. Its result is dropped.
+    pub(super) fn drop_for(&mut self, id: DatabaseId) {
         self.by_database.remove(&id);
-        self.imports.remove(&id);
-        self.sync.panels.remove(&id);
-        self.extensions.remove(&id);
-        self.engine_settings.drop_for(id);
-        self.navigation.remove(&id);
     }
 }
 
@@ -176,12 +157,12 @@ pub(super) fn ensure(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>)
         _subscriptions: subscriptions,
     };
     panel.check = check_target(&panel.plan(cx));
-    shell.operate.by_database.insert(id, panel);
+    shell.operate.backups.by_database.insert(id, panel);
 }
 
 /// Checks the target of `id` again after its path changed.
 pub(super) fn recheck(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(panel) = shell.operate.get_mut(id) else {
+    let Some(panel) = shell.operate.backups.get_mut(id) else {
         return;
     };
     let plan = panel.plan(cx);
@@ -227,7 +208,7 @@ pub(super) fn set_format(
     format: Option<SnapshotFormat>,
     cx: &mut Context<Shell>,
 ) {
-    if let Some(panel) = shell.operate.get_mut(id) {
+    if let Some(panel) = shell.operate.backups.get_mut(id) {
         panel.format = format;
         panel.copied = false;
         cx.notify();
@@ -258,7 +239,7 @@ pub(super) fn start(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) 
     {
         return false;
     }
-    let Some(panel) = shell.operate.get_mut(id) else {
+    let Some(panel) = shell.operate.backups.get_mut(id) else {
         return false;
     };
     if panel.running.is_some() {
@@ -309,7 +290,7 @@ fn finish(
     result: Result<CloneReport, CloneError>,
     cx: &mut Context<Shell>,
 ) {
-    let Some(panel) = shell.operate.get_mut(id) else {
+    let Some(panel) = shell.operate.backups.get_mut(id) else {
         return;
     };
     let Some(running) = panel.running.take() else {
@@ -428,7 +409,7 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
                 })
                 .on_click(cx.listener(move |shell, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
-                    if let Some(panel) = shell.operate.get_mut(id) {
+                    if let Some(panel) = shell.operate.backups.get_mut(id) {
                         panel.copied = true;
                     }
                     cx.notify();

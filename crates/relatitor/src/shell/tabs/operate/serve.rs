@@ -49,7 +49,7 @@ use relatitor_core::serve::{
     exit_words, generate_credential, snippets, suggested_ports, unexpected_exit, validate,
 };
 use relatitor_core::settings::{SecretKey, SecretValue, Secrets};
-use relatitor_core::shell::{DatabaseId, DatabaseTab, OpenState};
+use relatitor_core::shell::{DatabaseId, OpenState};
 
 use crate::icons::{Icon, icon};
 use crate::services::{AppSecrets, CliCheck};
@@ -149,6 +149,18 @@ pub struct ServePanel {
 }
 
 impl ServePanel {
+    pub(super) fn navigation_status(&self) -> Option<&'static str> {
+        if self.confirming {
+            return Some("Review");
+        }
+        match self.status {
+            ServeStatus::Starting { .. } => Some("Starting"),
+            ServeStatus::Running { .. } => Some("Running"),
+            ServeStatus::Stopping => Some("Stopping"),
+            _ => None,
+        }
+    }
+
     /// The plan as the panel holds it now, or why a port field cannot be read.
     pub fn plan(&self, cx: &gpui::App) -> Result<ServePlan, String> {
         let mut plan = ServePlan::new(self.database.clone());
@@ -894,19 +906,7 @@ impl Shell {
     /// Shows the Operate tab of the database showing, with its Serve panel.
     /// The action `operate.serve` runs it; nothing starts.
     pub(crate) fn show_serve(&mut self, _window: &mut Window, cx: &mut Context<Shell>) {
-        let Some(id) = self.route().workspace().active_id() else {
-            return;
-        };
-        self.select_tab(DatabaseTab::Operate, cx);
-        if self
-            .route()
-            .workspace()
-            .get(id)
-            .is_some_and(|db| db.state() == &OpenState::Open)
-        {
-            ensure(self, id, cx);
-            self.operate.jump(id, super::Section::Serve, cx);
-        }
+        self.show_operate_section(super::Section::Serve, cx);
     }
 
     /// Debug aid for the start word `serve:` and the tests: turns `surface` of
