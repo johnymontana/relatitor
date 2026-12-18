@@ -1,6 +1,6 @@
 # Graph composition across Fleet stores
 
-**Status: in design.** Started 18 December 2026 with `/gbuild:design`. Not yet approved. The [user stories](user-stories.md) cover 14 stories in scope (GC1–GC14).
+**Approved on 18 December 2026.** The [user stories](user-stories.md) cover 14 stories in scope (GC1–GC14).
 
 ## Destination
 
