@@ -10,11 +10,17 @@
 //!
 //! A document the system asks the app to open (a Finder double-click or Open
 //! With) is held to a narrower rule, [`is_document_store`]: only a `.rl` file.
+//! The system sends it as a URL, read by [`document_store`].
 //!
 //! Nothing here opens a store or reads one: deciding needs only whether a path is
 //! a folder (ADR-0037).
 
 use std::path::{Path, PathBuf};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod document_url;
+#[cfg(not(target_arch = "wasm32"))]
+pub use document_url::{DocumentRefusal, document_store};
 
 /// The extension of a single-file store.
 pub const STORE_FILE_EXTENSION: &str = "rl";

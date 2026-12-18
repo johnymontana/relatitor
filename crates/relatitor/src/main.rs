@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use gpui::{App, Menu, MenuItem, actions};
+use gpui::{App, Application, Menu, MenuItem, actions};
 use relatitor_core::settings::ThemeChoice;
 
 use open_requests::OpenRequests;
@@ -125,30 +125,43 @@ impl Args {
 
     /// The one window this run opens. When several modes are asked for, the
     /// first of this order wins.
-    fn launch(&self) -> Launch<'_> {
+    fn launch(&self) -> Launch {
         if let Some(options) = &self.popup_probe {
-            Launch::PopupProbe(options)
+            Launch::PopupProbe(options.clone())
         } else if let Some(options) = &self.selftest {
-            Launch::SelfTest(options)
+            Launch::SelfTest(options.clone())
         } else if self.key_probe {
             Launch::KeyProbe
         } else if self.gallery {
             Launch::Gallery(self.gallery_section)
         } else {
-            Launch::Main(&self.open)
+            Launch::Main(self.open.clone())
         }
     }
 }
 
 /// The window a run opens, decided once from [`Args`].
 #[derive(Debug)]
-enum Launch<'a> {
-    PopupProbe(&'a popup_probe::ProbeOptions),
-    SelfTest(&'a graph::SelfTestOptions),
+enum Launch {
+    PopupProbe(popup_probe::ProbeOptions),
+    SelfTest(graph::SelfTestOptions),
     KeyProbe,
     Gallery(Option<usize>),
     /// The main window, opening these stores.
-    Main(&'a [PathBuf]),
+    Main(Vec<PathBuf>),
+}
+
+impl Launch {
+    /// The stores the system will ask this run's window to open. Only the main
+    /// window takes them; every mode is named, so a new one has to choose.
+    fn open_requests(&self, app: &Application) -> OpenRequests {
+        match self {
+            Launch::Main(_) => OpenRequests::from_system(app),
+            Launch::PopupProbe(_) | Launch::SelfTest(_) | Launch::KeyProbe | Launch::Gallery(_) => {
+                OpenRequests::none()
+            }
+        }
+    }
 }
 
 /// When the process started, for the start-up timing line (issue #137).
@@ -180,11 +193,9 @@ fn main() {
     let app = graph::linux::application();
     #[cfg(not(target_os = "linux"))]
     let app = gpui_platform::application();
+    let launch = args.launch();
     // The system can ask for documents before the launch closure runs.
-    let requests = match args.launch() {
-        Launch::Main(_) => OpenRequests::from_system(&app),
-        _ => OpenRequests::none(),
-    };
+    let requests = launch.open_requests(&app);
     app.with_assets(assets::Assets).run(move |cx: &mut App| {
         #[cfg(target_os = "linux")]
         graph::linux::dispatch_gtk(cx);
@@ -211,16 +222,16 @@ fn main() {
             disabled: false,
         }]);
 
-        match args.launch() {
-            Launch::PopupProbe(options) => popup_probe::run(options.clone(), cx),
-            Launch::SelfTest(options) => graph::run_selftest(options.clone(), cx),
+        match launch {
+            Launch::PopupProbe(options) => popup_probe::run(options, cx),
+            Launch::SelfTest(options) => graph::run_selftest(options, cx),
             Launch::KeyProbe => graph::probe::open_window(cx),
             Launch::Gallery(section) => gallery::open_gallery_window(section, cx),
             Launch::Main(paths) => {
                 // The keychain and the relate CLI, for the Serve panel (issue #332).
                 // Only the main window has them; nothing is touched until it is used.
                 services::init(cx);
-                window::open_main_window(paths.to_vec(), requests, cx);
+                window::open_main_window(paths, requests, cx);
             }
         }
         cx.on_window_closed(|cx, _| {
