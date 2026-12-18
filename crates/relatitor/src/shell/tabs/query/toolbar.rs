@@ -133,7 +133,7 @@ pub fn toolbar(
         "query-expand",
         Button::new(
             "query-expand",
-            if tab.editor.read(cx).expanded() {
+            if tab.editor_expanded {
                 "Collapse editor"
             } else {
                 "Expand editor"

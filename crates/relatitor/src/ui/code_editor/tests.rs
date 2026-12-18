@@ -593,14 +593,20 @@ fn command(key: &str) -> String {
 }
 
 fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<Host>, &'a mut VisualTestContext) {
+    open_with(cx, |editor| editor.with_text(text))
+}
+
+fn open_with(
+    cx: &mut TestAppContext,
+    configure: impl FnOnce(CodeEditor) -> CodeEditor,
+) -> (Entity<Host>, &mut VisualTestContext) {
     cx.update(|cx| {
         theme::init_for_tests(ThemeChoice::Dark, cx);
         crate::ui::init(cx);
         cx.bind_keys(registered_key_bindings());
     });
-    let text = text.to_owned();
     let (host, cx) = cx.add_window_view(move |window, cx| {
-        let editor = cx.new(|cx| CodeEditor::new(cx).with_text(&text));
+        let editor = cx.new(|cx| configure(CodeEditor::new(cx)));
         let subscription = cx.subscribe(&editor, |host: &mut Host, _, event: &EditorEvent, _| {
             host.events.push(*event)
         });
@@ -746,6 +752,55 @@ fn tab_indents_and_escape_then_tab_leaves(cx: &mut TestAppContext) {
     );
     let after = host.read_with(cx, |host, _| host.after.clone());
     assert!(cx.update(|window, _| after.is_focused(window)));
+}
+
+#[gpui::test]
+fn language_highlights_source_independently_of_label_and_tab_traversal(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        for (language, label, source, first, comment) in [
+            (
+                Language::Cypher,
+                "Cypher editor",
+                "MATCH (p)",
+                TokenKind::Keyword,
+                "// ",
+            ),
+            (
+                Language::OntologyYaml,
+                "Ontology YAML",
+                "nodes: []",
+                TokenKind::Keyword,
+                "# ",
+            ),
+            (
+                Language::Json,
+                "Request body",
+                r#""café🙂""#,
+                TokenKind::String,
+                "",
+            ),
+        ] {
+            let mut app = cx.new_app();
+            let (host, cx) = open_with(&mut app, |e| {
+                let e = e.with_text(source).language(language);
+                if language == Language::Cypher {
+                    e
+                } else {
+                    e.aria_label(label)
+                }
+            });
+            cx.update(|_, cx| theme::set_choice_unsaved(theme, cx));
+            cx.simulate_accessibility_activation();
+            assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains(label)));
+            editor(&host, cx).read_with(cx, |e, _| assert_eq!(e.tokens[0].kind, first));
+            cx.simulate_keystrokes("home tab");
+            assert_eq!(text(&host, cx), format!("  {source}"));
+            cx.simulate_keystrokes("shift-tab");
+            assert_eq!(text(&host, cx), source);
+            cx.simulate_keystrokes(&command("/"));
+            assert_eq!(text(&host, cx), format!("{comment}{source}"));
+        }
+    }
 }
 
 #[gpui::test]
@@ -1388,7 +1443,7 @@ fn query_wrap_reveals_the_caret_after_reflow_and_scrolls_back_on_load(cx: &mut T
     let editor = editor(&host, cx);
     cx.simulate_resize(size(px(400.), px(800.)));
     editor.update(cx, |e, cx| {
-        e.max_lines = Some(4);
+        e.set_height(EditorHeight::MaxLines(4), cx);
         e.toggle_wrap(cx);
     });
     cx.run_until_parked();
@@ -1416,4 +1471,59 @@ fn query_wrap_reveals_the_caret_after_reflow_and_scrolls_back_on_load(cx: &mut T
                 .contains(&e.cursor_bounds().unwrap().origin)
         );
     });
+}
+
+#[gpui::test]
+fn query_wrap_keeps_a_moving_unicode_caret_visible_in_both_modes(cx: &mut TestAppContext) {
+    let statement = format!(
+        "{}RETURN '{}'",
+        "RETURN '東京🙂'\n".repeat(9),
+        "café🙂 ".repeat(32)
+    );
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (host, cx) = open_with(&mut app, |e| e.max_lines(4));
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        let editor = editor(&host, cx);
+        let visible = |cx: &mut VisualTestContext| {
+            editor.read_with(cx, |e, _| {
+                let caret = e.cursor_bounds().unwrap();
+                let viewport = e.scroll.bounds();
+                assert!(
+                    viewport.contains(&caret.origin)
+                        && caret.bottom() <= viewport.bottom()
+                        && caret.right() <= viewport.right(),
+                    "{caret:?} {viewport:?}"
+                );
+                e.scroll.offset().y
+            })
+        };
+        for wrap in [false, true] {
+            cx.simulate_resize(size(px(640.), px(600.)));
+            editor.update(cx, |e, cx| {
+                if e.wraps() != wrap {
+                    e.toggle_wrap(cx);
+                }
+                e.set_text_at_start(&statement, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(visible(cx), px(0.));
+            cx.simulate_keystrokes("down down down down down down down down down end");
+            let offset = visible(cx);
+            assert!(offset < px(0.));
+            assert_eq!(editor.read_with(cx, |e, _| e.cursor()), statement.len());
+            assert_eq!(scroll_x(&editor, cx) > px(0.), !wrap);
+            if wrap {
+                cx.simulate_resize(size(px(300.), px(600.)));
+                cx.run_until_parked();
+                assert!(visible(cx) < offset, "the narrower width adds more rows");
+            }
+            cx.simulate_keystrokes("home up up up up up up up up up");
+            assert!(visible(cx) > offset);
+            editor.update(cx, |e, cx| e.set_text_at_start(&statement, cx));
+            cx.run_until_parked();
+            assert_eq!(visible(cx), px(0.));
+            assert_eq!(scroll_x(&editor, cx), px(0.));
+        }
+    }
 }

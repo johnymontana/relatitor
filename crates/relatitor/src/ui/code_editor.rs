@@ -1,6 +1,6 @@
-//! The Cypher editor: multi-line text with highlighting, line numbers, bracket
-//! matching, auto-indent, comment toggling, find, undo and redo, and the
-//! engine's syntax errors underlined where it reports them (issue #21).
+//! A code editor for Cypher, ontology YAML and JSON. It supports highlighting,
+//! line numbers, bracket matching, auto-indent, comment toggling, find, undo
+//! and redo, and underlines syntax errors at the reported position (#21).
 //!
 //! ```ignore
 //! let editor = cx.new(|cx| CodeEditor::new(cx).with_text("MATCH (n) RETURN n LIMIT 25"));
@@ -16,11 +16,10 @@
 //! It is a GPUI element, not a field in a web page, so copy, paste, undo and
 //! input methods go through GPUI and the platform's input handler, as in
 //! [`text_input`](super::text_input). Every key it binds is in its own key
-//! context, [`CONTEXT`] (ADR-0010). Tab indents while the editor has the focus;
-//! Escape then Tab moves the focus on. Run (Cmd-Enter, Ctrl-Enter off macOS) is
-//! a global command shortcut in the action registry; only the editor handles it,
-//! so it acts only while an editor has the focus. It emits [`EditorEvent::Run`]
-//! and runs nothing itself.
+//! context, [`CONTEXT`] (ADR-0010). Tab indents by default. In a form field
+//! or after Escape, Tab moves the focus on. Run (Cmd-Enter, Ctrl-Enter off
+//! macOS) is a global command shortcut. The focused editor emits
+//! [`EditorEvent::Run`] and runs nothing itself.
 //!
 //! Query wraps long lines by default using GPUI’s font metrics. The source
 //! stays unchanged. With wrapping off, a long line scrolls sideways under
@@ -28,8 +27,7 @@
 //! wheel or trackpad scroll moves the text, and up and down stay with the
 //! editor's vertical scroll (issue #170).
 //!
-//! The highlighting comes from `relatitor_core::cypher::tokenize`, which is for
-//! display only. The editor never builds Cypher; it holds the text.
+//! Highlighting is for display only. The editor never builds Cypher.
 //!
 //! Completion (issue #22) is in [`complete`]: a list under the word being
 //! typed, from a source the owner pushes in with
@@ -281,15 +279,43 @@ struct FindState {
     current: Option<usize>,
 }
 
-/// The Cypher editor. See the module documentation.
+/// The syntax of the source, independent of its place in a form.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Cypher,
+    OntologyYaml,
+    Json,
+}
+
+/// How much space the editor's text area takes before it scrolls.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum EditorHeight {
+    Content,
+    MaxLines(usize),
+    Fixed(Pixels),
+    Fill,
+}
+
+pub fn height_for_lines(lines: usize) -> Pixels {
+    px(lines as f32 * MONO.line_height_px() + 2. * PADDING_Y)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reveal {
+    Caret,
+    Definition,
+}
+
+/// The code editor. See the module documentation.
 pub struct CodeEditor {
     focus_handle: FocusHandle,
     buffer: EditorBuffer,
     history: UndoStack,
     tokens: Vec<Token>,
     syntax_errors: Vec<SyntaxError>,
-    yaml: bool,
-    json_properties: bool,
+    language: Language,
+    aria_label: &'static str,
+    tab_traversal: bool,
     find: FindState,
     find_input: Entity<TextInput>,
     layout: Option<Layout>,
@@ -298,12 +324,10 @@ pub struct CodeEditor {
     /// How far the text is scrolled sideways, 0 or more. Kept in range when
     /// the editor is drawn.
     scroll_x: Pixels,
-    /// The caret moved: the next paint scrolls sideways to show it, once the
-    /// lines are shaped.
-    pending_reveal: bool,
-    max_lines: Option<usize>,
+    /// The next prepaint knows the measured row and viewport.
+    pending_reveal: Option<Reveal>,
+    height: EditorHeight,
     wrap: bool,
-    expanded: bool,
     is_selecting: bool,
     /// Escape was the last key: the next Tab moves the focus on.
     tab_leaves: bool,
@@ -329,17 +353,17 @@ impl CodeEditor {
             history: UndoStack::default(),
             tokens: Vec::new(),
             syntax_errors: Vec::new(),
-            yaml: false,
-            json_properties: false,
+            language: Language::Cypher,
+            aria_label: "Cypher editor",
+            tab_traversal: false,
             find: FindState::default(),
             find_input,
             layout: None,
             scroll: ScrollHandle::new(),
             scroll_x: px(0.),
-            pending_reveal: false,
-            max_lines: None,
+            pending_reveal: None,
+            height: EditorHeight::Content,
             wrap: false,
-            expanded: false,
             is_selecting: false,
             tab_leaves: false,
             completion: complete::CompletionState::default(),
@@ -347,24 +371,29 @@ impl CodeEditor {
         }
     }
 
-    /// Use YAML highlighting and line comments for the ontology document.
-    pub fn yaml(mut self) -> Self {
-        self.yaml = true;
+    pub fn language(mut self, language: Language) -> Self {
+        self.language = language;
         self.retokenize();
         self
     }
 
-    /// A form field. Tab and Shift-Tab reach the adjacent controls.
-    pub fn json_properties(mut self) -> Self {
-        self.json_properties = true;
+    pub fn aria_label(mut self, label: &'static str) -> Self {
+        self.aria_label = label;
+        self
+    }
+
+    /// Let Tab and Shift-Tab reach the adjacent controls without Escape.
+    pub fn tab_traversal(mut self) -> Self {
+        self.tab_traversal = true;
         self
     }
 
     fn retokenize(&mut self) {
-        self.tokens = if self.yaml {
-            relatitor_core::ontology::yaml::tokenize(self.text())
-        } else {
-            tokenize(self.text())
+        self.tokens = match self.language {
+            Language::OntologyYaml => relatitor_core::ontology::yaml::tokenize(self.text()),
+            // JSON shares the lexer's double-quoted strings, numbers, brackets
+            // and true/false/null literals. The form validates the object.
+            Language::Cypher | Language::Json => tokenize(self.text()),
         };
     }
 
@@ -380,20 +409,7 @@ impl CodeEditor {
     /// Keep the viewport still if the first few lines already fit.
     pub fn reveal_definition(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
         self.reveal(range, cx);
-        let height = self.scroll.bounds().size.height;
-        if height <= px(0.) {
-            return;
-        }
-        let line_height = px(MONO.line_height_px());
-        let line = self.buffer.line_of(self.buffer.cursor());
-        let top = px(PADDING_Y) + line_height * line as f32;
-        let body = (line_height * (self.buffer.line_count() - line).min(5) as f32).min(height);
-        let offset = self.scroll.offset();
-        if top + body > height - offset.y {
-            let above = (height * 0.25).min(height - body);
-            self.scroll
-                .set_offset(point(offset.x, (above - top).min(px(0.))));
-        }
+        self.pending_reveal = Some(Reveal::Definition);
     }
 
     /// Starting text, with nothing to undo.
@@ -405,7 +421,7 @@ impl CodeEditor {
 
     /// Shows at most `lines` lines and scrolls the rest.
     pub fn max_lines(mut self, lines: usize) -> Self {
-        self.max_lines = Some(lines.max(1));
+        self.height = EditorHeight::MaxLines(lines.max(1));
         self
     }
 
@@ -425,14 +441,18 @@ impl CodeEditor {
         cx.notify();
     }
 
-    pub fn expanded(&self) -> bool {
-        self.expanded
+    /// Take all the space allocated by the parent.
+    pub fn fill_height(mut self) -> Self {
+        self.height = EditorHeight::Fill;
+        self
     }
 
-    pub fn toggle_expanded(&mut self, cx: &mut Context<Self>) {
-        self.expanded = !self.expanded;
-        self.scroll_to_cursor();
-        cx.notify();
+    pub fn set_height(&mut self, height: EditorHeight, cx: &mut Context<Self>) {
+        if self.height != height {
+            self.height = height;
+            self.scroll_to_cursor();
+            cx.notify();
+        }
     }
 
     /// The text. Line breaks are `\n`.
@@ -783,8 +803,8 @@ impl CodeEditor {
     }
 
     fn indent(&mut self, _: &Indent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.json_properties || std::mem::take(&mut self.tab_leaves) {
-            // Escape, then Tab: let the focus scope move the focus on.
+        if self.tab_traversal || std::mem::take(&mut self.tab_leaves) {
+            // Let the focus scope move the focus on.
             cx.propagate();
             return;
         }
@@ -798,7 +818,7 @@ impl CodeEditor {
     }
 
     fn outdent(&mut self, _: &Outdent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.json_properties || std::mem::take(&mut self.tab_leaves) {
+        if self.tab_traversal || std::mem::take(&mut self.tab_leaves) {
             cx.propagate();
             return;
         }
@@ -809,9 +829,12 @@ impl CodeEditor {
     }
 
     fn toggle_comment(&mut self, _: &ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) =
-            comment::toggle_comment(&self.buffer, if self.yaml { "# " } else { "// " })
-        {
+        let marker = match self.language {
+            Language::Cypher => "// ",
+            Language::OntologyYaml => "# ",
+            Language::Json => return,
+        };
+        if let Some(edit) = comment::toggle_comment(&self.buffer, marker) {
             self.apply_line_edit(edit, cx);
             self.edited(window);
         }
@@ -1043,30 +1066,9 @@ impl CodeEditor {
         cx.stop_propagation();
     }
 
-    /// Scrolls so the cursor's line shows, when the editor scrolls at all, and
-    /// asks the next paint to bring the caret into view sideways.
+    /// Reveal both axes once the lines have been measured.
     fn scroll_to_cursor(&mut self) {
-        self.pending_reveal = true;
-        // The wrapped row is known only after measurement at the new width.
-        if self.wrap {
-            return;
-        }
-        let viewport = self.scroll.bounds();
-        if viewport.size.height <= px(0.) {
-            return;
-        }
-        let line_height = px(MONO.line_height_px());
-        let line = self.buffer.line_of(self.buffer.cursor());
-        let top = px(PADDING_Y) + line_height * line as f32;
-        let bottom = top + line_height;
-        let offset = self.scroll.offset();
-        let scrolled = -offset.y;
-        if top < scrolled {
-            self.scroll.set_offset(point(offset.x, -top));
-        } else if bottom > scrolled + viewport.size.height {
-            self.scroll
-                .set_offset(point(offset.x, -(bottom - viewport.size.height)));
-        }
+        self.pending_reveal = Some(Reveal::Caret);
     }
 }
 
@@ -1219,7 +1221,6 @@ impl Render for CodeEditor {
             // focus goes elsewhere.
             self.completion.close();
         }
-        let line_height = MONO.line_height_px();
         let key_context = if self.completion.is_open() {
             complete::KEY_CONTEXT_COMPLETING
         } else {
@@ -1228,29 +1229,19 @@ impl Render for CodeEditor {
         let text_area = div()
             .id("code-editor-text")
             .role(gpui::Role::MultilineTextInput)
-            .aria_label(if self.json_properties {
-                "Properties (JSON object)"
-            } else if self.yaml {
-                "Ontology YAML"
-            } else {
-                "Cypher editor"
-            })
+            .aria_label(self.aria_label)
             .when(window.is_a11y_active(), |el| {
                 el.aria_value(self.text().to_owned())
             })
-            .when(self.yaml, |area| area.flex_1().min_h_0())
             .key_context(key_context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .w_full()
-            .when_some(self.max_lines, |this, lines| {
-                if self.expanded {
-                    // Leave the lower part of the Query tab for Params and results.
-                    this.h((window.viewport_size().height * 0.21)
-                        .max(px(lines as f32 * line_height + 2. * PADDING_Y)))
-                } else {
-                    this.max_h(px(lines as f32 * line_height + 2. * PADDING_Y))
-                }
+            .map(|area| match self.height {
+                EditorHeight::Content => area,
+                EditorHeight::MaxLines(lines) => area.max_h(height_for_lines(lines)),
+                EditorHeight::Fixed(height) => area.h(height),
+                EditorHeight::Fill => area.flex_1().min_h_0(),
             })
             .overflow_y_scroll()
             // A sideways delta is the editor's own (`on_scroll`); without this,
@@ -1328,7 +1319,7 @@ impl Render for CodeEditor {
         let error_row = self
             .syntax_errors
             .first()
-            .filter(|_| !self.yaml)
+            .filter(|_| self.language != Language::OntologyYaml)
             .map(|error| {
                 let first = error.message.lines().next().unwrap_or_default();
                 div()
@@ -1350,7 +1341,9 @@ impl Render for CodeEditor {
         MONO.apply(div())
             .flex()
             .flex_col()
-            .when(self.yaml, |area| area.flex_1().min_h_0())
+            .when(self.height == EditorHeight::Fill, |area| {
+                area.flex_1().min_h_0()
+            })
             .w_full()
             .bg(theme.ground)
             .text_color(theme.text)

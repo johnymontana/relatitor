@@ -9,7 +9,7 @@ use crate::{
     typography::SMALL,
     ui::{
         button::Button,
-        code_editor::{CodeEditor, EditorEvent},
+        code_editor::{CodeEditor, EditorEvent, Language},
         segmented::{Segment, SegmentedControl},
         text_input::{InputEvent, TextInput},
     },
@@ -157,7 +157,9 @@ impl Create {
             cx.new(|cx| TextInput::new(cx).placeholder("Search schema or enter a new key"));
         let editor = cx.new(|cx| {
             CodeEditor::new(cx)
-                .json_properties()
+                .language(Language::Json)
+                .aria_label("Properties (JSON object)")
+                .tab_traversal()
                 .soft_wrap()
                 .max_lines(12)
                 .with_text(text)

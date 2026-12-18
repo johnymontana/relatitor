@@ -34,6 +34,7 @@ pub enum ToolbarPopover {
 /// database, dropped when the database closes.
 pub struct QueryTab {
     pub editor: Entity<CodeEditor>,
+    pub(super) editor_expanded: bool,
     pub completion: super::editor::Completion,
     /// Runs the statements: Run, Explain and Profile.
     pub runner: Entity<QueryRunner<QueryOutput>>,
@@ -139,6 +140,7 @@ impl QueryTab {
         params.sync_names(&names, cx);
         Self {
             editor,
+            editor_expanded: false,
             completion: super::editor::Completion::new(db, cx),
             runner,
             reopen,

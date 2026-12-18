@@ -67,7 +67,7 @@ use crate::icons::Icon;
 use crate::query_runner::{RunState, run_query};
 use crate::shell::Shell;
 use crate::theme::ActiveTheme;
-use crate::ui::code_editor::SyntaxError;
+use crate::ui::code_editor::{EditorHeight, SyntaxError, height_for_lines};
 use crate::ui::empty_state::EmptyState;
 use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
 
@@ -103,7 +103,7 @@ impl QueryTabs {
 
 /// Keep the active database's pending graph edits current even when
 /// another tab shows. Only build the editor and sidebar for Query.
-pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>) {
+pub fn prepare(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     if shell.route.scope() != Scope::Database {
         return;
     }
@@ -118,6 +118,19 @@ pub fn prepare(shell: &mut Shell, _window: &mut Window, cx: &mut Context<Shell>)
     if showing {
         editor::sync(shell, id, cx);
         shell.ensure_query_tab(id, cx);
+        if let Some(tab) = shell.query.get(id) {
+            // Reserve room below the editor for Params and the result.
+            let height = if tab.editor_expanded {
+                EditorHeight::Fixed(
+                    (window.viewport_size().height * 0.21)
+                        .max(height_for_lines(state::EDITOR_LINES)),
+                )
+            } else {
+                EditorHeight::MaxLines(state::EDITOR_LINES)
+            };
+            tab.editor
+                .update(cx, |editor, cx| editor.set_height(height, cx));
+        }
     }
     views::graph::sync_preview(shell, id, cx);
     if showing {
@@ -654,9 +667,8 @@ impl Shell {
     }
 
     pub(in crate::shell) fn toggle_editor_size(&mut self, id: DatabaseId, cx: &mut Context<Shell>) {
-        self.update_query_tab(id, cx, |tab, cx| {
-            tab.editor
-                .update(cx, |editor, cx| editor.toggle_expanded(cx));
+        self.update_query_tab(id, cx, |tab, _| {
+            tab.editor_expanded = !tab.editor_expanded;
         });
     }
 

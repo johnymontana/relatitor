@@ -295,6 +295,61 @@ fn showing_query_makes_its_tab_with_the_toolbar_and_pills(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn query_wrap_expansion_button_and_shortcut_agree_per_database(cx: &mut TestAppContext) {
+    use crate::shell::{keys, tests::press};
+
+    let (Some((_first, a)), Some((_second, b))) = (basic_copy(), basic_copy()) else {
+        return;
+    };
+    for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(&mut app);
+        cx.update(|_, cx| theme::set_choice_unsaved(choice, cx));
+        cx.simulate_accessibility_activation();
+        let first = open_query(&shell, &a, cx);
+        focus_editor(&shell, first, cx);
+        let height = |cx: &mut VisualTestContext| bounds("query-editor", cx).unwrap().size.height;
+        let click = |selector: &str, cx: &mut VisualTestContext| {
+            let at = bounds(selector, cx).unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        let compact = height(cx);
+        let shortcut = keys("cmd-shift-e", "ctrl-shift-e");
+        press(shortcut, cx);
+        let expanded = height(cx);
+        assert!(expanded > compact);
+        assert!(cx.update(|w, _| {
+            w.debug_a11y_tree_json()
+                .unwrap()
+                .contains("Collapse editor")
+        }));
+
+        click("query-params", cx);
+        let params = bounds("query-params-panel", cx).unwrap();
+        let results = bounds("query-result-row", cx).unwrap();
+        assert!(bounds("query-editor", cx).unwrap().bottom() <= params.top());
+        assert!(params.bottom() <= results.top());
+        assert!(results.bottom() < bounds("query-status", cx).unwrap().top());
+
+        let second = open_query(&shell, &b, cx);
+        focus_editor(&shell, second, cx);
+        assert_eq!(height(cx), compact);
+        click("query-expand", cx);
+        assert_eq!(height(cx), expanded);
+        press(shortcut, cx);
+        assert_eq!(height(cx), compact);
+
+        shell.update(cx, |s, cx| s.activate_database(first, cx));
+        redraw(&shell, cx);
+        assert_eq!(height(cx), expanded);
+        click("query-expand", cx);
+        assert_eq!(height(cx), compact);
+        assert!(cx.update(|w, _| w.debug_a11y_tree_json().unwrap().contains("Expand editor")));
+    }
+}
+
+#[gpui::test]
 fn run_then_stop_shows_stopping_then_stopped(cx: &mut TestAppContext) {
     let Some((_dir, path)) = basic_copy() else {
         return;
