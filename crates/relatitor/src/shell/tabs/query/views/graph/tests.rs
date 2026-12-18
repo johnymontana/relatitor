@@ -1870,6 +1870,20 @@ fn open_properties(
     wait_for_properties(shell, id, cx);
 }
 
+fn replace_and_submit(text: &str, cx: &mut VisualTestContext) {
+    use crate::shell::tests::press;
+    press(
+        if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        },
+        cx,
+    );
+    cx.simulate_input(text);
+    press("enter", cx);
+}
+
 #[gpui::test]
 fn property_target_keyboard_edits_and_cancel(cx: &mut TestAppContext) {
     use crate::shell::tests::{focused_label, press};
@@ -1984,16 +1998,7 @@ fn property_target_keyboard_edits_and_cancel(cx: &mut TestAppContext) {
         press("tab tab tab tab tab", cx);
         assert_eq!(focused_label(cx), "Edit id · INTEGER · 0");
         press("enter", cx);
-        press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
-        cx.simulate_input("1");
-        press("enter", cx);
+        replace_and_submit("1", cx);
         wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
         assert!(cx.debug_bounds("property-rejected").is_some());
         assert_eq!(query_graph(&shell, id, cx).selection(), &chosen);
@@ -2119,16 +2124,7 @@ fn property_target_replaces_inline_and_ignores_superseded_checks(cx: &mut TestAp
         assert!(cx.debug_bounds("property-edit-name").is_some());
         assert!(cx.debug_bounds("property-edit-age").is_none());
         press("tab tab tab enter", cx);
-        press(
-            if cfg!(target_os = "macos") {
-                "cmd-a"
-            } else {
-                "ctrl-a"
-            },
-            cx,
-        );
-        cx.simulate_input("Boulder");
-        press("enter", cx);
+        replace_and_submit("Boulder", cx);
         wait_for_canvas(&shell, cx, |s| !s.canvas_checking(id));
         assert!(shell.read_with(cx, |s, _| matches!(
             s.edits.stage(id).unwrap().changes().last(),
@@ -2156,16 +2152,7 @@ fn property_target_relationship_and_vectors(cx: &mut TestAppContext) {
     assert!(tree.contains(&format!("WORKS_AT · relationship #{rel}")));
     assert!(tree.contains("Edit since · INTEGER"));
     press("tab tab tab enter", cx);
-    press(
-        if cfg!(target_os = "macos") {
-            "cmd-a"
-        } else {
-            "ctrl-a"
-        },
-        cx,
-    );
-    cx.simulate_input("2020");
-    press("enter", cx);
+    replace_and_submit("2020", cx);
     wait_for_canvas(&shell, cx, |s| s.edits.stage(id).unwrap().len() == 1);
     shell.read_with(cx, |s, _| {
         let stage = s.edits.stage(id).unwrap();
