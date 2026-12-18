@@ -28,8 +28,7 @@ use crate::catalog::EntityKind;
 use crate::engine::{StoreMetadata, store_metadata};
 use crate::session::{Location, SessionError, Store, StoreForm};
 use crate::settings::{SettingsError, SettingsStore, StoreIdentity};
-use discover::{Discovery, canonical};
-pub(crate) use discover::{Kind, Stamp};
+use discover::{Discovery, Kind, Stamp, canonical};
 use writers::Writers;
 
 pub use discover::MAX_DEPTH;

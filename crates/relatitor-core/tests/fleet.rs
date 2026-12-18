@@ -276,6 +276,27 @@ fn vaults_and_json_have_unknown_cold_counts_and_no_disk_changes() {
 }
 
 #[test]
+fn note_size_stops_at_the_depth_limit_and_skips_links() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let last = (0..MAX_DEPTH).fold(root.to_owned(), |path, _| path.join("more"));
+    fs::create_dir_all(last.join("hidden")).unwrap();
+    fs::write(root.join("Start.md"), "abc").unwrap();
+    fs::write(last.join("End.md"), "de").unwrap();
+    fs::write(last.join("hidden/Outside.md"), "excluded").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(last.join("hidden"), root.join("alias")).unwrap();
+        symlink(root.join("Start.md"), root.join("link.md")).unwrap();
+    }
+    let fleet = Registry::default().scan(&watched(root));
+    assert_eq!(fleet.rows.len(), 1);
+    assert_eq!(fleet.rows[0].status, Status::UnbootstrappedVault);
+    assert_eq!(fleet.rows[0].metadata.as_ref().unwrap().total_bytes, 5);
+}
+
+#[test]
 fn a_project_manifest_or_an_export_cannot_hide_nested_databases() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path();
