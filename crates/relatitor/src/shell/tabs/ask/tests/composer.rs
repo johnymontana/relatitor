@@ -141,9 +141,15 @@ fn ask_composer_sends_only_on_the_scoped_shortcut_after_composition(cx: &mut Tes
             .unwrap();
         assert_eq!(shortcut.keys, keys("cmd-enter", "ctrl-enter"));
         assert!(cx.debug_bounds("ask-shortcut").is_some());
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.ask.threads[&id].ready_text(cx), None)
+        });
         let snippet = "MATCH (p:Person)\nRETURN p.name\n".repeat(15);
         cx.write_to_clipboard(ClipboardItem::new_string(snippet.clone()));
         press(keys("cmd-v", "ctrl-v"), cx);
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.ask.threads[&id].ready_text(cx), Some(snippet.trim()))
+        });
         let full = cx.debug_bounds("ask-composer").unwrap();
         assert_eq!(
             full.size.height,
@@ -180,6 +186,9 @@ fn ask_composer_sends_only_on_the_scoped_shortcut_after_composition(cx: &mut Tes
         press("enter", cx);
         press(shortcut.keys, cx);
         assert!(field.read_with(cx, |input, _| input.composing()));
+        shell.read_with(cx, |s, cx| {
+            assert_eq!(s.ask.threads[&id].ready_text(cx), None)
+        });
         assert!(shell.read_with(cx, |s, _| s.ask.threads[&id].questions.is_empty()));
         assert!(client.take_requests().is_empty());
         cx.update(|window, cx| {

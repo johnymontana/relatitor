@@ -40,6 +40,12 @@ fn typed_shares_schema_and_endpoints_without_property_values() {
     let Some(session) = open("typed") else { return };
     let got = build(&session);
     assert_eq!(got.source(), ContextSource::Schema);
+    let parts = got.sections();
+    assert!(!parts.graph.is_empty());
+    assert_eq!(
+        [parts.indexes, parts.graph].concat().join("\n"),
+        got.as_str()
+    );
     assert_eq!((got.samples(), got.rows()), (0, 0));
     let lines = records(&got);
     assert!(
@@ -107,6 +113,16 @@ fn stored_ontology_replaces_inference_and_keeps_indexes() {
     .wait()
     .unwrap();
     assert!(with_samples.samples() > 0);
+    let parts = with_samples.sections();
+    assert_eq!(parts.graph.len(), 1);
+    assert_eq!(parts.indexes.len(), lines.len() - 1);
+    assert_eq!(parts.samples.len(), with_samples.samples());
+    assert_eq!(
+        [parts.graph, parts.indexes, parts.samples]
+            .concat()
+            .join("\n"),
+        with_samples.as_str()
+    );
     assert!(with_samples.as_str().starts_with(got.as_str()));
     assert!(
         records(&with_samples)

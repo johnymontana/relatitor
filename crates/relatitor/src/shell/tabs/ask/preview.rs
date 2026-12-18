@@ -1,9 +1,11 @@
 //! Inspect the next request without a model client. The read and its timer
 //! belong to this one disclosure. Closing it drops both, even during a read.
 use gpui::{Context, Task, div, prelude::*, px};
-use relatitor_core::ask::{ContextSource, Conversation, CorrectionPreview, Preview, Question};
+use relatitor_core::ask::{
+    ContextSource, Conversation, CorrectionPreview, Preview, PreviewChange, Question,
+};
 use relatitor_core::session::{RunOptions, Session};
-use relatitor_core::settings::{AiDataSwitches, ModelChoice};
+use relatitor_core::settings::{AiDataSwitches, ModelChoice, ModelProvider};
 use relatitor_core::shell::{DatabaseId, DatabaseTab};
 use std::time::Duration;
 
@@ -57,7 +59,9 @@ impl AskTabs {
         }
         let text = composer.ready_text(cx)?;
         if let Some(review) = &composer.review {
-            if review.matches(session, model, text, switches, options) && review.preview().ready() {
+            if review.change(session, model, text, switches, options) == PreviewChange::Unchanged
+                && review.preview().ready()
+            {
                 return composer.review.take().map(|r| r.intent);
             }
             cx.notify();
@@ -83,7 +87,7 @@ impl AskTabs {
 
 pub(super) struct Review {
     intent: SendIntent,
-    model: ModelChoice,
+    provider: ModelProvider,
     expanded: Option<(&'static str, VirtualListState)>,
     _timer: Task<()>,
 }
@@ -96,21 +100,19 @@ impl Review {
         }
     }
 
-    fn matches(
+    fn change(
         &self,
         session: &Session,
         model: &ModelChoice,
         text: &str,
         switches: AiDataSwitches,
         options: RunOptions,
-    ) -> bool {
-        let q = self.preview().question();
-        self.preview().belongs_to(session)
-            && &self.model == model
-            && q.text == text
-            && (matches!(self.intent, SendIntent::Correction(_)) || q.switches == switches)
-            && q.options.timeout == options.timeout
-            && q.options.row_limit == options.row_limit
+    ) -> PreviewChange {
+        if self.provider != model.provider {
+            return PreviewChange::Draft;
+        }
+        self.preview()
+            .change(session, text, &model.model, switches, options)
     }
 }
 
@@ -153,15 +155,13 @@ pub(super) fn refresh(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
         return;
     }
     if let Some(review) = &thread.review {
-        if review.matches(session, &model, text, switches, options) {
-            return;
-        }
-        if !review.preview().belongs_to(session)
-            || review.model != model
-            || review.preview().question().text != text
-        {
-            thread.review = None;
-            return;
+        match review.change(session, &model, text, switches, options) {
+            PreviewChange::Unchanged => return,
+            PreviewChange::Context => {}
+            PreviewChange::Draft => {
+                thread.review = None;
+                return;
+            }
         }
     }
     let question = Question {
@@ -200,7 +200,7 @@ pub(super) fn refresh(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>
     });
     thread.review = Some(Review {
         intent,
-        model,
+        provider: model.provider,
         expanded: None,
         _timer: timer,
     });

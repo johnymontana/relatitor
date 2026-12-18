@@ -4,17 +4,6 @@ use crate::engine::recording::assert_background_reads;
 use crate::session::Location;
 
 #[test]
-fn ask_composer_waits_for_a_nonblank_committed_question() {
-    assert_eq!(Question::ready_text(" \n\t\n ", false), None);
-    let draft = "  Show people\nMATCH (p:Person)\n  RETURN p.name\n你\n";
-    assert_eq!(Question::ready_text(draft, true), None);
-    assert_eq!(
-        Question::ready_text(draft, false),
-        Some("Show people\nMATCH (p:Person)\n  RETURN p.name\n你")
-    );
-}
-
-#[test]
 fn default_context_reads_only_metadata_under_background_guardrails() {
     assert_background_reads(
         &[
@@ -245,16 +234,17 @@ fn drafts_are_one_statement_with_separate_json_values() {
 fn ask_preview_sections_keep_exact_records_and_only_count_what_fit() {
     let mut context = AskContext::new(ContextSource::Schema);
     let budget = 256;
-    assert!(context.push(json!({"index": "names"}), budget));
-    context.indexes = 1;
-    assert!(context.push(json!({"label": "sample\nrow"}), budget));
-    assert!(context.push(json!({"sample": {"index": "nested"}}), budget));
-    context.samples = 1;
+    assert!(context.push(Section::Index, json!({"index": "names"}), budget));
+    assert!(context.push(Section::Graph, json!({"label": "sample\nrow"}), budget));
+    assert!(context.push(
+        Section::Sample,
+        json!({"sample": {"index": "nested"}}),
+        budget
+    ));
     for n in [1, 2] {
-        assert!(context.push(json!({"row": [n]}), budget));
-        context.rows += 1;
+        assert!(context.push(Section::Row, json!({"row": [n]}), budget));
     }
-    assert!(!context.push(json!({"row": ["x".repeat(budget)]}), budget));
+    assert!(!context.push(Section::Row, json!({"row": ["x".repeat(budget)]}), budget));
     assert!(context.truncated());
     let parts = context.sections();
     assert_eq!(parts.graph, [r#"{"label":"sample\nrow"}"#]);
@@ -274,4 +264,47 @@ fn ask_preview_sections_keep_exact_records_and_only_count_what_fit() {
         assert_eq!(parts.graph.join("\n"), ontology.as_str());
         assert!(parts.indexes.is_empty());
     }
+}
+
+#[test]
+fn correction_preview_can_be_polled_and_checked_while_the_worker_is_busy() {
+    use crate::model::RecordedClient;
+    let session = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let blocker = session.submit(move |_, _| {
+        wait.recv().unwrap();
+        Ok(())
+    });
+    let client = Arc::new(RecordedClient::new([]));
+    let switches = AiDataSwitches {
+        sample_values: true,
+        result_rows: true,
+    };
+    let options = RunOptions::default();
+    let mut review = CorrectionPreview::new(
+        &session,
+        Question {
+            text: "Fix".into(),
+            model: "recorded".into(),
+            switches,
+            options,
+        },
+    );
+    assert_eq!(
+        review
+            .preview()
+            .change(&session, "Fix", "recorded", switches, options),
+        PreviewChange::Unchanged
+    );
+    for _ in 0..2 {
+        assert!(!review.poll());
+        review = *review.check(client.clone()).err().expect("pending");
+    }
+    release.send(()).unwrap();
+    blocker.wait().unwrap();
+    // Queue a barrier after the preview so the final poll is deterministic.
+    session.submit(|_, _| Ok(())).wait().unwrap();
+    assert!(review.poll());
+    assert!(review.preview().ready());
+    assert!(client.take_requests().is_empty());
 }
