@@ -289,9 +289,7 @@ fn comparison_coverage_uses_the_mapped_set_on_each_side() {
         .into_iter()
         .map(|name| {
             let mut facts = Facts::default();
-            facts
-                .add(Mode::Names, false, &[Value::String(name.into())])
-                .unwrap();
+            facts.add_name(&Value::String(name.into()), None);
             Column {
                 name: name.into(),
                 path: Default::default(),
@@ -336,7 +334,9 @@ fn comparison_fields_keep_null_counts_and_distinguish_null_only_from_empty() {
     .map(|values| {
         let mut facts = Facts::default();
         for value in values {
-            facts.add(mode, false, &[Value::Null, value]).unwrap();
+            super::ReadJob::Values
+                .decode(&mut facts, &[Value::Null, value])
+                .unwrap();
         }
         Column {
             name: String::new(),
