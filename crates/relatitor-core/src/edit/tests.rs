@@ -812,3 +812,43 @@ fn recovery_copy_rejects_replacement_while_counting_the_source() {
     assert_eq!(fs::read(target).unwrap(), b"replacement");
     assert!(matches!(result, Err(reason) if reason == "The backup changed or is unavailable."));
 }
+
+#[test]
+fn recovery_copy_fails_closed_on_incomplete_source_or_missing_backup() {
+    use std::fs;
+
+    let (dir, editor) = open_at("source");
+    let mut stage = Stage::new();
+    node(&mut stage);
+    let review = || recovery::RecoveryPlan::review(&editor, stage.revision()).unwrap();
+    let blocked = |copy| {
+        assert!(
+            stage
+                .commit_with_recovery(
+                    &editor,
+                    true,
+                    RunOptions::default(),
+                    None,
+                    Some(Arc::new(copy))
+                )
+                .wait()
+                .is_err()
+        );
+        assert_eq!(
+            read(&editor, "MATCH (n) RETURN count(n)"),
+            vec![vec![Value::Integer(0)]]
+        );
+    };
+    let copy = review().create().unwrap();
+    fs::remove_file(copy.path()).unwrap();
+    assert!(copy.check_backup().is_err());
+    blocked(copy);
+
+    // Force a WAL enumeration failure without changing the live writer's WAL.
+    let copy = review().create().unwrap();
+    let invalid = dir.path().join("source/.cypherlite/wal");
+    fs::create_dir_all(invalid.parent().unwrap()).unwrap();
+    fs::write(&invalid, "not a directory").unwrap();
+    assert!(review().create().is_err());
+    blocked(copy);
+}

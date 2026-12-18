@@ -471,3 +471,28 @@ fn explicit_recent_finds_label_subfolders_and_watches_find_ontology_configs() {
     );
     assert_eq!(before, checksums(root));
 }
+
+#[test]
+fn incomplete_store_scan_discards_the_checkpoint_and_refuses_refresh() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("notes");
+    make(&path, SnapshotCodecKind::Parquet);
+    let mut registry = Registry::default();
+    let sources = watched(temp.path());
+    let before = registry.scan(&sources).rows.remove(0);
+    let invalid = path.join(".cypherlite/wal");
+    fs::create_dir_all(invalid.parent().unwrap()).unwrap();
+    fs::write(&invalid, "not a directory").unwrap();
+    let partial = registry.scan(&sources);
+    assert!(partial.rows.is_empty());
+    assert_eq!(partial.issues.len(), 1);
+    assert_eq!(partial.issues[0].path, before.path);
+    assert!(before.refreshed(None).is_err());
+    fs::remove_file(invalid).unwrap();
+    let after = registry.scan(&sources).rows.remove(0);
+    assert!(!after.same_observation(&before));
+    assert!(!Arc::ptr_eq(
+        before.metadata.as_ref().unwrap(),
+        after.metadata.as_ref().unwrap()
+    ));
+}
