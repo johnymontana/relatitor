@@ -69,10 +69,10 @@ impl RecoveryPlan {
 
     fn source(&self) -> Result<Fingerprint, &'static str> {
         let path = &self.plan.source;
-        if same_file::Handle::from_path(path).ok().as_ref() != Some(&*self.original) {
+        if same_file::Handle::from_path(path).map_err(|_| CHANGED)? != *self.original {
             return Err(CHANGED);
         }
-        Ok(Fingerprint::directory(path))
+        Fingerprint::recovery_source(path).map_err(|_| CHANGED)
     }
 
     /// Blocking. A cancelled caller must ignore the result, since the
@@ -89,9 +89,7 @@ impl RecoveryPlan {
         if self.source()? != source {
             return Err(CHANGED.into());
         }
-        if target.file_id.is_none() {
-            return Err(UNAVAILABLE.into());
-        }
+        let target = target.map_err(|_| UNAVAILABLE)?;
         let copy = RecoveryCopy {
             review: self,
             source,
@@ -131,7 +129,7 @@ impl RecoveryCopy {
 
     /// The source will have changed by the time the receipt is used.
     pub fn check_backup(&self) -> Result<(), &'static str> {
-        if Fingerprint::single(self.path()) != self.target {
+        if Fingerprint::single(self.path()).map_err(|_| UNAVAILABLE)? != self.target {
             return Err(UNAVAILABLE);
         }
         Ok(())

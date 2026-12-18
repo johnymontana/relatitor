@@ -249,7 +249,9 @@ impl Registry {
     fn observe(&mut self, path: &Path, kind: Kind) -> Result<&mut Cached, SessionError> {
         use std::collections::btree_map::Entry;
 
-        let stamp = Stamp::read(path, kind);
+        let stamp = Stamp::read(path, kind).map_err(|err| SessionError::Io {
+            message: err.to_string(),
+        })?;
         let cached = match self.cache.entry(path.to_owned()) {
             Entry::Occupied(entry) => {
                 let old = entry.into_mut();
@@ -257,7 +259,7 @@ impl Registry {
                     return Ok(old);
                 }
                 // Never show another file's checkpoint when a replacement is locked.
-                if stamp.file_id.is_none() || stamp.file_id != old.stamp.file_id {
+                if stamp.fingerprint.file_id() != old.stamp.fingerprint.file_id() {
                     old.metadata = None;
                 }
                 old.stamp = stamp;
@@ -282,7 +284,7 @@ impl Registry {
                     bundle_version: None,
                     engine_version: crate::engine::ENGINE_VERSION.into(),
                 },
-                total_bytes: cached.stamp.note_bytes(path),
+                total_bytes: cached.stamp.fingerprint.file_bytes(),
                 wal_segments: 0,
                 checkpoint_lsn: None,
                 commit_ts: None,

@@ -85,6 +85,23 @@ fn verified_backup_reopens_only_the_original_subgraph(cx: &mut TestAppContext) {
         if !checkpoint {
             click("review-checkpoint", cx);
         }
+        // An incomplete scan must keep the delete staged and allow a fresh
+        // review once the directory can be enumerated.
+        click("backup-review", cx);
+        let invalid = path.join(".cypherlite/wal");
+        std::fs::create_dir_all(invalid.parent().unwrap()).unwrap();
+        std::fs::write(&invalid, "not a directory").unwrap();
+        click("backup-create", cx);
+        visible("backup-failed", cx);
+        assert!(!drawn("backup-verified", cx));
+        palette_action("Commit reviewed changes", cx);
+        shell.read_with(cx, |s, _| {
+            assert!(!s.edits.busy(id));
+            assert_eq!(s.edits.stage(id).unwrap().len(), 1);
+            assert_eq!(read(s, id, EDGES), edges);
+        });
+        std::fs::remove_file(invalid).unwrap();
+
         palette_action("Review backup destination", cx);
         visible("backup-path", cx);
         assert_eq!(focused_label(cx), "Create verified backup");

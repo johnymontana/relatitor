@@ -171,7 +171,9 @@ impl Row {
 
     /// Consent covers the same file, checkpoint and writer interval.
     pub fn same_observation(&self, earlier: &Row) -> bool {
-        self.same_store(earlier)
+        self.context.file_id.is_some()
+            && self.status != Status::Unknown
+            && self.same_store(earlier)
             && self.context.stamp == earlier.context.stamp
             && self.status == earlier.status
             && !self.saw_writer_since(earlier)
@@ -328,7 +330,7 @@ impl Context {
             facts.commit_ts.hash(&mut hash);
         }
         Self {
-            file_id: stamp.file_id,
+            file_id: Some(stamp.fingerprint.file_id()),
             stamp: hash.finish(),
             writer_seen,
             arrived,
@@ -668,4 +670,5 @@ fn locked_bundle_without_file_identity_is_busy() {
     let busy = selected.clone().unavailable(error);
     assert_eq!(busy.status, Status::WriterActive);
     assert!(!busy.same_store(&selected));
+    assert!(!busy.same_observation(&busy));
 }
