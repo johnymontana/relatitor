@@ -13,17 +13,34 @@ use crate::engine::EngineSession;
 use crate::ontology::{self, Document};
 use crate::result::{Map, Value};
 use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionError};
-use std::collections::{BTreeMap, BTreeSet};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+// Borrow long strings so capturing evidence or folding a diff does not
+// require copying the full stored text.
+pub(super) fn value_text(value: &Value) -> Cow<'_, str> {
+    match value {
+        Value::String(text) => Cow::Borrowed(text),
+        _ => Cow::Owned(crate::result::table::cell_text(value)),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Marker {
+    Message,
+    Missing(String),
+    Value {
+        key: String,
+        kind: &'static str,
+        sample: String,
+    },
+}
 
 /// A constraint blocks. A mismatch with a stored ontology can be acknowledged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub index: usize,
-    /// The key to mark in Review for a missing required property.
-    pub missing_property: Option<String>,
-    // The final value can come from a CREATE map or a relabelled target.
-    // Keep the bounded display text rather than another copy of the value.
-    typed_property: Option<String>,
+    pub(super) marker: Marker,
     pub blocking: bool,
     pub rule: String,
     pub message: String,
@@ -40,8 +57,7 @@ impl Problem {
     ) -> Self {
         Self {
             index,
-            missing_property: None,
-            typed_property: None,
+            marker: Marker::Message,
             blocking,
             rule: rule.into(),
             message: message.into(),
@@ -49,21 +65,46 @@ impl Problem {
         }
     }
 
-    fn with_value(mut self, key: &str, value: &Value) -> Self {
-        let (typed, _) = super::review::typed_value(Some(value), false);
-        self.typed_property = Some(format!("{key} · {typed}"));
+    fn with_missing(mut self, key: &str) -> Self {
+        self.marker = Marker::Missing(key.to_owned());
         self
     }
 
-    /// Distinguish individual issues even when they share one statement.
-    pub fn review_marker(&self) -> String {
-        if let Some(key) = &self.missing_property {
-            format!("Missing required property · {key}")
-        } else if let Some(field) = &self.typed_property {
-            format!("Check {field}")
-        } else {
-            self.message.clone()
+    fn with_value(mut self, key: &str, value: &Value) -> Self {
+        // The value may come from a CREATE map or an existing relabelled
+        // target. Retain a bounded prefix, without Review's quoting or ellipsis.
+        self.marker = Marker::Value {
+            key: key.to_owned(),
+            kind: value.type_name(),
+            sample: value_text(value).chars().take(80).collect(),
+        };
+        self
+    }
+
+    pub fn missing_property(&self) -> Option<&str> {
+        match &self.marker {
+            Marker::Missing(key) => Some(key),
+            _ => None,
         }
+    }
+
+    fn same_warning(&self, other: &Self) -> bool {
+        self.index == other.index
+            && self.blocking == other.blocking
+            && self.rule == other.rule
+            && self.message == other.message
+            && self.fix == other.fix
+            && match (&self.marker, &other.marker) {
+                (
+                    Marker::Value { key, kind, .. },
+                    Marker::Value {
+                        key: other_key,
+                        kind: other_kind,
+                        ..
+                    },
+                ) => key == other_key && kind == other_kind,
+                (a, b) => a == b,
+            }
     }
 
     pub fn description(&self) -> String {
@@ -109,6 +150,20 @@ pub struct Validation {
 }
 
 impl Validation {
+    // Compare the complete staged values and warning identities. Captions
+    // and bounded samples are for display only.
+    pub(super) fn acknowledged_by(&self, prior: &Self) -> bool {
+        self.worker == prior.worker
+            && self.revision == prior.revision
+            && self.changes == prior.changes
+            && self.problems.len() == prior.problems.len()
+            && self
+                .problems
+                .iter()
+                .zip(&prior.problems)
+                .all(|(a, b)| a.same_warning(b))
+    }
+
     pub fn property_diff(&self, index: usize) -> Option<PropertyDiff<'_>> {
         let (Change::SetProperty { target, key, .. } | Change::RemoveProperty { target, key }) =
             self.changes.get(index)?
@@ -197,12 +252,8 @@ pub(super) fn check(
         }
         engine.run(statement, params, &options, cancel)
     };
-    let overlay = data::overlay(
-        &report.changes,
-        document.is_some(),
-        &mut read,
-        &mut report.problems,
-    )?;
+    let mut overlay = data::load(&report.changes, document.is_some(), &mut read)?;
+    data::replay(&mut overlay, &report.changes, &mut report.problems);
     rules::constraints(
         &overlay,
         &schema,
@@ -213,31 +264,7 @@ pub(super) fn check(
     if let Some(doc) = document {
         rules::ontology(&overlay, doc.model(), &mut report.problems);
     }
-    let detached = report
-        .changes
-        .iter()
-        .filter_map(|change| match change {
-            Change::DeleteNode { id, detach: true } => Some(*id),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    for (target, entity) in overlay {
-        if !entity.changed.is_empty() {
-            let deleted = entity.deleted
-                || entity
-                    .ends
-                    .is_some_and(|(a, b)| detached.contains(&a) || detached.contains(&b));
-            report.fields.insert(
-                target,
-                ReviewedFields {
-                    caption: entity.caption,
-                    original: entity.original,
-                    last: entity.changed,
-                    deleted,
-                },
-            );
-        }
-    }
+    report.fields = data::reviewed_fields(overlay, &report.changes);
     report.problems.sort_by_key(|p| (!p.blocking, p.index));
     Ok(report)
 }

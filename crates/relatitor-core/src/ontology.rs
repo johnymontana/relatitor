@@ -18,12 +18,12 @@ use crate::engine::{EngineSession, RelateEngine};
 use crate::result::{ResultSet, Value};
 use crate::session::{CancelToken, Location, Params, Pending, RunOptions, Session, SessionError};
 
-pub(crate) use crate::engine::ontology::required_keys;
 pub use crate::engine::ontology::{
     Constraint, ConstraintType, Document, GraphModel, Labels, MAX_SUPPORTED_SPEC_VERSION,
     Neo4jType, Node, PINNED_SCHEMA_URI, Position, Problem, Property, Relationship,
     RelationshipTarget,
 };
+pub(crate) use crate::engine::ontology::{IndexMap, required_keys};
 
 /// The trimmed, case-sensitive metadata of a validated ontology document.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -96,7 +96,7 @@ fn typed_create_and_validation_agree_on_required_catalog_keys() {
         .iter()
         .map(|p| {
             assert!(p.blocking);
-            (p.index, p.missing_property.as_deref())
+            (p.index, p.missing_property())
         })
         .collect::<Vec<_>>();
     missing.sort();
@@ -222,13 +222,12 @@ fn a_stored_value_released_before_the_next_create_is_available() {
 
 fn ontology_problems(stage: &Stage, doc: &Document) -> Vec<Problem> {
     let mut problems = Vec::new();
-    let graph = data::overlay(
+    let mut graph = data::Overlay::new();
+    data::replay(
+        &mut graph,
         &stage.changes().cloned().collect::<Vec<_>>(),
-        true,
-        &mut |_, _| panic!("all targets are new"),
         &mut problems,
-    )
-    .unwrap();
+    );
     rules::ontology(&graph, doc.model(), &mut problems);
     problems
 }
@@ -316,7 +315,7 @@ nodes:
     let problems = ontology_problems(&stage, &doc);
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0].index, 1);
-    assert_eq!(problems[0].missing_property.as_deref(), Some("title"));
+    assert_eq!(problems[0].missing_property(), Some("title"));
     assert!(!problems[0].blocking);
 }
 
@@ -380,7 +379,7 @@ relationships:
     assert_eq!(
         problems
             .iter()
-            .map(|p| (p.index, p.missing_property.as_deref()))
+            .map(|p| (p.index, p.missing_property()))
             .collect::<Vec<_>>(),
         [
             (0, Some("name")), // Required by both labels, reported once.
@@ -448,4 +447,171 @@ relationships:
     let mut problems = Vec::new();
     rules::ontology(&old, doc.model(), &mut problems);
     assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn approval_uses_the_exact_stage_and_warning_not_the_caption_or_sample() {
+    let target = Target::Node(ElementId::Stored(1));
+    let value = Value::String("長".repeat(4000));
+    let changes = vec![Change::SetProperty {
+        target,
+        key: "age".into(),
+        value: value.clone(),
+    }];
+    let mut graph = data::Overlay::from([(target, data::Entity::default())]);
+    let mut problems = Vec::new();
+    data::replay(&mut graph, &changes, &mut problems);
+    problems.push(
+        Problem::new(0, false, "Ontology", "age is STRING.", "Use INTEGER.")
+            .with_value("age", &value),
+    );
+    let prior = Validation {
+        worker: std::thread::current().id(),
+        revision: 1,
+        fields: data::reviewed_fields(graph, &changes),
+        changes,
+        problems,
+    };
+    let mut report = prior.clone();
+    report.fields.get_mut(&target).unwrap().caption = "Updated caption".into();
+    let Marker::Value { sample, .. } = &mut report.problems[0].marker else {
+        panic!()
+    };
+    assert_eq!(sample, &"長".repeat(80));
+    sample.clear();
+    assert_ne!(
+        prior.problems[0].review_marker(),
+        report.problems[0].review_marker()
+    );
+    assert!(report.acknowledged_by(&prior));
+    report.revision += 1;
+    assert!(!report.acknowledged_by(&prior));
+    report.revision -= 1;
+    report.problems[0].marker = Marker::Missing("age".into());
+    assert!(!report.acknowledged_by(&prior));
+}
+
+#[test]
+fn replay_keeps_the_first_stored_value_when_detach_removes_the_edge() {
+    let from = ElementId::Stored(1);
+    let to = ElementId::Stored(2);
+    let edge = Target::Relationship(ElementId::Stored(1));
+    let mut graph = data::Overlay::from([
+        (Target::Node(to), data::Entity::default()),
+        (
+            edge,
+            data::Entity {
+                ends: Some((from, to)),
+                properties: Map::from([("since".into(), Value::Integer(1999))]),
+                ..Default::default()
+            },
+        ),
+    ]);
+    let changes = [
+        Change::SetProperty {
+            target: edge,
+            key: "since".into(),
+            value: Value::Integer(2000),
+        },
+        Change::RemoveProperty {
+            target: edge,
+            key: "since".into(),
+        },
+        Change::DeleteNode {
+            id: to,
+            detach: true,
+        },
+    ];
+    let mut problems = Vec::new();
+    data::replay(&mut graph, &changes, &mut problems);
+    assert!(problems.is_empty());
+    let fields = data::reviewed_fields(graph, &changes);
+    assert_eq!(fields[&edge].original["since"], Value::Integer(1999));
+    assert_eq!(fields[&edge].last["since"], 1);
+    assert!(fields[&edge].deleted);
+}
+
+#[test]
+fn duplicate_requirements_are_reported_once_and_secondary_labels_supply_only_types() {
+    let doc = Document::parse(
+        r#"
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: shared
+nodes:
+  person:
+    labels:
+      identifier: Person
+      implied: [Human]
+      optional: [Active]
+    properties:
+      name: {type: STRING, must_exist: true}
+  member:
+    label: Member
+    properties:
+      name: {type: STRING, must_exist: true}
+"#,
+    )
+    .unwrap();
+    let mut stage = Stage::new();
+    stage.create_node(vec!["Person".into(), "Member".into()], Map::new());
+    for label in ["Human", "Active"] {
+        let id = stage.create_node(vec![label.into()], Map::new());
+        stage.push(Change::RemoveProperty {
+            target: Target::Node(id),
+            key: "name".into(),
+        });
+    }
+    let problems = ontology_problems(&stage, &doc);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].missing_property(), Some("name"));
+    assert_eq!(problems[0].index, 0);
+}
+
+#[test]
+fn relabelling_validates_incident_relationships_across_pages() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hub");
+    crate::engine::seed::build(
+        &path,
+        "hub.cypher",
+        "CREATE (:Hub); MATCH (h:Hub) UNWIND range(1, 513) AS i CREATE (h)-[:LINK]->(:Leaf);",
+        Some((
+            "hub.yaml",
+            r#"
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: hub
+nodes:
+  hub: {label: Hub}
+  leaf: {label: Leaf}
+relationships:
+  link:
+    type: LINK
+    from: {node: hub}
+    to: {node: leaf}
+"#,
+        )),
+    )
+    .unwrap();
+    let session = Session::open_snapshot(&RelateEngine, &Location::path(path))
+        .unwrap()
+        .enter_edit()
+        .unwrap();
+    let mut stage = Stage::new();
+    stage.push(Change::RemoveLabel {
+        id: ElementId::Stored(0),
+        label: "Hub".into(),
+    });
+    let report = stage
+        .validate(&session, RunOptions::default())
+        .wait()
+        .unwrap();
+    assert_eq!(report.problems().len(), 513);
+    assert!(
+        report
+            .problems()
+            .iter()
+            .all(|p| p.index == 0 && p.message.contains("LINK"))
+    );
 }

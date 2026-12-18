@@ -1,5 +1,5 @@
 use super::super::{Change, ElementId, Target};
-use super::Problem;
+use super::{Problem, ReviewedFields};
 use crate::result::{Map, ResultSet, Value, node_caption, relationship_caption};
 use crate::session::{Params, SessionError};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,11 +26,10 @@ impl Entity {
     }
 }
 
-pub(super) fn overlay(
+pub(super) fn load(
     changes: &[Change],
     check_ends: bool,
     read: &mut impl FnMut(&str, &Params) -> Result<ResultSet, SessionError>,
-    problems: &mut Vec<Problem>,
 ) -> Result<Overlay, SessionError> {
     let mut graph = Overlay::new();
     let mut nodes = BTreeSet::new();
@@ -49,50 +48,7 @@ pub(super) fn overlay(
         }
     }
     if check_ends {
-        // Relabelling either end can invalidate an otherwise unchanged edge.
-        // Page through ids only, then read each affected element once below.
-        let changed: BTreeSet<_> = changes
-            .iter()
-            .filter_map(|change| match change {
-                Change::AddLabel {
-                    id: ElementId::Stored(id),
-                    ..
-                }
-                | Change::RemoveLabel {
-                    id: ElementId::Stored(id),
-                    ..
-                } => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let ids: Vec<_> = changed.into_iter().map(Value::Integer).collect();
-        for batch in ids.chunks(512) {
-            let mut after = -1;
-            loop {
-                let rows = read(
-                    "MATCH (a)-[r]->(b) WHERE id(r) > $after AND (id(a) IN $ids OR id(b) IN $ids) RETURN id(r) AS rid ORDER BY rid LIMIT 512",
-                    &Params::from([
-                        ("ids".into(), Value::List(batch.to_vec())),
-                        ("after".into(), Value::Integer(after)),
-                    ]),
-                )?;
-                for row in &rows.rows {
-                    let Some(Value::Integer(id)) = row
-                        .first()
-                        .filter(|v| matches!(v, Value::Integer(id) if *id>after))
-                    else {
-                        return Err(SessionError::Engine {
-                            message: "Could not read incident relationships in order.".into(),
-                        });
-                    };
-                    rels.insert(ElementId::Stored(*id));
-                    after = *id;
-                }
-                if rows.rows.len() < 512 {
-                    break;
-                }
-            }
-        }
+        incident_relationships(changes, read, &mut rels)?;
     }
     for relationships in [true, false] {
         let ids: Vec<_> = if relationships { &rels } else { &nodes }
@@ -151,6 +107,62 @@ pub(super) fn overlay(
             }
         }
     }
+    Ok(graph)
+}
+
+fn incident_relationships(
+    changes: &[Change],
+    read: &mut impl FnMut(&str, &Params) -> Result<ResultSet, SessionError>,
+    rels: &mut BTreeSet<ElementId>,
+) -> Result<(), SessionError> {
+    // Relabelling either end can invalidate an otherwise unchanged edge.
+    // Page through ids only, then read each affected element once below.
+    let changed: BTreeSet<_> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::AddLabel {
+                id: ElementId::Stored(id),
+                ..
+            }
+            | Change::RemoveLabel {
+                id: ElementId::Stored(id),
+                ..
+            } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let ids: Vec<_> = changed.into_iter().map(Value::Integer).collect();
+    for batch in ids.chunks(512) {
+        let mut after = -1;
+        loop {
+            let rows = read(
+                "MATCH (a)-[r]->(b) WHERE id(r) > $after AND (id(a) IN $ids OR id(b) IN $ids) RETURN id(r) AS rid ORDER BY rid LIMIT 512",
+                &Params::from([
+                    ("ids".into(), Value::List(batch.to_vec())),
+                    ("after".into(), Value::Integer(after)),
+                ]),
+            )?;
+            for row in &rows.rows {
+                let Some(Value::Integer(id)) = row
+                    .first()
+                    .filter(|v| matches!(v, Value::Integer(id) if *id>after))
+                else {
+                    return Err(SessionError::Engine {
+                        message: "Could not read incident relationships in order.".into(),
+                    });
+                };
+                rels.insert(ElementId::Stored(*id));
+                after = *id;
+            }
+            if rows.rows.len() < 512 {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn replay(graph: &mut Overlay, changes: &[Change], problems: &mut Vec<Problem>) {
     for (i, change) in changes.iter().enumerate() {
         let at = change.target();
         match change {
@@ -239,5 +251,38 @@ pub(super) fn overlay(
             _ => unreachable!("creates handled first"),
         }
     }
-    Ok(graph)
+}
+
+// Project only explicitly edited fields. A detached endpoint also removes
+// a relationship, even when no DELETE in the stage names the edge.
+pub(super) fn reviewed_fields(
+    graph: Overlay,
+    changes: &[Change],
+) -> BTreeMap<Target, ReviewedFields> {
+    let detached = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::DeleteNode { id, detach: true } => Some(*id),
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    graph
+        .into_iter()
+        .filter(|(_, entity)| !entity.changed.is_empty())
+        .map(|(target, entity)| {
+            let deleted = entity.deleted
+                || entity
+                    .ends
+                    .is_some_and(|(a, b)| detached.contains(&a) || detached.contains(&b));
+            (
+                target,
+                ReviewedFields {
+                    caption: entity.caption,
+                    original: entity.original,
+                    last: entity.changed,
+                    deleted,
+                },
+            )
+        })
+        .collect()
 }

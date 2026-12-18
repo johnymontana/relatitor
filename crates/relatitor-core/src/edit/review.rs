@@ -3,9 +3,11 @@
 //! to ids the transaction has not allocated yet (#72).
 
 use super::{
-    Change, ChangeResult, ElementId, GroupId, PropertyDiff, Stage, Target, bulk::DetachImpact,
+    Change, ChangeResult, ElementId, GroupId, Problem, PropertyDiff, Stage, Target,
+    bulk::DetachImpact,
+    validation::{Marker, value_text},
 };
-use crate::result::{Value, fold_text, table::cell_text};
+use crate::result::{Value, fold_text};
 use crate::shell::Selected;
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -37,21 +39,17 @@ pub(super) fn target(t: Target) -> String {
     }
 }
 
-pub(super) fn typed_value(value: Option<&Value>, expanded: bool) -> (String, bool) {
+fn typed_value(value: Option<&Value>, expanded: bool) -> (String, bool) {
     let Some(value) = value else {
         return ("absent".to_owned(), false);
     };
     if value == &Value::Null {
         return ("NULL".to_owned(), false);
     }
-    let text;
-    let raw = match value {
-        Value::String(s) => s.as_str(),
-        _ => {
-            text = cell_text(value);
-            &text
-        }
-    };
+    typed_text(value.type_name(), &value_text(value), expanded)
+}
+
+fn typed_text(kind: &str, raw: &str, expanded: bool) -> (String, bool) {
     let folded = fold_text(raw, 1, 40);
     let shown = if expanded { raw } else { folded.shown };
     let suffix = if !expanded && folded.is_folded() {
@@ -59,12 +57,26 @@ pub(super) fn typed_value(value: Option<&Value>, expanded: bool) -> (String, boo
     } else {
         ""
     };
-    let typed = if matches!(value, Value::String(_)) {
+    let typed = if kind == "STRING" {
         format!("STRING {shown:?}{suffix}")
     } else {
-        format!("{} {shown}{suffix}", value.type_name())
+        format!("{kind} {shown}{suffix}")
     };
     (typed, folded.is_folded())
+}
+
+impl Problem {
+    /// Distinguish individual issues even when they share one statement.
+    pub fn review_marker(&self) -> String {
+        match &self.marker {
+            Marker::Message => self.message.clone(),
+            Marker::Missing(key) => format!("Missing required property · {key}"),
+            Marker::Value { key, kind, sample } => {
+                let (typed, _) = typed_text(kind, sample, false);
+                format!("Check {key} · {typed}")
+            }
+        }
+    }
 }
 
 impl PropertyDiff<'_> {

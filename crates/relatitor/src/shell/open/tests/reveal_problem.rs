@@ -150,6 +150,12 @@ fn reveal_problem_navigates_one_group_and_tracks_only_the_current_revision(
         assert!(announcement(cx).contains("age · FLOAT 42.5"));
         assert!(drawn("review-current-30", cx));
         visible("review-problem-30", cx);
+        // With 32 issues MIN is a full cycle and MAX is one step back.
+        for (offset, position) in [(isize::MIN, 32), (isize::MAX, 31), (2, 1), (-1, 32)] {
+            shell.update(cx, |s, cx| s.move_edit_problem(offset, cx));
+            cx.run_until_parked();
+            assert!(announcement(cx).contains(&format!("· {position} of 32 ·")));
+        }
         click("edit-previous-problem", cx);
         assert!(announcement(cx).contains("31 of 32 · Change 31"));
         assert!(announcement(cx).contains("Missing required property · name"));
