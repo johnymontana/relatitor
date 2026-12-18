@@ -53,10 +53,11 @@ use relatitor_core::result::table::{
     RankedTable, SortDirection, cell_text, copy_note, default_widths, label_slots, sorted_order,
     to_tsv, tsv_header,
 };
-use relatitor_core::result::{ColumnType, ResultSet, Value, group_thousands};
+use relatitor_core::result::{ColumnType, ResultSet, Value, rows_words};
 use relatitor_core::shell::{DatabaseId, ResultSlot, Selected};
 
 use crate::icons::{Icon, icon};
+use crate::shell::export::ExportFormat;
 use crate::shell::{
     ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError, Shell, StatusMessage, keys,
 };
@@ -67,9 +68,6 @@ use crate::ui::empty_state::EmptyState;
 use crate::ui::pill::PillTone;
 use crate::ui::virtual_list::VirtualListState;
 use crate::ui::virtual_table::{Column, VirtualTable};
-
-pub use export::ExportFormat;
-pub(in crate::shell) use export::save;
 
 actions!(
     result_table,
@@ -475,15 +473,6 @@ impl ResultTable {
             })
             .collect()
     }
-}
-
-/// `1 row`, `3 rows`.
-pub(in crate::shell) fn rows_words(n: usize) -> String {
-    format!(
-        "{} {}",
-        group_thousands(n),
-        if n == 1 { "row" } else { "rows" }
-    )
 }
 
 /// The line above the table when the row limit cut the result: "Show first
