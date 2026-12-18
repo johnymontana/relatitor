@@ -7,6 +7,7 @@ use relatitor_core::{
     edit::{
         Stage,
         bulk::{DetachImpact, Targets},
+        endpoint_example,
     },
     session::{CancelToken, RunOptions, SessionError},
     shell::OpenDatabase,
@@ -83,6 +84,10 @@ impl Preview {
         self.outcome.is_none()
     }
 
+    pub fn ready(&self, revision: u64) -> bool {
+        self.revision == revision && !self.loading()
+    }
+
     pub fn row(&self, review: bool, cx: &gpui::App) -> Div {
         let id = if review {
             "review-impact"
@@ -116,7 +121,7 @@ impl Preview {
             let label = format!("{id}-{kind}-{n}");
             div()
                 .debug_selector(move || label.clone())
-                .child(format!("{n} {kind} (e.g. {ends})"))
+                .child(format!("{n} {kind} (e.g. {})", endpoint_example(*ends)))
         });
         let nodes = impact.nodes;
         row.child(
@@ -153,11 +158,13 @@ fn detach_impact_rejects_late_results_even_at_the_same_revision() {
     let active = new.cancel.clone();
     assert!(!new.finish(4, &late, Ok(DetachImpact::default())));
     assert!(!new.finish(3, &active, Ok(DetachImpact::default())));
-    assert!(new.loading());
+    assert!(!new.ready(4));
     let timeout = SessionError::TimedOut {
         limit: std::time::Duration::from_secs(1),
     };
     assert!(new.finish(4, &active, Err(timeout.clone())));
     assert!(!new.finish(4, &late, Ok(DetachImpact::default())));
     assert_eq!(new.outcome, Some(Err(timeout)));
+    assert!(new.ready(4));
+    assert!(!new.ready(5));
 }

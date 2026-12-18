@@ -992,10 +992,22 @@ fn detach_impact_before_confirmation_and_in_review(cx: &mut TestAppContext) {
         shell.update(cx, |s, cx| s.toggle_edit(cx));
         wait_until(&shell, cx, "editing", editing);
         select_people(&shell, id, "chip-3-0", 4, cx);
-        click("bulk-open", cx);
-        click("bulk-action-4", cx);
-        crate::shell::tests::press("tab space", cx);
-        crate::shell::tests::press("tab enter", cx);
+        let propose = |cx: &mut VisualTestContext| {
+            click("bulk-open", cx);
+            click("bulk-action-4", cx);
+            crate::shell::tests::press("tab space", cx);
+            crate::shell::tests::press("tab enter", cx);
+        };
+        propose(cx);
+        assert!(drawn("bulk-confirm", cx));
+        let unchanged = shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision());
+        click("bulk-cancel", cx);
+        assert!(!drawn("bulk-confirm", cx));
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision()),
+            unchanged
+        );
+        propose(cx);
         assert!(drawn("bulk-confirm", cx));
         assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
         let check = |selectors: &[&'static str], cx: &mut VisualTestContext| {
@@ -1082,6 +1094,7 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
 
         shell.update(cx, |s, cx| {
             s.select_tab(DatabaseTab::Explore, cx);
+            s.route.workspace_mut().get_mut(id).unwrap().select(None);
             s.route
                 .workspace_mut()
                 .get_mut(id)
@@ -1091,7 +1104,9 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
                 .set_label("Person");
         });
         redraw(&shell, cx);
-        shell.update(cx, |s, cx| s.open_bulk(true, cx));
+        click("bulk-open", cx);
+        assert!(!drawn("bulk-stage", cx));
+        click("bulk-scope-1", cx);
         for _ in 0..250 {
             cx.run_until_parked();
             if drawn("bulk-stage", cx) {
@@ -1099,11 +1114,51 @@ fn bulk_edits_stage_a_group_from_table_rows_or_all_explore_matches(cx: &mut Test
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        click("bulk-name", cx);
-        cx.simulate_keystrokes("r a n k");
-        click("bulk-value", cx);
-        cx.simulate_keystrokes("b");
-        click("bulk-stage", cx);
+        let propose = |cx: &mut VisualTestContext| {
+            click("bulk-name", cx);
+            cx.simulate_keystrokes("r a n k");
+            click("bulk-value", cx);
+            cx.simulate_keystrokes("b");
+            click("bulk-stage", cx);
+        };
+        propose(cx);
+        assert!(drawn("bulk-confirm", cx));
+        let revision = shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision());
+        shell.update(cx, |s, cx| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .explore_mut()
+                .frame
+                .set_label("Company");
+            cx.notify();
+        });
+        redraw(&shell, cx);
+        assert!(!drawn("bulk-confirm", cx));
+        click("bulk-cancel", cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().revision()),
+            revision
+        );
+        shell.update(cx, |s, cx| {
+            s.route
+                .workspace_mut()
+                .get_mut(id)
+                .unwrap()
+                .explore_mut()
+                .frame
+                .set_label("Person");
+            s.open_bulk(true, cx);
+        });
+        for _ in 0..250 {
+            cx.run_until_parked();
+            if drawn("bulk-stage", cx) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        propose(cx);
         assert!(shell.read_with(cx, |s, _| s.edits.stage(id).unwrap().is_empty()));
         click("bulk-confirm", cx);
         assert_eq!(

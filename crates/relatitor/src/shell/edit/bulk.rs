@@ -2,8 +2,8 @@
 //! ids before showing a count and refuse to stage against a changed source.
 
 use gpui::{AppContext as _, Context, Entity, Task, actions, div, prelude::*, px};
-use relatitor_core::edit::GroupId;
 use relatitor_core::edit::bulk::{BulkEdit, BulkError, Targets};
+use relatitor_core::edit::{GroupId, target_sample};
 use relatitor_core::explore::filter::Filter;
 use relatitor_core::query::{ParamKind, param_row, parse_param};
 use relatitor_core::session::{CancelToken, RunOptions};
@@ -36,10 +36,9 @@ pub fn register_actions(registry: &mut ActionRegistry) -> Result<(), RegistryErr
     ))
 }
 
-fn selection(db: &OpenDatabase) -> bool {
-    !db.selected_elements().is_empty()
-        && db
-            .selected_elements()
+fn valid_selection(selection: &SelectedElements) -> bool {
+    !selection.is_empty()
+        && selection
             .items()
             .iter()
             .all(|e| matches!(e, Selected::Node(_) | Selected::Relationship(_)))
@@ -56,10 +55,35 @@ fn filter(db: &OpenDatabase) -> Option<&Filter> {
 struct Source {
     selection: SelectedElements,
     filter: Option<Filter>,
-    all: bool,
+}
+
+enum RequestedTargets {
+    Selected(Targets),
+    Filtered(Filter),
+    Choose,
 }
 
 impl Source {
+    fn resolve(&self, all: bool) -> Result<RequestedTargets, String> {
+        if all {
+            return self
+                .filter
+                .clone()
+                .map(RequestedTargets::Filtered)
+                .ok_or_else(|| "Choose a label and filter in Explore first.".into());
+        }
+        if valid_selection(&self.selection) {
+            return Targets::from_selection(&self.selection)
+                .map(RequestedTargets::Selected)
+                .map_err(|error| error.to_string());
+        }
+        if self.filter.is_some() {
+            Ok(RequestedTargets::Choose)
+        } else {
+            Err("Select a node or relationship to edit.".into())
+        }
+    }
+
     fn current(&self, db: &OpenDatabase) -> bool {
         &self.selection == db.selected_elements() && self.filter.as_ref() == filter(db)
     }
@@ -105,18 +129,64 @@ impl Drop for Reading {
     }
 }
 
+enum Scope {
+    Selected(Targets),
+    FilteredReading { _read: Reading },
+    Filtered(Option<Targets>),
+    Choose,
+}
+
+impl Scope {
+    fn targets(&self) -> Option<&Targets> {
+        match self {
+            Self::Selected(targets) | Self::Filtered(Some(targets)) => Some(targets),
+            _ => None,
+        }
+    }
+
+    fn filtered(&self) -> bool {
+        matches!(self, Self::FilteredReading { .. } | Self::Filtered(_))
+    }
+}
+
+enum Confirmation {
+    Ordinary(BulkEdit),
+    Detach(Option<Preview>),
+}
+
+impl Confirmation {
+    fn new(edit: BulkEdit) -> Self {
+        match edit {
+            BulkEdit::Delete { detach: true } => Self::Detach(None),
+            edit => Self::Ordinary(edit),
+        }
+    }
+
+    fn edit(&self) -> &BulkEdit {
+        match self {
+            Self::Ordinary(edit) => edit,
+            Self::Detach(_) => &BulkEdit::Delete { detach: true },
+        }
+    }
+
+    fn ready(&self, revision: u64) -> bool {
+        match self {
+            Self::Ordinary(_) => true,
+            Self::Detach(impact) => impact.as_ref().is_some_and(|p| p.ready(revision)),
+        }
+    }
+}
+
 pub(super) struct Panel {
     source: Source,
-    reading: Option<Reading>,
-    targets: Option<Targets>,
+    scope: Scope,
     name: Entity<TextInput>,
     value: Entity<TextInput>,
     kind: ParamKind,
     action: Action,
     detach: bool,
     error: Option<String>,
-    confirm: Option<BulkEdit>,
-    impact: Option<Preview>,
+    confirm: Option<Confirmation>,
     staged: Option<(GroupId, String)>,
 }
 
@@ -146,25 +216,30 @@ pub(super) fn prepare(
     cx: &mut Context<Shell>,
 ) {
     let Some(panel) = &mut lease.bulk else { return };
-    if !matches!(panel.confirm, Some(BulkEdit::Delete { detach: true }))
-        || !panel.source.current(db)
-    {
-        panel.impact = None;
+    let Some(Confirmation::Detach(impact)) = &mut panel.confirm else {
+        return;
+    };
+    if !panel.source.current(db) {
+        *impact = None;
         return;
     }
-    if panel
-        .impact
+    if impact
         .as_ref()
         .is_some_and(|preview| preview.revision == lease.stage.revision())
     {
         return;
     }
-    panel.impact = Preview::start(
+    *impact = Preview::start(
         db,
         &lease.stage,
-        panel.targets.as_ref(),
+        panel.scope.targets(),
         options,
-        |lease| lease.bulk.as_mut()?.impact.as_mut(),
+        |lease| {
+            let Confirmation::Detach(impact) = lease.bulk.as_mut()?.confirm.as_mut()? else {
+                return None;
+            };
+            impact.as_mut()
+        },
         cx,
     );
 }
@@ -182,68 +257,67 @@ impl Shell {
             self.edit_warning(id, "Enter edit mode to make a bulk edit.", cx);
             return;
         }
-        let mut targets = None;
-        let mut reading = None;
         let source = Source {
             selection: db.selected_elements().clone(),
             filter: filter(db).cloned(),
-            all,
         };
-        if all {
-            let Some(filter) = &source.filter else {
-                self.edit_warning(id, "Choose a label and filter in Explore first.", cx);
+        let requested = match source.resolve(all) {
+            Ok(requested) => requested,
+            Err(error) => {
+                self.edit_warning(id, error, cx);
                 return;
-            };
-            let Some(session) = db.session() else {
-                return;
-            };
-            let pending = Targets::from_filter(
-                session,
-                filter.clone(),
-                RunOptions::for_profile(&self.default_guardrails()),
-            );
-            let cancel = pending.cancel_token();
-            let request = cancel.clone();
-            let wait = cx.background_spawn(async move { pending.wait() });
-            let task = cx.spawn(async move |this, cx| {
-                let result = wait.await;
-                this.update(cx, |shell, cx| {
-                    // Dropping or replacing the panel cancels its request, even
-                    // when the session has already returned the old ids.
-                    if request.is_cancelled() {
-                        return;
-                    }
-                    shell.update_bulk(id, cx, |panel| {
-                        panel.reading = None;
-                        match result {
-                            Ok(targets) if targets.count() > 0 => panel.targets = Some(targets),
-                            Ok(_) => panel.error = Some(BulkError::NoElements.to_string()),
-                            Err(e) => panel.error = Some(e.to_string()),
-                        }
-                    });
-                })
-                .ok();
-            });
-            reading = Some(Reading {
-                cancel,
-                _task: task,
-            });
-        } else if selection(db) {
-            match Targets::from_selection(&source.selection) {
-                Ok(held) => targets = Some(held),
-                Err(e) => {
-                    self.edit_warning(id, e.to_string(), cx);
+            }
+        };
+        let scope = match requested {
+            RequestedTargets::Selected(targets) => Scope::Selected(targets),
+            RequestedTargets::Choose => Scope::Choose,
+            RequestedTargets::Filtered(filter) => {
+                let Some(session) = db.session() else {
                     return;
+                };
+                let pending = Targets::from_filter(
+                    session,
+                    filter,
+                    RunOptions::for_profile(&self.default_guardrails()),
+                );
+                let cancel = pending.cancel_token();
+                let request = cancel.clone();
+                let wait = cx.background_spawn(async move { pending.wait() });
+                let task = cx.spawn(async move |this, cx| {
+                    let result = wait.await;
+                    this.update(cx, |shell, cx| {
+                        // Dropping or replacing the panel cancels its request, even
+                        // when the session has already returned the old ids.
+                        if request.is_cancelled() {
+                            return;
+                        }
+                        shell.update_bulk(id, cx, |panel| {
+                            panel.scope = Scope::Filtered(match result {
+                                Ok(targets) if targets.count() > 0 => Some(targets),
+                                Ok(_) => {
+                                    panel.error = Some(BulkError::NoElements.to_string());
+                                    None
+                                }
+                                Err(e) => {
+                                    panel.error = Some(e.to_string());
+                                    None
+                                }
+                            });
+                        });
+                    })
+                    .ok();
+                });
+                Scope::FilteredReading {
+                    _read: Reading {
+                        cancel,
+                        _task: task,
+                    },
                 }
             }
-        } else if source.filter.is_none() {
-            self.edit_warning(id, "Select a node or relationship to edit.", cx);
-            return;
-        }
+        };
         let panel = Panel {
             source,
-            targets,
-            reading,
+            scope,
             name: cx.new(|cx| TextInput::new(cx).placeholder("Property or label name")),
             value: cx.new(|cx| TextInput::new(cx).placeholder("Value")),
             kind: ParamKind::String,
@@ -251,7 +325,6 @@ impl Shell {
             detach: false,
             error: None,
             confirm: None,
-            impact: None,
             staged: None,
         };
         if let Some(lease) = self.edits.0.get_mut(&id) {
@@ -288,7 +361,7 @@ impl Shell {
             return;
         };
         let Some(panel) = &mut lease.bulk else { return };
-        let Some(targets) = &panel.targets else {
+        let Some(targets) = panel.scope.targets() else {
             return;
         };
         if !panel.source.current(db) || panel.staged.is_some() {
@@ -296,18 +369,18 @@ impl Shell {
         }
         cx.notify();
         let edit = if confirm {
-            if matches!(panel.confirm, Some(BulkEdit::Delete { detach: true }))
-                && panel.impact.as_ref().is_none_or(|impact| {
-                    impact.loading() || impact.revision != lease.stage.revision()
-                })
-            {
-                return;
-            }
-            let Some(edit) = panel.confirm.take() else {
+            let revision = lease.stage.revision();
+            let Some(pending) = panel.confirm.take_if(|pending| pending.ready(revision)) else {
                 return;
             };
-            edit
+            match pending {
+                Confirmation::Ordinary(edit) => edit,
+                Confirmation::Detach(_) => BulkEdit::Delete { detach: true },
+            }
         } else {
+            if panel.confirm.is_some() {
+                return;
+            }
             match panel.proposal(cx) {
                 Ok(edit) => edit,
                 Err(error) => {
@@ -319,7 +392,7 @@ impl Shell {
         panel.error = None;
         match targets.stage(&mut lease.stage, &edit, confirm) {
             Ok(group) => panel.staged = Some((group, edit.title())),
-            Err(BulkError::Confirm(_)) => panel.confirm = Some(edit),
+            Err(BulkError::Confirm(_)) => panel.confirm = Some(Confirmation::new(edit)),
             Err(error) => panel.error = Some(error.to_string()),
         }
     }
@@ -355,7 +428,7 @@ pub(in crate::shell) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Optio
     if shell.edits.busy(db.id()) {
         return None;
     }
-    if !selection(db) && filter(db).is_none() {
+    if !valid_selection(db.selected_elements()) && filter(db).is_none() {
         return None;
     }
     Some(tagged(
@@ -435,10 +508,10 @@ pub(in crate::shell) fn panel(
             ),
         );
     }
-    let all = panel.source.all;
+    let all = panel.scope.filtered();
     let selected = if !all {
-        panel.targets.as_ref().map_or(0, Targets::count)
-    } else if selection(db) {
+        panel.scope.targets().map_or(0, Targets::count)
+    } else if valid_selection(db.selected_elements()) {
         panel.source.selection.len()
     } else {
         0
@@ -449,7 +522,7 @@ pub(in crate::shell) fn panel(
         .selected(usize::from(all));
     if panel.source.filter.is_some() {
         let count = if all {
-            panel.targets.as_ref().map(|targets| targets.count() as u64)
+            panel.scope.targets().map(|targets| targets.count() as u64)
         } else {
             shell.explore_match_count(id, cx)
         };
@@ -465,7 +538,7 @@ pub(in crate::shell) fn panel(
             s.open_bulk(filtered, cx);
         }
     })));
-    if let Some(targets) = &panel.targets {
+    if let Some(targets) = panel.scope.targets() {
         let nodes = targets.node_count();
         if nodes > 0 && nodes < targets.count() {
             head = head.child(format!(
@@ -476,29 +549,30 @@ pub(in crate::shell) fn panel(
         head = head.child(
             div()
                 .debug_selector(|| "bulk-sample".into())
-                .child(targets.sample(db.graph(db.tab()))),
+                .child(target_sample(targets, db.graph(db.tab()))),
         );
     } else if !all {
         head = head.child("Select an element or choose All filtered.");
     }
     body = body.child(head.child(close("Cancel", cx)));
-    if panel.reading.is_some() {
+    if matches!(panel.scope, Scope::FilteredReading { .. }) {
         return Some(body.child("Reading all matching node ids…"));
     }
     if let Some(error) = &panel.error {
         body = body.child(div().text_color(theme.danger).child(error.clone()));
     }
-    let Some(targets) = &panel.targets else {
+    let Some(targets) = panel.scope.targets() else {
         return Some(body);
     };
     let changes = match targets.count() {
         1 => "1 change".to_owned(),
         count => format!("{count} changes"),
     };
-    if let Some(edit) = &panel.confirm {
-        if let Some(impact) = &panel.impact {
+    if let Some(confirmation) = &panel.confirm {
+        if let Confirmation::Detach(Some(impact)) = confirmation {
             body = body.child(impact.row(false, cx));
         }
+        let edit = confirmation.edit();
         let mut summary = edit.title();
         if let BulkEdit::SetProperty { key, value } = edit {
             let param = param_row(key, value);
@@ -511,7 +585,7 @@ pub(in crate::shell) fn panel(
                     .child(tagged(
                         "bulk-confirm",
                         Button::new("bulk-confirm", "Confirm and stage")
-                            .disabled(panel.impact.as_ref().is_some_and(Preview::loading))
+                            .disabled(!confirmation.ready(lease.stage.revision()))
                             .kind(ButtonKind::Primary)
                             .on_click(cx.listener(move |s, _, _, cx| s.stage_bulk(id, true, cx))),
                     ))

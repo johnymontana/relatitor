@@ -1,7 +1,5 @@
 //! A measured list keeps both long parameter blocks and large groups readable.
-use super::{
-    Backup, BackupAction, DatabaseId, GroupId, Navigation, Op, Operation, Origin, Shell, Summary,
-};
+use super::{DatabaseId, GroupId, Navigation, Op, Operation, Origin, Shell, Summary};
 use crate::{
     theme::ActiveTheme,
     typography::{MONO, SMALL},
@@ -12,7 +10,6 @@ use crate::{
     },
 };
 use gpui::{App, Bounds, Context, Div, Window, canvas, div, fill, point, prelude::*, px, size};
-use relatitor_core::edit::recovery::RecoveryPlan;
 
 pub(super) fn row() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.))
@@ -40,9 +37,6 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
         }
         if matches!(op, Op::Undo) {
             button = button.track_focus(&summary.undo_focus);
-        }
-        if matches!(op, Op::Backup(BackupAction::Review | BackupAction::Create)) {
-            button = button.track_focus(&summary.backup_focus);
         }
         if matches!(op, Op::Commit) {
             button = button.kind(ButtonKind::Primary);
@@ -187,74 +181,7 @@ pub(in crate::shell) fn panel(shell: &Shell, cx: &mut Context<Shell>) -> Option<
         );
     }
     if counts.deletes > 0 {
-        let explanation = "A checkpoint saves committed data in this database. A backup makes a separate copy you can reopen.";
-        let mut options = row().child(div().w_full().whitespace_normal().child(explanation));
-        if !db.session().is_some_and(RecoveryPlan::supported) {
-            let reason = "Edit locks this .rl file. Copy as script keeps the changes staged. Save the script before discarding, then leave Edit, use Operate → Back up and convert and recheck IDs before restaging.";
-            options = options.child(
-                div()
-                    .id("backup-locked")
-                    .debug_selector(|| "backup-locked".into())
-                    .role(gpui::Role::Status)
-                    .aria_label(reason)
-                    .w_full()
-                    .whitespace_normal()
-                    .text_color(theme.warn)
-                    .child(reason),
-            );
-        } else {
-            for &action in lease.backup_actions(db) {
-                let (name, label) = match action {
-                    BackupAction::Review => ("backup-review", "Review backup…"),
-                    BackupAction::Create => ("backup-create", "Create verified backup"),
-                    BackupAction::Cancel => ("backup-cancel", "Cancel request"),
-                    BackupAction::Skip => ("backup-skip", "Continue without backup"),
-                };
-                options = options.child(button(name, label, Op::Backup(action), false));
-            }
-            let status = match &review.backup {
-                Backup::Optional => None,
-                Backup::Failed(reason) => Some(("backup-failed", reason.clone(), theme.danger)),
-                Backup::Review(plan) => Some((
-                    "backup-path",
-                    format!("New file · {}", plan.destination().display()),
-                    theme.text,
-                )),
-                Backup::Running { path, .. } => Some((
-                    "backup-running",
-                    format!(
-                        "Copying and checking counts · {} · Cancellation cannot stop the copy.",
-                        path.display()
-                    ),
-                    theme.text,
-                )),
-                Backup::Verified(copy) => Some((
-                    "backup-verified",
-                    format!(
-                        "Counts verified · {} · {}",
-                        copy.counts(),
-                        copy.path().display()
-                    ),
-                    theme.ok,
-                )),
-            };
-            if let Some((name, text, color)) = status {
-                options = options.child(
-                    div()
-                        .id("recovery-status")
-                        .debug_selector(move || name.into())
-                        .role(gpui::Role::Status)
-                        .aria_label(text.clone())
-                        .max_h(px(60.))
-                        .overflow_y_scroll()
-                        .w_full()
-                        .whitespace_normal()
-                        .text_color(color)
-                        .child(text),
-                );
-            }
-        }
-        body = body.child(options);
+        body = body.child(super::recovery::options(db, lease, summary, cx));
     }
     let controls = row()
         .child(
@@ -296,197 +223,17 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
     let revision = summary.revision;
     let cursor = summary.cursor;
     let rows = VirtualListState::from_measured(&summary.rows);
-    let expanded = summary.expanded;
-    let expanded_values = summary.expanded_values;
+    let row_state = RowState {
+        cursor,
+        expanded: summary.expanded,
+        expanded_values: summary.expanded_values,
+        pinned,
+    };
     let list = VirtualList::new("review-changes", &rows, move |index, _, cx| {
-        let Some(shell) = owner.upgrade() else {
-            return div().into_any_element();
-        };
-        let Some(lease) = shell.read(cx).edits.0.get(&id) else {
-            return div().into_any_element();
-        };
-        if lease.stage.revision() != revision {
-            return div().into_any_element();
-        }
-        let Some(change) = lease.stage.at(index) else {
-            return div().into_any_element();
-        };
-        let theme = cx.theme().clone();
-        let control = |op: Op, label: &'static str, selector: &'static str| {
-            let owner = owner.clone();
-            div()
-                .debug_selector(move || format!("{selector}-{index}"))
-                .child(
-                    Button::new((selector, index), label)
-                        .aria_label(format!(
-                            "{label} · Change {} · {}",
-                            index + 1,
-                            change.description()
-                        ))
-                        .disabled(lease.review.busy())
-                        .on_click(move |_, window, cx| {
-                            owner
-                                .update(cx, |s, cx| s.review_action(id, revision, op, window, cx))
-                                .ok();
-                        }),
-                )
-        };
-        let expanded = expanded == Some(index);
-        let mut item = div()
-            .when(index == cursor, |d| {
-                d.bg(theme.raised)
-                    .debug_selector(move || format!("review-current-{index}"))
-            })
-            .flex()
-            .flex_col()
-            .gap_1()
-            .py(px(4.))
-            .px_2()
-            .border_b_1()
-            .border_color(theme.line);
-        if let Some((group, count)) = lease.stage.group_heading(index)
-            && Some(group) != pinned
-        {
-            item = item.child(
-                row()
-                    .child(format!("Group · {count} changes"))
-                    .child(control(
-                        Op::RemoveGroup(group),
-                        "Remove group",
-                        "review-group",
-                    )),
-            );
-        }
-        let label = if expanded { "Collapse" } else { "Show Cypher" };
-        let diff = shell
-            .read(cx)
-            .edits
-            .validation(id)
-            .and_then(|report| report.property_diff(index));
-        let heading = format!("{}. {}", index + 1, change.review_target(diff.as_ref()));
-        let mut description = row()
-            .child(control(
-                Op::Navigate(Navigation::Details(index)),
-                label,
-                "review-details",
-            ))
-            .child(
-                div()
-                    .debug_selector(move || format!("review-description-{index}"))
-                    .child(heading),
-            );
-        if let Some(problem) = shell.read(cx).edits.selected_problem(id)
-            && problem.index == index
-        {
-            let selector = if problem.missing_property().is_some() {
-                "review-missing"
-            } else {
-                "review-problem"
-            };
-            description = description.child(
-                div()
-                    .text_color(if problem.blocking {
-                        theme.danger
-                    } else {
-                        theme.warn
-                    })
-                    .debug_selector(move || format!("{selector}-{index}"))
-                    .child(problem.review_marker()),
-            );
-        }
-        if let Some(error) = lease
-            .review
-            .error
-            .as_ref()
-            .filter(|e| e.index == Some(index))
-        {
-            description = description.child(
-                div()
-                    .text_color(theme.danger)
-                    .debug_selector(move || format!("review-failed-{index}"))
-                    .child(format!("Failed · {}", error.error)),
-            );
-        }
-        let values = if let Some(diff) = diff {
-            let show = expanded_values == Some(index);
-            let (mut text, long) = diff.review_text(show);
-            if diff.last != index && !diff.deleted {
-                text.push_str(&format!(" · final write in change {}", diff.last + 1));
-            }
-            if long {
-                let label = if show { "Fold values" } else { "Show values" };
-                description = description.child(control(
-                    Op::Navigate(Navigation::Values(index)),
-                    label,
-                    "review-values",
-                ));
-            }
-            Some(
-                MONO.apply(div())
-                    .debug_selector(move || format!("review-diff-{index}"))
-                    .w_full()
-                    .whitespace_normal()
-                    .child(text),
-            )
-        } else {
-            None
-        };
-        if lease.stage.indivisible_group(index).is_none() {
-            description = description.child(control(Op::Remove(index), "Remove", "review-remove"));
-        }
-        item.child(description)
-            .children(values)
-            .when(expanded, |d| {
-                d.child(
-                    MONO.apply(div())
-                        .debug_selector(move || format!("review-statement-{index}"))
-                        .w_full()
-                        .whitespace_normal()
-                        .child(change.review_text()),
-                )
-            })
-            .into_any_element()
+        change_row(&owner, id, revision, index, &row_state, cx)
     })
     .track_focus(&summary.list_focus);
 
-    let scroll = summary.rows.clone();
-    let thumb = canvas(
-        |_, _, _| (),
-        move |bounds, _, window, cx| {
-            // GPUI only knows the pixel heights of measured rows. Include
-            // unvisited rows by tracking the visible fraction of each item.
-            let top = scroll.logical_scroll_top();
-            let Some(first) = scroll.bounds_for_item(top.item_ix) else {
-                return;
-            };
-            let start = top.item_ix as f32 + top.offset_in_item / first.size.height;
-            let mut end = start;
-            for i in top.item_ix..scroll.item_count() {
-                let Some(item) = scroll.bounds_for_item(i) else {
-                    break;
-                };
-                end = i as f32 + ((bounds.bottom() - item.top()) / item.size.height).min(1.);
-                if item.bottom() >= bounds.bottom() {
-                    break;
-                }
-            }
-            let count = scroll.item_count() as f32;
-            let visible = end - start;
-            if visible >= count {
-                return;
-            }
-            let height = bounds.size.height;
-            let length = (height * (visible / count)).max(px(14.)).min(height);
-            let fraction = (start / (count - visible)).clamp(0., 1.);
-            let origin = point(bounds.left(), bounds.top() + (height - length) * fraction);
-            window.paint_quad(fill(bounds, cx.theme().line));
-            window.paint_quad(fill(
-                Bounds::new(origin, size(bounds.size.width, length)),
-                cx.theme().muted,
-            ));
-        },
-    )
-    .size_full();
     div()
         .debug_selector(|| "review-list".into())
         .h(px(if summary.large {
@@ -534,10 +281,213 @@ fn changes(id: DatabaseId, summary: &Summary, pinned: Option<GroupId>, cx: &Cont
             cx,
         ))
         .child(div().flex_1().min_w_0().child(list))
+        .child(scrollbar(summary.rows.clone()))
+}
+
+struct RowState {
+    cursor: usize,
+    expanded: Option<usize>,
+    expanded_values: Option<usize>,
+    pinned: Option<GroupId>,
+}
+
+fn change_row(
+    owner: &gpui::WeakEntity<Shell>,
+    id: DatabaseId,
+    revision: u64,
+    index: usize,
+    state: &RowState,
+    cx: &App,
+) -> gpui::AnyElement {
+    let Some(shell) = owner.upgrade() else {
+        return div().into_any_element();
+    };
+    let Some(lease) = shell.read(cx).edits.0.get(&id) else {
+        return div().into_any_element();
+    };
+    if lease.stage.revision() != revision {
+        return div().into_any_element();
+    }
+    let Some(change) = lease.stage.at(index) else {
+        return div().into_any_element();
+    };
+    let theme = cx.theme().clone();
+    let control = |op: Op, label: &'static str, selector: &'static str| {
+        let owner = owner.clone();
+        div()
+            .debug_selector(move || format!("{selector}-{index}"))
+            .child(
+                Button::new((selector, index), label)
+                    .aria_label(format!(
+                        "{label} · Change {} · {}",
+                        index + 1,
+                        change.description()
+                    ))
+                    .disabled(lease.review.busy())
+                    .on_click(move |_, window, cx| {
+                        owner
+                            .update(cx, |s, cx| s.review_action(id, revision, op, window, cx))
+                            .ok();
+                    }),
+            )
+    };
+    let expanded = state.expanded == Some(index);
+    let mut item = div()
+        .when(index == state.cursor, |d| {
+            d.bg(theme.raised)
+                .debug_selector(move || format!("review-current-{index}"))
+        })
+        .flex()
+        .flex_col()
+        .gap_1()
+        .py(px(4.))
+        .px_2()
+        .border_b_1()
+        .border_color(theme.line);
+    if let Some((group, count)) = lease.stage.group_heading(index)
+        && Some(group) != state.pinned
+    {
+        item = item.child(
+            row()
+                .child(format!("Group · {count} changes"))
+                .child(control(
+                    Op::RemoveGroup(group),
+                    "Remove group",
+                    "review-group",
+                )),
+        );
+    }
+    let label = if expanded { "Collapse" } else { "Show Cypher" };
+    let diff = shell
+        .read(cx)
+        .edits
+        .validation(id)
+        .and_then(|report| report.property_diff(index));
+    let heading = format!("{}. {}", index + 1, change.review_target(diff.as_ref()));
+    let mut description = row()
+        .child(control(
+            Op::Navigate(Navigation::Details(index)),
+            label,
+            "review-details",
+        ))
         .child(
             div()
-                .debug_selector(|| "review-scroll".into())
-                .w(px(5.))
-                .child(thumb),
+                .debug_selector(move || format!("review-description-{index}"))
+                .child(heading),
+        );
+    if let Some(problem) = shell.read(cx).edits.selected_problem(id)
+        && problem.index == index
+    {
+        let selector = if problem.missing_property().is_some() {
+            "review-missing"
+        } else {
+            "review-problem"
+        };
+        description = description.child(
+            div()
+                .text_color(if problem.blocking {
+                    theme.danger
+                } else {
+                    theme.warn
+                })
+                .debug_selector(move || format!("{selector}-{index}"))
+                .child(problem.review_marker()),
+        );
+    }
+    if let Some(error) = lease
+        .review
+        .error
+        .as_ref()
+        .filter(|e| e.index == Some(index))
+    {
+        description = description.child(
+            div()
+                .text_color(theme.danger)
+                .debug_selector(move || format!("review-failed-{index}"))
+                .child(format!("Failed · {}", error.error)),
+        );
+    }
+    let values = if let Some(diff) = diff {
+        let show = state.expanded_values == Some(index);
+        let (mut text, long) = diff.review_text(show);
+        if diff.last != index && !diff.deleted {
+            text.push_str(&format!(" · final write in change {}", diff.last + 1));
+        }
+        if long {
+            let label = if show { "Fold values" } else { "Show values" };
+            description = description.child(control(
+                Op::Navigate(Navigation::Values(index)),
+                label,
+                "review-values",
+            ));
+        }
+        Some(
+            MONO.apply(div())
+                .debug_selector(move || format!("review-diff-{index}"))
+                .w_full()
+                .whitespace_normal()
+                .child(text),
         )
+    } else {
+        None
+    };
+    if lease.stage.indivisible_group(index).is_none() {
+        description = description.child(control(Op::Remove(index), "Remove", "review-remove"));
+    }
+    item.child(description)
+        .children(values)
+        .when(expanded, |d| {
+            d.child(
+                MONO.apply(div())
+                    .debug_selector(move || format!("review-statement-{index}"))
+                    .w_full()
+                    .whitespace_normal()
+                    .child(change.review_text()),
+            )
+        })
+        .into_any_element()
+}
+
+fn scrollbar(scroll: gpui::ListState) -> Div {
+    let thumb = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, cx| {
+            // GPUI only knows the pixel heights of measured rows. Include
+            // unvisited rows by tracking the visible fraction of each item.
+            let top = scroll.logical_scroll_top();
+            let Some(first) = scroll.bounds_for_item(top.item_ix) else {
+                return;
+            };
+            let start = top.item_ix as f32 + top.offset_in_item / first.size.height;
+            let mut end = start;
+            for i in top.item_ix..scroll.item_count() {
+                let Some(item) = scroll.bounds_for_item(i) else {
+                    break;
+                };
+                end = i as f32 + ((bounds.bottom() - item.top()) / item.size.height).min(1.);
+                if item.bottom() >= bounds.bottom() {
+                    break;
+                }
+            }
+            let count = scroll.item_count() as f32;
+            let visible = end - start;
+            if visible >= count {
+                return;
+            }
+            let height = bounds.size.height;
+            let length = (height * (visible / count)).max(px(14.)).min(height);
+            let fraction = (start / (count - visible)).clamp(0., 1.);
+            let origin = point(bounds.left(), bounds.top() + (height - length) * fraction);
+            window.paint_quad(fill(bounds, cx.theme().line));
+            window.paint_quad(fill(
+                Bounds::new(origin, size(bounds.size.width, length)),
+                cx.theme().muted,
+            ));
+        },
+    )
+    .size_full();
+    div()
+        .debug_selector(|| "review-scroll".into())
+        .w(px(5.))
+        .child(thumb)
 }

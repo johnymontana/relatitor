@@ -2,7 +2,11 @@
 //! after cancellation, even after another attempt at the same revision.
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{AppContext as _, Context, FocusHandle, InteractiveElement, actions};
+use super::{Summary, view::row};
+use crate::{theme::ActiveTheme, ui::button::Button};
+use gpui::{
+    AppContext as _, Context, Div, FocusHandle, InteractiveElement, actions, div, prelude::*, px,
+};
 use relatitor_core::edit::recovery::{RecoveryCopy, RecoveryPlan};
 
 use super::{
@@ -161,6 +165,94 @@ impl Lease {
         }
         Some(&summary.backup_focus)
     }
+}
+
+pub(super) fn options(
+    db: &OpenDatabase,
+    lease: &Lease,
+    summary: &Summary,
+    cx: &Context<Shell>,
+) -> Div {
+    let id = db.id();
+    let revision = summary.revision;
+    let review = &lease.review;
+    let theme = cx.theme();
+    let explanation = "A checkpoint saves committed data in this database. A backup makes a separate copy you can reopen.";
+    let mut options = row().child(div().w_full().whitespace_normal().child(explanation));
+    if !db.session().is_some_and(RecoveryPlan::supported) {
+        let reason = "Edit locks this .rl file. Copy as script keeps the changes staged. Save the script before discarding, then leave Edit, use Operate → Back up and convert and recheck IDs before restaging.";
+        options = options.child(
+            div()
+                .id("backup-locked")
+                .debug_selector(|| "backup-locked".into())
+                .role(gpui::Role::Status)
+                .aria_label(reason)
+                .w_full()
+                .whitespace_normal()
+                .text_color(theme.warn)
+                .child(reason),
+        );
+    } else {
+        for &action in lease.backup_actions(db) {
+            let (name, label) = match action {
+                BackupAction::Review => ("backup-review", "Review backup…"),
+                BackupAction::Create => ("backup-create", "Create verified backup"),
+                BackupAction::Cancel => ("backup-cancel", "Cancel request"),
+                BackupAction::Skip => ("backup-skip", "Continue without backup"),
+            };
+            let mut button = Button::new(name, label);
+            if matches!(action, BackupAction::Review | BackupAction::Create) {
+                button = button.track_focus(&summary.backup_focus);
+            }
+            options = options.child(div().debug_selector(move || name.into()).child(
+                button.on_click(cx.listener(move |s, _, window, cx| {
+                    s.review_action(id, revision, Op::Backup(action), window, cx)
+                })),
+            ));
+        }
+        let status = match &review.backup {
+            Backup::Optional => None,
+            Backup::Failed(reason) => Some(("backup-failed", reason.clone(), theme.danger)),
+            Backup::Review(plan) => Some((
+                "backup-path",
+                format!("New file · {}", plan.destination().display()),
+                theme.text,
+            )),
+            Backup::Running { path, .. } => Some((
+                "backup-running",
+                format!(
+                    "Copying and checking counts · {} · Cancellation cannot stop the copy.",
+                    path.display()
+                ),
+                theme.text,
+            )),
+            Backup::Verified(copy) => Some((
+                "backup-verified",
+                format!(
+                    "Counts verified · {} · {}",
+                    copy.counts(),
+                    copy.path().display()
+                ),
+                theme.ok,
+            )),
+        };
+        if let Some((name, text, color)) = status {
+            options = options.child(
+                div()
+                    .id("recovery-status")
+                    .debug_selector(move || name.into())
+                    .role(gpui::Role::Status)
+                    .aria_label(text.clone())
+                    .max_h(px(60.))
+                    .overflow_y_scroll()
+                    .w_full()
+                    .whitespace_normal()
+                    .text_color(color)
+                    .child(text),
+            );
+        }
+    }
+    options
 }
 
 #[derive(Default)]
