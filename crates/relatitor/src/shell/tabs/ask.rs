@@ -117,19 +117,45 @@ pub(in crate::shell) struct AskTabs {
     client: Option<Arc<dyn ModelClient>>,
 }
 
+#[derive(Clone, Copy)]
+enum Composer<'a> {
+    Ordinary(&'a Thread),
+    Correction(&'a correction::Correction),
+}
+
+impl<'a> Composer<'a> {
+    fn thread(self) -> &'a Thread {
+        match self {
+            Self::Ordinary(t) => t,
+            Self::Correction(c) => &c.composer,
+        }
+    }
+}
+
 impl AskTabs {
-    fn composer(&self, id: DatabaseId) -> Option<&Thread> {
+    fn selected(&self, id: DatabaseId) -> Option<Composer<'_>> {
         self.correction(id)
-            .map(|c| &c.composer)
-            .or_else(|| self.threads.get(&id))
+            .map(Composer::Correction)
+            .or_else(|| self.threads.get(&id).map(Composer::Ordinary))
+    }
+
+    fn composer(&self, id: DatabaseId) -> Option<&Thread> {
+        self.selected(id).map(Composer::thread)
     }
 
     fn composer_mut(&mut self, id: DatabaseId) -> Option<&mut Thread> {
-        self.correction
-            .as_mut()
-            .filter(|c| c.id == id)
-            .map(|c| &mut c.composer)
-            .or_else(|| self.threads.get_mut(&id))
+        self.composer_parts_mut(id).map(|(thread, _)| thread)
+    }
+
+    fn composer_parts_mut(
+        &mut self,
+        id: DatabaseId,
+    ) -> Option<(&mut Thread, Option<&mut correction::Comparison>)> {
+        if let Some(c) = self.correction.as_mut().filter(|c| c.id == id) {
+            Some((&mut c.composer, Some(&mut c.comparison)))
+        } else {
+            Some((self.threads.get_mut(&id)?, None))
+        }
     }
 
     pub fn showing_graph(&self, id: DatabaseId) -> bool {
@@ -144,7 +170,8 @@ impl AskTabs {
 
 struct Running {
     turn: Turn,
-    switches: AiDataSwitches,
+    switches: Option<AiDataSwitches>,
+    snapshot: std::time::SystemTime,
     saved_choice: Option<ModelChoice>,
     _timer: Task<()>,
 }
@@ -167,31 +194,27 @@ struct Thread {
 }
 
 impl Thread {
-    fn new(id: DatabaseId, cx: &mut Context<Shell>) -> Self {
+    fn ordinary(id: DatabaseId, cx: &mut Context<Shell>) -> Self {
+        let thread = Self::new(cx);
+        cx.subscribe(&thread.field, move |shell, field, _: &InputEvent, cx| {
+            if let Some(thread) = shell.ask.threads.get_mut(&id)
+                && thread.field == field
+            {
+                // A sent question owns its text. Edits now belong to the next draft.
+                thread.review = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        thread
+    }
+
+    fn new(cx: &mut Context<Shell>) -> Self {
         let field = cx.new(|cx| {
             TextInput::new(cx)
                 .multiline()
                 .placeholder("Ask about this database…")
         });
-        cx.subscribe(&field, move |shell, field, _: &InputEvent, cx| {
-            if shell.route.workspace().active_id() != Some(id) {
-                return;
-            }
-            if let Some(c) = &mut shell.ask.correction
-                && c.composer.field == field
-            {
-                c.composer.stop();
-                c.composer.answer = None;
-                c.diff = None;
-            } else if let Some(thread) = shell.ask.threads.get_mut(&id)
-                && thread.field == field
-            {
-                // A sent question owns its text. Edits now belong to the next draft.
-                thread.review = None;
-            }
-            cx.notify();
-        })
-        .detach();
         Self {
             field,
             conversation: Conversation::default(),
@@ -307,7 +330,7 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
             .ask
             .threads
             .entry(id)
-            .or_insert_with(|| Thread::new(id, cx));
+            .or_insert_with(|| Thread::ordinary(id, cx));
         if replaced {
             thread.notice = Some("The database session changed. Start a new question.".to_owned());
         }
@@ -382,7 +405,7 @@ impl Shell {
             self.select_tab(DatabaseTab::Ask, cx);
         }
         self.ask.end_correction(id);
-        self.ask.threads.insert(id, Thread::new(id, cx));
+        self.ask.threads.insert(id, Thread::ordinary(id, cx));
         self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
         cx.notify();
     }
@@ -439,12 +462,20 @@ impl Shell {
         };
         let options = self.ask_guardrails(id).run_options();
         let saved_choice = choice(self);
-        let Some(intent) = self
-            .ask
-            .take_send_intent(id, session, &model, switches, options, cx)
+        let Some((thread, comparison)) = self.ask.composer_parts_mut(id) else {
+            return;
+        };
+        let ordinary = comparison.is_none();
+        let Some(intent) =
+            thread.take_send_intent(ordinary, session, &model, switches, options, cx)
         else {
             return;
         };
+        if let Some(comparison) = comparison
+            && comparison.capture(&self.query, id, cx).is_none()
+        {
+            return;
+        }
         let turn = match intent {
             SendIntent::Correction(review) => {
                 let Ok(turn) = review.check(client) else {
@@ -453,7 +484,6 @@ impl Shell {
                 turn
             }
             SendIntent::Question(preview) => {
-                let thread = self.ask.threads.get_mut(&id).expect("ordinary question");
                 if thread.choice.as_ref() != Some(&model) {
                     thread.conversation = Conversation::default();
                     thread.questions.clear();
@@ -463,22 +493,21 @@ impl Shell {
                 thread.questions.push(preview.question().text.clone());
                 thread.table = None;
                 thread.graph = false;
-                self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
                 preview.start(client)
             }
         };
-        let thread = self.ask.composer_mut(id).expect("selected composer");
         thread.expanded = None;
         thread.show_diagnostics = false;
         thread.answer = None;
         thread.notice = None;
+        let owner = thread.field.entity_id();
         let timer = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(25))
                     .await;
                 if !this
-                    .update(cx, |shell, cx| shell.poll_ask(id, cx))
+                    .update(cx, |shell, cx| shell.poll_ask(id, owner, cx))
                     .unwrap_or(false)
                 {
                     break;
@@ -487,10 +516,14 @@ impl Shell {
         });
         thread.running = Some(Running {
             turn,
-            switches,
+            switches: ordinary.then_some(switches),
+            snapshot: session.snapshot_time(),
             saved_choice,
             _timer: timer,
         });
+        if ordinary {
+            self.set_graph(id, DatabaseTab::Ask, GraphModel::new(), cx);
+        }
         cx.notify();
     }
 
@@ -537,7 +570,7 @@ impl Shell {
         self.set_query_namespace(id, namespace, cx);
     }
 
-    fn poll_ask(&mut self, id: DatabaseId, cx: &mut Context<Self>) -> bool {
+    fn poll_ask(&mut self, id: DatabaseId, owner: gpui::EntityId, cx: &mut Context<Self>) -> bool {
         let switches = sharing(self, id);
         let current = choice(self);
         let session = self
@@ -546,15 +579,21 @@ impl Shell {
             .active()
             .filter(|db| db.id() == id)
             .and_then(|db| db.session());
-        let Some(thread) = self.ask.composer_mut(id) else {
+        let Some((thread, comparison)) = self
+            .ask
+            .composer_parts_mut(id)
+            .filter(|(t, _)| t.field.entity_id() == owner)
+        else {
             return false;
         };
         let Some(running) = thread.running.as_mut() else {
             return false;
         };
-        let Some(session) = session
-            .filter(|_| Some(running.switches) == switches && running.saved_choice == current)
-        else {
+        let Some(session) = session.filter(|s| {
+            s.snapshot_time() == running.snapshot
+                && running.switches.is_none_or(|sent| Some(sent) == switches)
+                && running.saved_choice == current
+        }) else {
             thread.stop();
             cx.notify();
             return false;
@@ -587,21 +626,12 @@ impl Shell {
         } else if answer.outcome.is_err() {
             thread.expanded = Some(answer.trace.attempts.len());
         }
-        thread.answer = Some(answer);
-        if let Some(correction) = &mut self.ask.correction
-            && correction.id == id
-            && let Some(tab) = self.query.get(id)
+        if let Some(comparison) = comparison
+            && let Some(draft) = answer.trace.final_draft()
         {
-            correction.diff = correction
-                .composer
-                .answer
-                .as_ref()
-                .and_then(|answer| answer.trace.final_draft())
-                .map(|draft| {
-                    let editor = tab.editor.read(cx).text();
-                    (editor.to_owned(), draft.correction_diff(editor))
-                });
+            comparison.complete(draft);
         }
+        thread.answer = Some(answer);
         if let Some(graph) = graph {
             self.set_graph(id, DatabaseTab::Ask, graph, cx);
         }

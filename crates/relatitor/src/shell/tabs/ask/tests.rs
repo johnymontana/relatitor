@@ -311,7 +311,7 @@ fn the_ask_graph_is_independent_and_a_sharing_change_cancels_the_turn(cx: &mut T
             .update(cx, |f, cx| f.set_text("Next", cx));
         s.start_question(model(), client.clone(), cx);
         s.change_preferences(id, |prefs| prefs.ai_data.sample_values = true, cx);
-        assert!(!s.poll_ask(id, cx));
+        assert!(!s.poll_ask(id, s.ask.threads[&id].field.entity_id(), cx));
         assert!(s.ask.threads[&id].running.is_none());
         assert_eq!(client.take_requests().len(), 1);
         let other = relatitor_core::session::Session::open_snapshot(
@@ -415,7 +415,7 @@ fn changing_the_provider_cancels_before_a_model_request(cx: &mut TestAppContext)
                 model: "other".into(),
             })
         });
-        assert!(!s.poll_ask(id, cx));
+        assert!(!s.poll_ask(id, s.ask.threads[&id].field.entity_id(), cx));
         assert!(client.take_requests().is_empty());
         assert!(s.ask.threads[&id].running.is_none());
         s.persist.store = None;

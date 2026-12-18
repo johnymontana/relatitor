@@ -203,7 +203,14 @@ fn explain_failure_reviews_only_the_failed_attempt_and_replaces_with_undo(cx: &m
                 let answer = s.ask.composer(id).unwrap().answer.as_ref().unwrap();
                 assert!(matches!(answer.outcome, Ok(Outcome::Suggestion)));
                 assert!(answer.trace.run_time.is_none());
-                let (_, diff) = s.ask.correction.as_ref().unwrap().diff.as_ref().unwrap();
+                let diff = s
+                    .ask
+                    .correction
+                    .as_ref()
+                    .unwrap()
+                    .comparison
+                    .diff()
+                    .unwrap();
                 assert!(diff.contains(&format!("-{EDITED}")) && diff.contains("+MATCH"));
                 assert_eq!(editor.read(cx).text(), EDITED);
             });
@@ -279,8 +286,9 @@ fn explain_failure_switch_discards_late_reply_and_write_stops_for_review(cx: &mu
     begin(cx);
     review(&shell, id, cx);
     press(keys("cmd-enter", "ctrl-enter"), cx);
+    let owner = shell.read_with(cx, |s, _| s.ask.composer(id).unwrap().field.entity_id());
     // Generate a reply, but switch targets before the polling task sees it.
-    shell.update(cx, |s, cx| assert!(s.poll_ask(id, cx)));
+    shell.update(cx, |s, cx| assert!(s.poll_ask(id, owner, cx)));
     let start = Instant::now();
     while client.take_requests().is_empty() {
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -293,7 +301,7 @@ fn explain_failure_switch_discards_late_reply_and_write_stops_for_review(cx: &mu
         assert!(s.ask.correction.is_none());
         assert_ordinary(s, id, &ordinary, cx);
         assert_eq!(s.query.get(id).unwrap().editor.read(cx).text(), EDITED);
-        assert!(!s.poll_ask(id, cx));
+        assert!(!s.poll_ask(id, owner, cx));
         assert!(s.ask.threads.get(&other).is_none_or(|t| t.answer.is_none()));
         s.activate_database(id, cx);
     });
@@ -372,6 +380,48 @@ fn explain_failure_edit_cancels_the_pending_correction_and_requires_a_new_review
             assert!(thread.field.read(cx).text().contains("Keep the filter."));
             assert!(s.checked_replacement(cx).is_none());
             assert_eq!(s.query.get(id).unwrap().editor.read(cx).text(), EDITED);
+            s.persist.store = None;
+        });
+        assert!(requests.try_recv().is_err());
+        store.flush().unwrap();
+    }
+}
+
+#[gpui::test]
+fn explain_failure_keeps_the_sent_editor_and_ignores_ordinary_sharing(cx: &mut TestAppContext) {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_temp, path)) = basic_copy() else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let (shell, cx) = open(&mut app, theme);
+        let id = open_query(&shell, &path, cx);
+        let (client, requests) = mpsc::channel();
+        let store = configure_model(&shell, &path, Arc::new(Delayed(client)), cx);
+        let ordinary = ordinary_thread(&shell, id, cx);
+        failed_query(&shell, id, cx);
+        begin(cx);
+        review(&shell, id, cx);
+        let pending = send_and_hold(&requests, cx);
+        shell.update(cx, |s, cx| {
+            s.change_preferences(id, |p| p.ai_data = AiDataSwitches::default(), cx);
+            s.query
+                .get(id)
+                .unwrap()
+                .editor
+                .update(cx, |e, cx| e.set_text("RETURN 77", cx));
+        });
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!pending.cancel.is_cancelled());
+        pending.reply.send(FIX).unwrap();
+        wait_for_answer(&shell, id, cx);
+        assert!(cx.debug_bounds("ask-correction-diff").is_some());
+        shell.update(cx, |s, cx| {
+            let diff = s.ask.correction(id).unwrap().comparison.diff().unwrap();
+            assert!(diff.contains(EDITED) && !diff.contains("RETURN 77"));
+            assert!(s.checked_replacement(cx).is_none());
+            assert_ordinary(s, id, &ordinary, cx);
             s.persist.store = None;
         });
         assert!(requests.try_recv().is_err());

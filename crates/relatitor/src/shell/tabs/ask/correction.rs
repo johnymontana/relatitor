@@ -1,15 +1,55 @@
 //! A failure starts an isolated, temporary Ask draft shared by the rail and
 //! tab. The ordinary draft, answer and graph stay in their own thread.
 use super::{AskTabs, Context, DatabaseId, DatabaseTab, Focusable, Outcome, Shell, Thread, Window};
-use relatitor_core::ask::failure_question;
+use super::{InputEvent, TextInput};
+use crate::shell::tabs::query::QueryTabs;
+use gpui::Entity;
+use relatitor_core::ask::{Draft, failure_question};
 use std::time::SystemTime;
 
 pub(super) struct Correction {
     pub id: DatabaseId,
     snapshot: SystemTime,
     pub composer: Thread,
-    /// Current buffer at the time of the comparison, and its local diff.
-    pub diff: Option<(String, String)>,
+    pub comparison: Comparison,
+}
+
+/// Compare against the editor at submission, even if it changed during EXPLAIN.
+#[derive(Default)]
+pub(super) struct Comparison {
+    editor: String,
+    diff: Option<String>,
+}
+
+impl Comparison {
+    pub(super) fn capture(
+        &mut self,
+        query: &QueryTabs,
+        id: DatabaseId,
+        cx: &gpui::App,
+    ) -> Option<()> {
+        self.editor = query.get(id)?.editor.read(cx).text().to_owned();
+        self.diff = None;
+        Some(())
+    }
+
+    pub(super) fn complete(&mut self, draft: &Draft) {
+        self.diff = Some(draft.correction_diff(&self.editor));
+    }
+
+    pub(super) fn diff(&self) -> Option<&str> {
+        self.diff.as_deref()
+    }
+}
+
+impl Correction {
+    fn edited(&mut self, field: &Entity<TextInput>) {
+        if self.composer.field == *field {
+            self.composer.stop();
+            self.composer.answer = None;
+            self.comparison = Comparison::default();
+        }
+    }
 }
 
 impl AskTabs {
@@ -59,26 +99,33 @@ impl Shell {
         {
             return;
         }
-        if self.ask.correction(id).is_none() {
+        let correction = self.ask.correction.get_or_insert_with(|| {
             let question = failure_question(failure);
             let snapshot = session.snapshot_time();
-            let thread = Thread::new(id, cx);
+            let thread = Thread::new(cx);
+            cx.subscribe(&thread.field, |shell, field, _: &InputEvent, cx| {
+                if let Some(c) = &mut shell.ask.correction {
+                    c.edited(&field);
+                    cx.notify();
+                }
+            })
+            .detach();
             thread.field.update(cx, |f, cx| f.set_text(&question, cx));
             if let Some(ordinary) = self.ask.threads.get_mut(&id) {
                 ordinary.stop();
             }
-            self.ask.correction = Some(Correction {
+            Correction {
                 id,
                 snapshot,
                 composer: thread,
-                diff: None,
-            });
-        }
+                comparison: Comparison::default(),
+            }
+        });
         self.ask.picking = false;
         if !self.route.ask_open() {
             self.route.toggle_ask();
         }
-        window.focus(&self.ask.composer(id).unwrap().field.focus_handle(cx), cx);
+        window.focus(&correction.composer.field.focus_handle(cx), cx);
         cx.notify();
     }
 
@@ -105,10 +152,10 @@ impl Shell {
         let id = correction.id;
         let answer = correction.composer.answer.as_ref()?;
         let tab = self.query.get(id)?;
-        let (compared, _) = correction.diff.as_ref()?;
+        correction.comparison.diff()?;
         if !matches!(answer.outcome, Ok(Outcome::Suggestion))
             || tab.is_busy(cx)
-            || tab.editor.read(cx).text() != compared
+            || tab.editor.read(cx).text() != correction.comparison.editor
         {
             return None;
         }
