@@ -167,12 +167,12 @@ fn last_result_tracks_parameter_edits_and_keeps_pins_independent(cx: &mut TestAp
     cx.run_until_parked();
     assert!(drawn("pin-view", cx));
     assert!(!drawn("last-result", cx));
-    shell.read_with(cx, |s, _| {
+    shell.read_with(cx, |s, cx| {
         let tab = s.query.get(id).unwrap();
         let pin = tab.history.shown().unwrap();
         assert_eq!(tab.empty, EmptyReason::Pinned);
         assert_eq!(pin.request.statement, "RETURN $n");
-        assert_eq!(pin.result.rows, [[Value::Integer(3)]]);
+        assert_eq!(pin.result(cx).rows, [[Value::Integer(3)]]);
     });
 }
 
@@ -214,7 +214,7 @@ fn last_result_pin_after_a_failed_rerun_keeps_the_success_and_diagnostic(cx: &mu
         assert!(drawn("result-table", cx));
         assert!(drawn("explain-failure", cx));
         assert!(!drawn("last-result", cx));
-        shell.read_with(cx, |s, _| {
+        shell.read_with(cx, |s, cx| {
             let db = s.workspace().get(id).unwrap();
             assert_eq!(db.query_failure().unwrap().request.statement, invalid);
             assert_eq!(db.result(), &ResultSlot::Empty);
@@ -226,8 +226,8 @@ fn last_result_pin_after_a_failed_rerun_keeps_the_success_and_diagnostic(cx: &mu
             assert_eq!(pin.table, table);
             assert_eq!(pin.request.statement, query::sample::label_sample("Person"));
             assert_eq!(pin.request, success.request);
-            assert_eq!(pin.result.as_ref(), success.output.rows().unwrap());
-            assert_eq!(pin.result.rows.len(), 25);
+            assert_eq!(pin.result(cx).as_ref(), success.output.rows().unwrap());
+            assert_eq!(pin.result(cx).rows.len(), 25);
             assert_eq!(pin.snapshot_at, success.snapshot_at);
             assert_eq!(pin.took, success.took);
             assert_eq!(pin.summary, summary.unwrap());

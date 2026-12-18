@@ -61,7 +61,7 @@ fn inspect_and_verify_without_rerunning_or_losing_the_editor(cx: &mut TestAppCon
         wait_for_read(&shell, cx, ready);
         let person = shell.update(cx, |s, cx| {
             s.pin_result(id, cx);
-            let Value::Node(node) = &s.query.get(id).unwrap().history.pins[0].result.rows[0][0]
+            let Value::Node(node) = &s.query.get(id).unwrap().history.pins[0].result(cx).rows[0][0]
             else {
                 panic!("Person 00")
             };
@@ -99,7 +99,7 @@ fn inspect_and_verify_without_rerunning_or_losing_the_editor(cx: &mut TestAppCon
                 assert_eq!(tab.params.to_rows(cx)[0].text, "45");
                 assert_eq!(tab.guardrails.namespace, Namespace::System);
                 assert_eq!(tab.history.entries.len(), 1);
-                let Value::Node(old) = &tab.history.pins[0].result.rows[0][0] else {
+                let Value::Node(old) = &tab.history.pins[0].result(cx).rows[0][0] else {
                     panic!("pin")
                 };
                 assert!(!old.properties.contains_key("reviewed"));

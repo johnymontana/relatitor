@@ -340,7 +340,7 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             let pin = history.shown().unwrap();
             assert_eq!(pin.request, request);
             assert_eq!(pin.table, table);
-            check_rows(&pin.result);
+            check_rows(pin.result(cx));
             for (rank, hit) in hits.iter().enumerate() {
                 assert_eq!(
                     pin.table.read(cx).node_id_at(rank),
@@ -379,14 +379,14 @@ fn ranked_neighbours(cx: &mut TestAppContext) {
             "ordinary query with identical Cypher",
             |s, cx| s.query.get(id).is_some_and(|tab| !tab.is_busy(cx)),
         );
-        let check_ordinary = |s: &Shell, _: &gpui::App| {
+        let check_ordinary = |s: &Shell, cx: &gpui::App| {
             let tab = s.query.get(id).unwrap();
             assert_eq!(tab.view, ResultView::Graph);
             assert_eq!(tab.summary.as_ref().unwrap().nodes, 10);
             assert!(s.last_query_request(id).unwrap().ranked_origin.is_none());
             let pin = tab.history.pins.first().unwrap();
             assert_eq!(pin.request, request);
-            check_rows(&pin.result);
+            check_rows(pin.result(cx));
         };
         shell.read_with(cx, check_ordinary);
         assert!(!drawn("neighbour-source", cx));

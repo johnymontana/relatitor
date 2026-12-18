@@ -195,7 +195,7 @@ impl Stack {
             })
             .collect();
         let mut columns: Vec<_> = self.data_columns().iter().enumerate().collect();
-        columns.sort_unstable_by(|(_, a), (_, b)| a.cmp(b));
+        columns.sort_unstable_by_key(|(_, name)| *name);
         let rows = Rows {
             stack: self,
             columns: &columns,

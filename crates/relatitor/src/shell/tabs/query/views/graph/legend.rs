@@ -118,7 +118,7 @@ fn visibility_button(
     cx: &mut Context<Shell>,
 ) -> Stateful<Div> {
     let eye_label = label.to_owned();
-    let ring = focus_ring(&theme);
+    let ring = focus_ring(theme);
     div()
         .id(("legend-eye", index))
         .tab_index(0)

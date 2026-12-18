@@ -159,7 +159,7 @@ pub fn field_look(state: Interaction, theme: &Theme) -> Look {
 
 /// Layout and line breaks always follow the same mode.
 enum Mode {
-    SingleLine(single_line::SingleLine),
+    SingleLine(Box<single_line::SingleLine>),
     Multiline(multiline::Wrapped),
 }
 
@@ -241,7 +241,7 @@ impl TextInput {
             disabled: false,
             read_only: false,
             preview: None,
-            mode: Mode::SingleLine(single_line::SingleLine::default()),
+            mode: Mode::SingleLine(Box::default()),
             is_selecting: false,
         }
     }

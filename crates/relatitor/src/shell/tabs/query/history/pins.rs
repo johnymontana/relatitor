@@ -6,13 +6,11 @@
 //! the successful request, sort order, selection and neighbour formatting
 //! even when the latest attempt failed. Closing it releases the table.
 
-use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{AnyElement, Context, Entity, IntoElement, div, prelude::*, px};
 use relatitor_core::query::history::{clock_text, first_line, pins_to_drop};
 use relatitor_core::query::{QueryRequest, ResultSummary, status_line, truncation_note};
-use relatitor_core::result::ResultSet;
 use relatitor_core::shell::{DatabaseId, OpenDatabase, ResultSlot};
 
 use super::super::QueryTab;
@@ -48,9 +46,18 @@ pub struct Pin {
     pub took: Duration,
     /// Its counts, for the status words.
     pub summary: ResultSummary,
-    /// The rows. Only the pin and its table hold them.
-    pub result: Arc<ResultSet>,
+    /// The displayed table owns the pinned rows and their presentation state.
     pub table: Entity<ResultTable>,
+}
+
+#[cfg(test)]
+impl Pin {
+    pub(in crate::shell) fn result<'a>(
+        &self,
+        cx: &'a gpui::App,
+    ) -> &'a std::sync::Arc<relatitor_core::result::ResultSet> {
+        &self.table.read(cx).result
+    }
 }
 
 /// The name of a pinned tab, for its tooltip: `Pinned · 14:02`.
@@ -276,7 +283,6 @@ impl Shell {
             return;
         };
         let table = tab.views.table.table.take().expect("checked by can_pin");
-        let rows = Arc::clone(&table.read(cx).result);
         // Pins are pushed in the order they are made, so the oldest is first.
         // Dropping a pin drops its result and its table. A pin shown that is
         // closed here is replaced below by the new one. The notice names the
@@ -298,7 +304,6 @@ impl Shell {
             before_commit: false,
             took: result.took,
             summary: tab.summary.take().expect("checked by can_pin"),
-            result: rows,
             table,
         });
         tab.history.shown_pin = Some(pin_id);

@@ -234,7 +234,7 @@ fn close_releases_the_store_for_a_writer_process() {
 }
 
 #[test]
-fn writer_owner_does_not_claim_an_external_writer_or_a_replacement() {
+fn only_the_original_store_matches_the_editing_session() {
     use relatitor_core::fleet::{Registry, Sources, Status};
 
     let dir = tempfile::tempdir().unwrap();
@@ -264,11 +264,12 @@ fn writer_owner_does_not_claim_an_external_writer_or_a_replacement() {
         row
     };
     let before = scan(&local);
-    assert_eq!(before.writer_owner(workspace.iter()).unwrap().id(), id);
+    let session = workspace.get(id).unwrap().session().unwrap();
+    assert!(before.matches_writer(session));
     let _external = WriterProcess::hold(&other);
     let external = scan(&other);
     assert_eq!(before.name(), external.name());
-    assert!(external.writer_owner(workspace.iter()).is_none());
+    assert!(!external.matches_writer(session));
 
     #[cfg(unix)]
     {
@@ -276,7 +277,7 @@ fn writer_owner_does_not_claim_an_external_writer_or_a_replacement() {
         std::fs::rename(&other, &local).unwrap();
         let replacement = scan(&local);
         assert!(!replacement.same_store(&before));
-        assert!(replacement.writer_owner(workspace.iter()).is_none());
+        assert!(!replacement.matches_writer(session));
         assert!(before.refreshed(None).is_err());
     }
 }

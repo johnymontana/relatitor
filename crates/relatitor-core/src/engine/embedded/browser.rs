@@ -1,6 +1,8 @@
 //! Worker-only engine. The bytes come from a File or from the origin's OPFS.
 //! After loading them, the session keeps only the engine's private memory VFS.
 
+use std::time::Duration;
+
 use super::*;
 use crate::engine::bundle;
 

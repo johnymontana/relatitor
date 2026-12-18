@@ -57,18 +57,18 @@ struct Source {
     filter: Option<Filter>,
 }
 
-enum RequestedTargets {
+enum RequestedTargets<'a> {
     Selected(Targets),
-    Filtered(Filter),
+    Filtered(&'a Filter),
     Choose,
 }
 
 impl Source {
-    fn resolve(&self, all: bool) -> Result<RequestedTargets, String> {
+    fn resolve(&self, all: bool) -> Result<RequestedTargets<'_>, String> {
         if all {
             return self
                 .filter
-                .clone()
+                .as_ref()
                 .map(RequestedTargets::Filtered)
                 .ok_or_else(|| "Choose a label and filter in Explore first.".into());
         }
@@ -277,7 +277,7 @@ impl Shell {
                 };
                 let pending = Targets::from_filter(
                     session,
-                    filter,
+                    filter.clone(),
                     RunOptions::for_profile(&self.default_guardrails()),
                 );
                 let cancel = pending.cancel_token();

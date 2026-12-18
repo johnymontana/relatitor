@@ -379,11 +379,15 @@ fn a_pinned_result_stays_unchanged_and_closing_it_frees_it(cx: &mut TestAppConte
 
     pin(&shell, id, cx);
     assert_eq!(pin_count(&shell, id, cx), 1);
-    let (pin_id, held, table) = shell.read_with(cx, |s, _| {
+    let (pin_id, held, table) = shell.read_with(cx, |s, cx| {
         let history = &s.query.get(id).unwrap().history;
         let pin = &history.pins[0];
         assert_eq!(history.shown_pin, Some(pin.id), "the pin shows");
-        (pin.id, Arc::downgrade(&pin.result), pin.table.downgrade())
+        (
+            pin.id,
+            Arc::downgrade(pin.result(cx)),
+            pin.table.downgrade(),
+        )
     });
     // Moved, not copied: the main view is empty.
     assert_eq!(
@@ -402,11 +406,11 @@ fn a_pinned_result_stays_unchanged_and_closing_it_frees_it(cx: &mut TestAppConte
         Params::new(),
         cx,
     );
-    shell.read_with(cx, |s, _| {
+    shell.read_with(cx, |s, cx| {
         let history = &s.query.get(id).unwrap().history;
         let pin = &history.pins[0];
-        assert_eq!(*pin.result, rows);
-        assert!(Arc::ptr_eq(&pin.result, &held.upgrade().unwrap()));
+        assert_eq!(**pin.result(cx), rows);
+        assert!(Arc::ptr_eq(pin.result(cx), &held.upgrade().unwrap()));
         assert_eq!(pin.request.statement, "UNWIND range(1, 3) AS n RETURN n");
         assert_eq!(history.shown_pin, None, "the new result shows");
     });
