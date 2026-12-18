@@ -62,8 +62,8 @@ impl OverviewTabs {
         let CatalogState::Loaded(catalog) = db.catalog() else {
             return None;
         };
-        (tab.loaded_for == Some(db.session()?.snapshot_time()))
-            .then_some((catalog, tab.patterns.as_deref().unwrap_or_default()))
+        let patterns = tab.patterns.as_deref()?;
+        (tab.loaded_for == Some(db.session()?.snapshot_time())).then_some((catalog, patterns))
     }
 
     fn insert(&mut self, id: DatabaseId, tab: OverviewTab) {

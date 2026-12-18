@@ -127,7 +127,9 @@ impl Fleet {
     pub(super) fn group(&mut self, by: GroupBy, cx: &mut Context<Shell>) {
         if self.tool.is_none() {
             self.table.group_by(by);
-            self.sync_list(true, cx);
+            self.sync_list(cx);
+            self.reveal_cursor();
+            cx.notify();
         }
     }
 
@@ -172,7 +174,8 @@ impl Shell {
         fleet.table.correct_context(&key, text);
         fleet.notice = None;
         fleet.name_for = None;
-        fleet.sync_list(false, cx);
+        fleet.sync_list(cx);
+        cx.notify();
         self.persist_contexts([(key, FleetEdit::Name)], cx);
     }
 
@@ -229,7 +232,8 @@ impl Shell {
             .any(|r| r.path == key.path)
         {
             self.fleet.table.invalidate_ontology(&key);
-            self.fleet.sync_list(false, cx);
+            self.fleet.sync_list(cx);
+            cx.notify();
             self.persist_contexts([(key, FleetEdit::Check)], cx);
         } else {
             self.fleet.invalidated.insert(key);
@@ -295,7 +299,8 @@ impl Shell {
                                     Some(format!("Could not check ontology names. {e}"))
                             }
                         }
-                        s.fleet.sync_list(false, cx);
+                        s.fleet.sync_list(cx);
+                        cx.notify();
                     })
                     .ok();
                 })

@@ -151,7 +151,8 @@ pub type RowSelected = Rc<dyn Fn(usize) -> bool>;
 
 type FullWidthRow = Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>>;
 
-type AccessibleRow = Rc<dyn Fn(usize, Div, &mut Window, &mut App) -> AnyElement>;
+type AccessibleRow = Rc<dyn Fn(usize, &App) -> (SharedString, SharedString)>;
+type StyleRow = Rc<dyn Fn(usize, Div, &mut Window, &mut App) -> Div>;
 
 /// A virtualized table. See the module documentation for an example.
 #[derive(IntoElement)]
@@ -165,6 +166,7 @@ pub struct VirtualTable {
     selected: Option<usize>,
     rows_selected: Option<RowSelected>,
     accessible_rows: Option<(SharedString, AccessibleRow)>,
+    style_row: Option<StyleRow>,
     sorted: Option<(usize, SortDirection)>,
     on_header_click: Option<HeaderClick>,
     on_resize: Option<Resize>,
@@ -188,6 +190,7 @@ impl VirtualTable {
             selected: None,
             rows_selected: None,
             accessible_rows: None,
+            style_row: None,
             sorted: None,
             on_header_click: None,
             on_resize: None,
@@ -228,9 +231,18 @@ impl VirtualTable {
     pub fn accessible_rows(
         mut self,
         label: impl Into<SharedString>,
-        row: impl Fn(usize, Div, &mut Window, &mut App) -> AnyElement + 'static,
+        row: impl Fn(usize, &App) -> (SharedString, SharedString) + 'static,
     ) -> Self {
         self.accessible_rows = Some((label.into(), Rc::new(row)));
+        self
+    }
+
+    /// Customize the appearance of a rendered data row.
+    pub fn style_rows(
+        mut self,
+        style: impl Fn(usize, Div, &mut Window, &mut App) -> Div + 'static,
+    ) -> Self {
+        self.style_row = Some(Rc::new(style));
         self
     }
 
@@ -485,6 +497,7 @@ impl RenderOnce for VirtualTable {
         let selected = self.selected;
         let rows_selected = self.rows_selected;
         let (label, accessible_row) = self.accessible_rows.unzip();
+        let style_row = self.style_row;
         let (line, wash) = (theme.line, theme.select_wash);
         let render_row: RenderRow = Rc::new(move |row, window, cx| {
             if let Some(render) = &self.full_width_row
@@ -507,9 +520,20 @@ impl RenderOnce for VirtualTable {
                     .children(columns.iter().enumerate().map(|(col, column)| {
                         cell(column).child(render_cell(row, col, window, cx))
                     }));
-            match &accessible_row {
-                Some(render) => render(row, body, window, cx),
-                None => body.into_any_element(),
+            let body = match &style_row {
+                Some(style) => style(row, body, window, cx),
+                None => body,
+            };
+            if let Some(accessible_row) = &accessible_row {
+                let (id, label) = accessible_row(row, cx);
+                body.id(id.clone())
+                    .accessibility_id(id)
+                    .role(gpui::Role::Row)
+                    .aria_row_index(row)
+                    .aria_label(label)
+                    .into_any_element()
+            } else {
+                body.into_any_element()
             }
         });
         let rows = VirtualList::from_rc("rows", &self.state, render_row)
@@ -637,7 +661,10 @@ mod tests {
                     cells.borrow_mut().push((row, col));
                     div().into_any_element()
                 })
-                .selected(Some(3)),
+                .selected(Some(3))
+                .accessible_rows("Cases", |i, _| {
+                    (format!("case-{i}").into(), format!("Case {i}").into())
+                }),
             )
         }
     }
@@ -680,5 +707,46 @@ mod tests {
         let rows: BTreeSet<usize> = take(&harness, cx).iter().map(|(row, _)| *row).collect();
         assert_eq!(rows.first(), Some(&70_000));
         assert_eq!(rows.len(), last + 1);
+    }
+    #[gpui::test]
+    fn virtualized_accessible_rows_keep_identity_and_report_index(cx: &mut TestAppContext) {
+        for choice in [ThemeChoice::Light, ThemeChoice::Dark] {
+            let mut app = cx.new_app();
+            app.update(|cx| theme::init_for_tests(choice, cx));
+            let (harness, cx) = app.add_window_view(|_, _| Harness {
+                state: VirtualListState::fixed(500, px(20.)),
+                cells: Rc::default(),
+            });
+            cx.simulate_accessibility_activation();
+            let row = |cx: &mut gpui::VisualTestContext, index: usize| {
+                cx.run_until_parked();
+                let json = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+                let tree: serde_json::Value = serde_json::from_str(&json).unwrap();
+                tree["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .find(|node| node["aria"]["label"] == format!("Case {index}"))
+                    .cloned()
+            };
+            let initial = row(cx, 3).unwrap();
+            assert_eq!(initial["aria"]["role"], "Row");
+            assert_eq!(initial["aria"]["row_index"], 3);
+            assert!(initial["element_id"].is_string());
+            let scroll = |cx: &mut gpui::VisualTestContext, index| {
+                harness.update(cx, |h, cx| {
+                    h.state.scroll_to(index);
+                    cx.notify();
+                });
+            };
+            scroll(cx, 250);
+            assert!(row(cx, 3).is_none());
+            let later = row(cx, 250).unwrap();
+            assert_eq!(later["aria"]["row_index"], 250);
+            assert_ne!(later["element_id"], initial["element_id"]);
+
+            scroll(cx, 0);
+            assert_eq!(row(cx, 3).unwrap()["element_id"], initial["element_id"]);
+        }
     }
 }

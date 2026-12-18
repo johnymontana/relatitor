@@ -193,22 +193,6 @@ pub fn fit_panels(
     (give(sidebar, sidebar_spare), give(right, right_spare))
 }
 
-/// Minimum widths for Schema's owner, property, types, mandatory, marks
-/// and profile columns. They fit beside the widest inspector at 1280 px.
-const SCHEMA_MIN_WIDTHS: [f32; 6] = [125., 90., 80., 95., 150., 172.];
-
-/// Property, Types and Profile share the space left after reserving room
-/// for the headings, marks and profile actions. Below the minimum the
-/// whole table scrolls horizontally.
-pub fn schema_widths(available: f32) -> [f32; 6] {
-    let mut widths = SCHEMA_MIN_WIDTHS;
-    let spare = (available - widths.iter().sum::<f32>()).max(0.);
-    for i in [1, 2, 5] {
-        widths[i] += spare / 3.;
-    }
-    widths
-}
-
 /// Where to reopen the window, given where it was and the screens there are now.
 ///
 /// Returns the saved placement, with its size kept between [`MIN_WINDOW`] and the
@@ -325,25 +309,6 @@ mod tests {
         );
         assert_eq!(fit_panels(1280., None, Some(300.)), (None, Some(300.)));
         assert_eq!(fit_panels(1280., None, None), (None, None));
-    }
-
-    #[test]
-    fn schema_widths_follow_the_inspector_and_preserve_the_actions() {
-        assert_eq!(schema_widths(MIN_CENTRE_WIDTH), SCHEMA_MIN_WIDTHS);
-        let mut previous = [0.; 6];
-        for inspector in [INSPECTOR.max, INSPECTOR.default, INSPECTOR.min, 0.] {
-            let available = DEFAULT_WINDOW.0 - RAIL_WIDTH - inspector;
-            let widths = schema_widths(available);
-            assert!((widths.iter().sum::<f32>() - available).abs() < 1e-3);
-            for i in [1, 2, 5] {
-                assert!(widths[i] > previous[i]);
-                assert!(widths[i] >= SCHEMA_MIN_WIDTHS[i]);
-            }
-            for i in [0, 3, 4] {
-                assert_eq!(widths[i], SCHEMA_MIN_WIDTHS[i]);
-            }
-            previous = widths;
-        }
     }
 
     #[test]

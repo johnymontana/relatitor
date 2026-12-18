@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size};
 use relatitor_core::catalog::{
     Catalog, CatalogSource, CatalogState, Count, LabelEntry, Mark, PropertyEntry,
 };
@@ -817,15 +817,34 @@ fn every_header_title_fits_its_column() {
     use crate::typography::CAPTION;
     use crate::ui::virtual_table::CELL_PADDING;
     const SLACK: f32 = 12.;
-    let widths = relatitor_core::shell::schema_widths(0.);
+    let widths = super::table::schema_widths(0.);
     // Four post-profile icon actions fit in Profile, with their gaps.
     assert!(widths[5] - 2. * CELL_PADDING >= 4. * 26. + 3. * 10.);
-    for (title, width) in super::table::COLUMNS.into_iter().zip(widths) {
+    for ((_, title, _, _), width) in super::table::COLUMNS.into_iter().zip(widths) {
         let text = title.chars().count() as f32 * CAPTION.size * (0.6 + CAPTION.tracking);
         assert!(
             text + 2. * CELL_PADDING + SLACK <= width,
             "{title}: {text} px of text in a {width} px column"
         );
+    }
+}
+
+#[test]
+fn schema_widths_share_spare_space_and_keep_action_minimums() {
+    use super::table::{COLUMNS, schema_widths};
+    use relatitor_core::shell::{DEFAULT_WINDOW, MIN_CENTRE_WIDTH};
+
+    let minimum = COLUMNS.map(|(_, _, width, _)| width);
+    assert_eq!(schema_widths(MIN_CENTRE_WIDTH), minimum);
+    for inspector in [INSPECTOR.max, INSPECTOR.default, INSPECTOR.min, 0.] {
+        let available = DEFAULT_WINDOW.0 - RAIL_WIDTH - inspector;
+        let widths = schema_widths(available);
+        assert!((widths.iter().sum::<f32>() - available).abs() < 1e-3);
+        let share = (available - minimum.iter().sum::<f32>()) / 3.;
+        for ((width, minimum), (_, _, _, stretch)) in widths.into_iter().zip(minimum).zip(COLUMNS) {
+            let expected = if stretch { minimum + share } else { minimum };
+            assert!((width - expected).abs() < 1e-3);
+        }
     }
 }
 
@@ -970,6 +989,44 @@ fn open_in_query_loads_the_first_profile_statement_without_running(cx: &mut Test
         assert!(idle && empty, "{choice:?}: nothing ran");
         redraw(&shell, cx);
         assert!(drawn("query-editor", cx) && drawn("query-params", cx));
+        let editor = shell.read_with(cx, |s, cx| s.query.get(id).unwrap().editor.focus_handle(cx));
+        assert!(cx.update(|window, _| editor.is_focused(window)));
+    }
+}
+
+#[gpui::test]
+fn a_stale_profile_handoff_keeps_schema_focus_and_the_existing_query(cx: &mut TestAppContext) {
+    let Some((_dir, typed)) = copy_of("typed") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_on(&shell, &typed, DatabaseTab::Schema, cx);
+        settle(&shell, cx, "the rows", listed(id));
+        let at = profiled(&shell, id, "Event", "reported", cx);
+        shell.update(cx, |s, cx| {
+            s.open_in_query(id, "RETURN 42".into(), Params::new(), cx);
+            s.select_tab(DatabaseTab::Schema, cx);
+        });
+        redraw(&shell, cx);
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                let tab = s.schema.get_mut(id).unwrap();
+                let focus = tab.search.focus_handle(cx);
+                window.focus(&focus, cx);
+                let previous = tab.rows.clone();
+                // A later catalog can reuse the old numeric position.
+                tab.rows = std::rc::Rc::new(super::state::Rows {
+                    rows: previous.rows.clone(),
+                    counts: previous.counts.clone(),
+                });
+                assert!(tab.profiles.contains_key(&at));
+                super::state::open_profile_in_query(s, id, at, &previous, window, cx);
+                assert!(focus.is_focused(window));
+                assert_eq!(s.route().tab(), DatabaseTab::Schema);
+                assert_eq!(s.query.get(id).unwrap().editor.read(cx).text(), "RETURN 42");
+            })
+        });
     }
 }
 

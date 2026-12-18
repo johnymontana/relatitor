@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use gpui::{AppContext as _, Context, Entity, Subscription};
+use gpui::{AppContext as _, Context, Entity, Subscription, Window};
 use relatitor_core::catalog::{
     Catalog, CatalogState, Count, EntityKind, Profile, PropertyRow, filter_rows, profile,
     profile_statements, property_rows,
@@ -330,16 +330,22 @@ pub(super) fn open_profile_in_query(
     shell: &mut Shell,
     id: DatabaseId,
     at: usize,
+    rendered_rows: &Rc<Rows>,
+    window: &mut Window,
     cx: &mut Context<Shell>,
 ) {
-    let Some(first) = shell
-        .schema
-        .get(id)
-        .and_then(|tab| tab.rows.rows.get(at))
-        .and_then(|row| profile_statements(row).into_iter().next())
-    else {
+    let Some(tab) = shell.schema.get(id) else {
         return;
     };
-    let (statement, params) = first;
-    shell.open_in_query(id, statement, params, cx);
+    if !Rc::ptr_eq(&tab.rows, rendered_rows) || !tab.profiles.contains_key(&at) {
+        return;
+    }
+    if let Some((statement, params)) = tab
+        .rows
+        .rows
+        .get(at)
+        .and_then(|row| profile_statements(row).into_iter().next())
+    {
+        shell.open_in_query_focused(id, statement, params, window, cx);
+    }
 }

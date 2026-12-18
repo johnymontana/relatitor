@@ -474,6 +474,69 @@ fn open_in_query_binds_the_evidence_parameters(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn cached_schema_requires_patterns_after_pending_or_failed_reads(cx: &mut TestAppContext) {
+    use relatitor_core::catalog::load_observed_patterns;
+    use relatitor_core::engine::RelateEngine;
+    use relatitor_core::session::{Location, Session};
+
+    let Some((_dir, basic)) = copy_of("basic.rl") else {
+        return;
+    };
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (shell, cx) = open_shell(choice, cx);
+        let id = open_on(&shell, &basic, DatabaseTab::Overview, cx);
+        settle(&shell, cx, "schema loaded", schema_read(id));
+        let cached = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| {
+                let db = s.workspace().get(id).unwrap();
+                assert!(db.catalog().is_loaded());
+                s.overview
+                    .cached_schema(db)
+                    .map(|(_, patterns)| patterns.len())
+            })
+        };
+        assert!(cached(cx).is_some());
+        let memory = Session::open_snapshot(&RelateEngine, &Location::Memory).unwrap();
+        // The memory session cannot reopen with a different safe-mode setting.
+        let options = RunOptions {
+            safe_mode: Some(!memory.safe_mode()),
+            ..RunOptions::background()
+        };
+        let runner = shell.update(cx, |s, cx| {
+            let tab = s.overview.get_mut(id).unwrap();
+            tab.patterns = None;
+            let runner = tab.schema.clone();
+            runner.update(cx, |runner, cx| {
+                runner
+                    .start(cx, || load_observed_patterns(&memory, options))
+                    .unwrap();
+                assert!(matches!(runner.state(), RunState::Running { .. }));
+            });
+            let db = s.workspace().get(id).unwrap();
+            assert!(s.overview.cached_schema(db).is_none());
+            runner
+        });
+        settle(&shell, cx, "schema read failed", |_, cx| {
+            matches!(
+                runner.read(cx).state(),
+                RunState::Failed(SessionError::Unsupported { .. })
+            )
+        });
+        assert_eq!(cached(cx), None);
+
+        runner.update(cx, |runner, cx| {
+            runner
+                .start(cx, || {
+                    load_observed_patterns(&memory, RunOptions::background())
+                })
+                .unwrap();
+        });
+        settle(&shell, cx, "empty patterns loaded", schema_read(id));
+        assert_eq!(cached(cx), Some(0));
+    }
+}
+
 /// The Overview's runner, which a reload replaces.
 fn overview_runner(
     shell: &Entity<Shell>,

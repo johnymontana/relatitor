@@ -48,7 +48,7 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use completion::{PendingRun, Presentation};
-use gpui::{AnyElement, Context, Window, div, prelude::*};
+use gpui::{AnyElement, Context, FocusHandle, Focusable, Window, div, prelude::*};
 use relatitor_core::explore::scatter;
 use relatitor_core::query::{
     self, GuardrailPill, QueryRequest, RowLimit, RunKind, param_row, parameter_names,
@@ -272,6 +272,20 @@ impl Shell {
         self.open_in_query_rows(id, statement, rows_for(&params), cx);
     }
 
+    /// Load a statement and focus the destination editor once it is shown.
+    pub(in crate::shell) fn open_in_query_focused(
+        &mut self,
+        id: DatabaseId,
+        statement: String,
+        params: Params,
+        window: &mut Window,
+        cx: &mut Context<Shell>,
+    ) {
+        if let Some(focus) = self.open_in_query_rows(id, statement, rows_for(&params), cx) {
+            window.focus(&focus, cx);
+        }
+    }
+
     /// Loads `statement` into database `id`'s Query tab with the Params
     /// panel's `rows` as given, and shows it, without running anything. For
     /// a saved statement kept without its values (#273), whose rows are its
@@ -282,32 +296,33 @@ impl Shell {
         statement: String,
         rows: Vec<query::ParamRow>,
         cx: &mut Context<Shell>,
-    ) {
+    ) -> Option<FocusHandle> {
         if !self.ensure_query_tab(id, cx) {
-            return;
+            return None;
         }
-        if let Some(tab) = self.query.get_mut(id) {
-            tab.editor
-                .update(cx, |editor, cx| editor.set_text_at_start(&statement, cx));
-            tab.params.set_rows(&rows, cx);
-            let names = parameter_names(&statement);
-            tab.params.sync_names(&names, cx);
-            tab.params.set_open(!rows.is_empty() || !names.is_empty());
-            tab.notice = None;
-            // Retire the discarded statement's diagnostic, keeping any
-            // displayed rows and their original request.
-            // A running request still needs its inputs in on_query_done.
-            if !tab.runner.read(cx).is_busy()
-                && let Some(db) = self.route.workspace_mut().get_mut(id)
-                && db.query_failure().is_some()
-            {
-                db.clear_query_failure();
-            }
+        let tab = self.query.get_mut(id)?;
+        tab.editor
+            .update(cx, |editor, cx| editor.set_text_at_start(&statement, cx));
+        tab.params.set_rows(&rows, cx);
+        let names = parameter_names(&statement);
+        tab.params.sync_names(&names, cx);
+        tab.params.set_open(!rows.is_empty() || !names.is_empty());
+        tab.notice = None;
+        // Retire the discarded statement's diagnostic, keeping any
+        // displayed rows and their original request.
+        // A running request still needs its inputs in on_query_done.
+        if !tab.runner.read(cx).is_busy()
+            && let Some(db) = self.route.workspace_mut().get_mut(id)
+            && db.query_failure().is_some()
+        {
+            db.clear_query_failure();
         }
+        let focus = tab.editor.focus_handle(cx);
         if self.route.workspace_mut().activate(id) {
             self.route.show_database();
         }
         self.select_tab(DatabaseTab::Query, cx);
+        Some(focus)
     }
 
     /// Runs, explains or profiles the statement in database `id`'s editor. A

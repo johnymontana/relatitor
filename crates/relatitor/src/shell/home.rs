@@ -173,7 +173,9 @@ impl Fleet {
         let changed = cx.subscribe(&filter, |shell, field, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed) {
                 shell.fleet.table.filter(field.read(cx).text());
-                shell.fleet.sync_list(true, cx);
+                shell.fleet.sync_list(cx);
+                shell.fleet.reveal_cursor();
+                cx.notify();
             }
         });
         let submitted = cx.subscribe(&tag, |shell, _, event: &InputEvent, cx| {
@@ -213,7 +215,7 @@ impl Fleet {
         }
     }
 
-    fn sync_list(&mut self, reveal: bool, cx: &mut Context<Shell>) {
+    fn sync_list(&mut self, cx: &mut Context<Shell>) {
         let preview = self.table.preview();
         if !preview
             .zip(self.name_for.as_ref())
@@ -230,10 +232,6 @@ impl Fleet {
             });
         }
         self.list.set_count(self.table.entries().len());
-        if reveal {
-            self.reveal_cursor();
-        }
-        cx.notify();
     }
 
     fn replace(&mut self, mut snapshot: Snapshot, cx: &mut Context<Shell>) {
@@ -252,7 +250,11 @@ impl Fleet {
         self.table.replace(snapshot);
         self.check_investigation_selection(true, cx);
         self.scanning = false;
-        self.sync_list(self.table.cursor() != cursor, cx);
+        self.sync_list(cx);
+        if self.table.cursor() != cursor {
+            self.reveal_cursor();
+        }
+        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Shell>) {
@@ -398,7 +400,8 @@ impl Shell {
             }
         }
         if !changed.is_empty() {
-            fleet.sync_list(false, cx);
+            fleet.sync_list(cx);
+            cx.notify();
             self.persist_contexts(changed.into_iter().map(|key| (key, FleetEdit::Check)), cx);
         }
     }
