@@ -201,6 +201,7 @@ mod tests {
             shown: CompiledFilter {
                 statement: String::new(),
                 params: Default::default(),
+                exclusive_date_end: None,
                 second_step: None,
             },
         };

@@ -534,6 +534,10 @@ impl MapView {
         }
     }
 
+    pub(crate) fn clear_hover(&mut self) {
+        self.hovered = None;
+    }
+
     /// The dot or line under the pointer.
     pub fn hovered(&self) -> Option<&DotRef> {
         self.hovered.as_ref().map(|(target, _)| target)

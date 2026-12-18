@@ -112,12 +112,13 @@ impl TableLens {
     }
 
     pub(super) fn match_count(&self, snapshot: SystemTime, cx: &gpui::App) -> Option<u64> {
-        if self.ran_for.as_ref()?.1 != snapshot
-            || !matches!(self.runner.read(cx).state(), RunState::Finished { .. })
-        {
-            return None;
-        }
-        self.page()?.total
+        super::ready_snapshot(
+            self.ran_for.as_ref()?.1,
+            snapshot,
+            self.runner.read(cx).state(),
+        )
+        .then(|| self.page()?.total)
+        .flatten()
     }
 
     /// Whether a read is running.
@@ -140,7 +141,7 @@ impl TableLens {
 /// After the frame, while the Table lens of `id` shows: reads the page again
 /// when the filter, the page or the snapshot changed, and brings the colours
 /// and the highlighted rows in step with the database.
-fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
+pub(super) fn prepare(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some((Some(filter), snapshot)) = super::lens_input(shell, id, Lens::Table) else {
         return;
     };

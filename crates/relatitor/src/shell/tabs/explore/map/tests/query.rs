@@ -238,3 +238,107 @@ fn a_lens_change_cannot_reclassify_an_already_shown_query(cx: &mut TestAppContex
         assert_eq!(result.request.params, shown.compiled.params);
     });
 }
+
+#[gpui::test]
+fn top_places_keep_duplicate_names_separate_and_ignore_a_missing_place(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("lens") else {
+        return;
+    };
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect()
+            .unwrap()
+            .query("MATCH (p:City) WHERE p.id IN [0, 1] SET p.name = 'Same place'")
+            .unwrap();
+        db.checkpoint().unwrap();
+    }
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, &mut app);
+        let id = open_map(&shell, &path, cx);
+        shell.update(cx, |s, cx| {
+            s.set_explore_text(id, "name", "Same place", cx).unwrap()
+        });
+        settle(&shell, cx, "the matching places", |s, _| s.map_settled(id));
+        let matching = places(&shell, id, cx)
+            .into_iter()
+            .filter(|p| p.in_filter)
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 2);
+        assert!(matching.iter().all(|p| p.caption == "Same place"));
+        for place in &matching {
+            let selector = format!("explore-map-top-{}", place.id);
+            let target = cx
+                .debug_bounds(Box::leak(selector.into_boxed_str()))
+                .unwrap();
+            cx.simulate_click(target.center(), Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(
+                selection(&shell, id, cx),
+                Some(Selected::Node(place.id.clone()))
+            );
+        }
+        let before = selection(&shell, id, cx);
+        shell.update(cx, |s, cx| s.select_map_place(id, "missing".into(), cx));
+        assert_eq!(selection(&shell, id, cx), before);
+    }
+}
+
+#[gpui::test]
+fn graph_and_table_match_counts_wait_for_the_current_read(cx: &mut TestAppContext) {
+    let Some((_dir, path)) = copy_of("lens") else {
+        return;
+    };
+    for theme in [ThemeChoice::Light, ThemeChoice::Dark] {
+        let mut app = cx.new_app();
+        let (shell, cx) = open_shell(theme, &mut app);
+        let id = open_map(&shell, &path, cx);
+        for lens in [Lens::Graph, Lens::Table] {
+            shell.update(cx, |s, cx| {
+                assert!(s.select_lens(id, lens, cx));
+                s.set_explore_text(id, "name", "o", cx).unwrap();
+            });
+            settle(&shell, cx, "the initial count", |s, cx| {
+                s.explore_match_count(id, cx).is_some()
+            });
+            shell.update(cx, |s, cx| {
+                use super::super::super::{graph, table};
+                let snapshot = s
+                    .workspace()
+                    .get(id)
+                    .unwrap()
+                    .session()
+                    .unwrap()
+                    .snapshot_time();
+                let count_at = |s: &Shell, at, cx: &gpui::App| {
+                    let tab = s.explore.get(id).unwrap();
+                    match lens {
+                        Lens::Graph => tab.graph.match_count(at, cx),
+                        Lens::Table => tab.table.match_count(at, cx),
+                        _ => unreachable!(),
+                    }
+                };
+                assert!(count_at(s, snapshot, cx).is_some());
+                assert_eq!(count_at(s, snapshot - Duration::from_secs(1), cx), None);
+                s.set_explore_text(id, "name", "Lisbon", cx).unwrap();
+                assert_eq!(s.explore_match_count(id, cx), None);
+                match lens {
+                    Lens::Graph => graph::prepare(s, id, cx),
+                    Lens::Table => table::prepare(s, id, cx),
+                    _ => unreachable!(),
+                }
+                let tab = s.explore.get(id).unwrap();
+                assert!(match lens {
+                    Lens::Graph => tab.graph.is_busy(cx),
+                    Lens::Table => tab.table.is_busy(cx),
+                    _ => unreachable!(),
+                });
+                assert_eq!(count_at(s, snapshot, cx), None);
+                assert_eq!(s.explore_match_count(id, cx), None);
+            });
+            settle(&shell, cx, "the new count", |s, cx| {
+                s.explore_match_count(id, cx) == Some(1)
+            });
+        }
+    }
+}

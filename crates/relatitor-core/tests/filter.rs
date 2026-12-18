@@ -121,7 +121,9 @@ fn a_date_range_keeps_the_events_of_2024() {
         dates: Some(on_in_2024()),
         ..Filter::label("Event")
     };
-    let result = run(&session, &compile(&filter, &nodes()).unwrap());
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(compiled.exclusive_date_end, Some(date(2025, 1, 1)));
+    let result = run(&session, &compiled);
     // January to June and November and December: no events from July to
     // October 2024.
     assert_eq!(result.rows.len(), 8);
@@ -134,7 +136,12 @@ fn a_date_range_keeps_the_events_of_2024() {
         )),
         ..Filter::label("Event")
     };
-    let result = run(&session, &compile(&filter, &nodes()).unwrap());
+    let compiled = compile(&filter, &nodes()).unwrap();
+    assert_eq!(
+        compiled.exclusive_date_end,
+        compiled.params.get("to").cloned()
+    );
+    let result = run(&session, &compiled);
     assert_eq!(result.rows.len(), 8);
 }
 

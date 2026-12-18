@@ -163,7 +163,7 @@ fn map_brush_light(cx: &mut TestAppContext) {
 /// #718. The shared dates describe the days inside the brush. The
 /// exclusive boundary belongs in the details and the query.
 #[gpui::test]
-fn inclusive_dates_with_polygon_and_related_records(cx: &mut TestAppContext) {
+fn show_cypher_inclusive_dates_with_polygon_and_related_records(cx: &mut TestAppContext) {
     use crate::shell::tabs::explore::tests::click;
     use relatitor_core::explore::filter::AreaFilter;
     use relatitor_core::explore::frame::{ChipKind, chips};
@@ -204,6 +204,18 @@ fn inclusive_dates_with_polygon_and_related_records(cx: &mut TestAppContext) {
         assert_eq!(in_filter_names(&shell, id, cx), ["Lisbon"]);
         assert!(drawn("map-selected-2021-12", cx));
         assert!(!drawn("map-selected-2022-01", cx));
+        let detail = "Exclusive end ($to) · 2022-01-01";
+        let map_query = shell
+            .update(cx, |s, cx| s.open_show_cypher(id, cx))
+            .unwrap()
+            .unwrap();
+        cx.run_until_parked();
+        assert!(drawn(detail, cx));
+        assert_eq!(
+            map_query.exclusive_date_end.as_ref(),
+            map_query.params.get("to")
+        );
+        shell.update(cx, |s, cx| s.close_explore_popover(id, cx));
         assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Table, cx)));
         settle(&shell, cx, "the City table", |s, cx| {
             s.explore_lens_settled(id, cx)
@@ -225,7 +237,6 @@ fn inclusive_dates_with_polygon_and_related_records(cx: &mut TestAppContext) {
         });
 
         click("explore-dates", cx);
-        let detail = "Exclusive end ($to) · 2022-01-01";
         assert!(drawn(detail, cx));
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
@@ -250,6 +261,23 @@ fn inclusive_dates_with_polygon_and_related_records(cx: &mut TestAppContext) {
             relatitor_core::query::param_row("to", &query.params["to"]).text,
             "2022-01-01"
         );
+        assert_eq!(query.exclusive_date_end, map_query.exclusive_date_end);
+        shell.update(cx, |s, cx| s.close_explore_popover(id, cx));
+        assert!(shell.update(cx, |s, cx| s.select_lens(id, Lens::Graph, cx)));
+        settle(&shell, cx, "the City graph", |s, cx| {
+            s.explore_lens_settled(id, cx)
+        });
+        assert_eq!(
+            shell.read_with(cx, |s, cx| s.explore_match_count(id, cx)),
+            Some(1)
+        );
+        let graph_query = shell
+            .update(cx, |s, cx| s.open_show_cypher(id, cx))
+            .unwrap()
+            .unwrap();
+        cx.run_until_parked();
+        assert!(drawn(detail, cx));
+        assert_eq!(graph_query.exclusive_date_end, map_query.exclusive_date_end);
         shell.update(cx, |s, cx| s.close_explore_popover(id, cx));
         cx.run_until_parked();
         click("explore-chip-dates-remove", cx);

@@ -392,6 +392,15 @@ fn lens_choice(shell: &Shell, id: DatabaseId) -> LensChoice {
     }
 }
 
+/// A completed read can supply a match count only for its own snapshot.
+fn ready_snapshot(
+    read_at: std::time::SystemTime,
+    snapshot: std::time::SystemTime,
+    state: &crate::query_runner::RunState,
+) -> bool {
+    read_at == snapshot && matches!(state, crate::query_runner::RunState::Finished { .. })
+}
+
 /// The statement and its Open in Query action come from the same lens
 /// choice, even if that choice changes before the click is handled.
 struct ShownQuery {

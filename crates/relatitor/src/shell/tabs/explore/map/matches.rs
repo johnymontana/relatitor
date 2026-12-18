@@ -15,7 +15,7 @@ use crate::{
 use gpui::{AnyElement, Context, ScrollHandle, Window, div, prelude::*, px};
 use relatitor_core::{
     basemap::{
-        names::{AreaMatch, AreaMatches},
+        names::{AreaMatch, AreaMatches, Conflict},
         projection::LonLat,
         regions::Level,
     },
@@ -33,6 +33,28 @@ pub(super) struct Matches {
     previews: HashMap<String, (Level, usize, LonLat)>,
     pub page: Option<usize>,
     pub scroll: ScrollHandle,
+}
+
+impl MapLens {
+    fn set_preview(
+        &mut self,
+        node: &str,
+        candidate: (Level, usize, LonLat),
+        enabled: bool,
+        cx: &mut Context<Shell>,
+    ) {
+        if enabled {
+            self.matches.previews.insert(node.to_owned(), candidate);
+        } else {
+            self.matches.previews.remove(node);
+        }
+        self.drawn = None;
+        self.fitted = None;
+        self.hovered = None;
+        self.lines.hovered = None;
+        self.view.update(cx, |map, _| map.clear_hover());
+        cx.notify();
+    }
 }
 
 impl Matches {
@@ -168,55 +190,9 @@ impl Matches {
                 let wrapper = self.switch_box(&key, i, window, cx);
                 let toggle = Switch::new(key.clone(), self.enabled(node, hit));
                 if let Some(conflict) = &hit.conflict {
-                    let region = match &conflict.country {
-                        Some(country) => format!("{}, {country}", hit.name),
-                        None => hit.name.to_owned(),
-                    };
-                    let description = format!("{} · #{node} → {region}", hit.caption);
-                    let stored = conflict.stored;
-                    let candidate = (hit.level, hit.feature, stored);
-                    let node = node.clone();
-                    let action = "Preview region on this map";
-                    let toggle = toggle
-                        .label(action)
-                        .accessible(key, format!("{description} · {action}"))
-                        .on_change(cx.listener(move |s, enabled: &bool, _, cx| {
-                            let Some(lens) = s.map_lens_mut(id) else {
-                                return;
-                            };
-                            if *enabled {
-                                lens.matches.previews.insert(node.clone(), candidate);
-                            } else {
-                                lens.matches.previews.remove(&node);
-                            }
-                            lens.drawn = None;
-                            lens.fitted = None;
-                            lens.hovered = None;
-                            lens.lines.hovered = None;
-                            cx.notify();
-                        }));
-                    body = body.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .items_start()
-                            .child(
-                                Pill::new(("area-conflict", i), "Point outside region")
-                                    .tone(PillTone::Warning),
-                            )
-                            .child(
-                                SMALL
-                                    .apply(div())
-                                    .debug_selector(|| description.clone())
-                                    .child(description),
-                            )
-                            .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
-                                "Stored · lat {:.4}, lon {:.4}",
-                                stored.lat, stored.lon
-                            )))
-                            .child(wrapper.child(toggle)),
-                    );
+                    body = body.child(conflict_row(
+                        id, node, hit, conflict, wrapper, toggle, theme, cx,
+                    ));
                     continue;
                 }
                 let level = match hit.level {
@@ -343,4 +319,55 @@ pub(super) fn update(lens: &mut MapLens, selected: Option<&str>, slot: u32) -> V
         areas[i].faded &= faded;
     }
     areas
+}
+
+#[allow(clippy::too_many_arguments)]
+fn conflict_row(
+    id: DatabaseId,
+    node: &str,
+    hit: &AreaMatch,
+    conflict: &Conflict,
+    wrapper: gpui::Div,
+    toggle: Switch,
+    theme: &Theme,
+    cx: &mut Context<Shell>,
+) -> gpui::Div {
+    let key = format!("explore-area-match-{node}");
+    let region = match &conflict.country {
+        Some(country) => format!("{}, {country}", hit.name),
+        None => hit.name.to_owned(),
+    };
+    let description = format!("{} · #{node} → {region}", hit.caption);
+    let stored = conflict.stored;
+    let candidate = (hit.level, hit.feature, stored);
+    let node = node.to_owned();
+    let pill =
+        Pill::new(format!("area-conflict-{node}"), "Point outside region").tone(PillTone::Warning);
+    let action = "Preview region on this map";
+    let toggle = toggle
+        .label(action)
+        .accessible(key, format!("{description} · {action}"))
+        .on_change(cx.listener(move |s, enabled: &bool, _, cx| {
+            let Some(lens) = s.map_lens_mut(id) else {
+                return;
+            };
+            lens.set_preview(&node, candidate, *enabled, cx);
+        }));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .items_start()
+        .child(pill)
+        .child(
+            SMALL
+                .apply(div())
+                .debug_selector(|| description.clone())
+                .child(description),
+        )
+        .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
+            "Stored · lat {:.4}, lon {:.4}",
+            stored.lat, stored.lon
+        )))
+        .child(wrapper.child(toggle))
 }

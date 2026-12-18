@@ -363,6 +363,7 @@ fn lens_sparkline_reads_a_citys_roads() {
     let compiled = CompiledFilter {
         statement,
         params,
+        exclusive_date_end: None,
         second_step: None,
     };
     let points = spark_points(&run(&session, &compiled).rows);
@@ -394,6 +395,7 @@ fn lens_sparkline_reads_a_citys_roads() {
             &CompiledFilter {
                 statement,
                 params,
+                exclusive_date_end: None,
                 second_step: None,
             },
         )
