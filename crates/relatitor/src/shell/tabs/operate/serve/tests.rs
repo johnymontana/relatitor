@@ -872,6 +872,7 @@ fn read_write_serving_cannot_bootstrap_a_note_folder(cx: &mut TestAppContext) {
 fn operate_navigation_leaves_a_review_and_running_child_in_place(cx: &mut TestAppContext) {
     use super::super::tests::{heading_visible, jump_to};
     use crate::shell::Side;
+    use gpui::Focusable as _;
     use relatitor_core::shell::INSPECTOR;
 
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
@@ -891,6 +892,7 @@ fn operate_navigation_leaves_a_review_and_running_child_in_place(cx: &mut TestAp
         });
         cx.run_until_parked();
         click("serve-start", cx);
+        assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
         heading_visible("serve-panel", cx);
         assert!(drawn("tab-Serve · Review", cx));
         jump_to("limits", cx);
@@ -900,6 +902,8 @@ fn operate_navigation_leaves_a_review_and_running_child_in_place(cx: &mut TestAp
         heading_visible("serve-panel", cx);
         assert!(drawn("serve-confirm", cx) && fake.child_args().is_empty());
         click("serve-confirm-cancel", cx);
+        assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
+        jump_to("serve", cx);
 
         shell
             .update(cx, |s, cx| s.start_serving(id, ServeMode::ReadOnly, cx))
@@ -924,5 +928,59 @@ fn operate_navigation_leaves_a_review_and_running_child_in_place(cx: &mut TestAp
         assert_eq!(fake.child_args().len(), 1);
         shell.update(cx, |s, cx| s.stop_serving(id, cx));
         settle(&shell, cx, "the stop", |s, _| s.serve_settled(id));
+    }
+}
+
+#[gpui::test]
+fn operate_navigation_review_respects_the_field_picker_and_explicit_blur(cx: &mut TestAppContext) {
+    use super::super::tests::jump_to;
+    use crate::shell::{keys, tests::press};
+    use gpui::Focusable as _;
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let Some((_scratch, store)) = copy_of("basic") else {
+            return;
+        };
+        let mut app = cx.new_app();
+        let fake = Arc::new(Fake::default());
+        let (shell, cx) = open_shell(choice, &fake, ready(), Some(AppSecrets::memory()), &mut app);
+        cx.simulate_resize(size(px(1280.), px(800.)));
+        let id = open_operate(&shell, &store, cx);
+        shell.update(cx, |s, cx| {
+            s.set_serve_port(id, Surface::Bolt, free_port(10), cx);
+            super::set_mode(s, id, ServeMode::ReadWrite, cx);
+        });
+        cx.run_until_parked();
+        jump_to("settings", cx);
+        let search = shell.read_with(cx, |s, cx| {
+            s.operate
+                .engine_settings
+                .get(id)
+                .unwrap()
+                .search
+                .focus_handle(cx)
+        });
+        shell
+            .update(cx, |s, cx| super::start(s, id, false, cx))
+            .unwrap_err();
+        cx.run_until_parked();
+        assert!(drawn("tab-Serve · Review", cx));
+        assert!(cx.update(|window, _| search.is_focused(window)));
+
+        press(keys("cmd-shift-o", "ctrl-shift-o"), cx);
+        let picker = cx.update(|window, cx| window.focused(cx).unwrap());
+        assert_ne!(picker, search);
+        shell.update(cx, |s, cx| super::set_mode(s, id, ServeMode::ReadOnly, cx));
+        cx.run_until_parked();
+        assert!(drawn("operate-section-picker", cx));
+        assert!(cx.update(|window, _| picker.is_focused(window)));
+        press("escape", cx);
+        assert!(cx.update(|window, _| search.is_focused(window)));
+        assert!(fake.child_args().is_empty());
+
+        // No control disappeared. A deliberate blur must stay a blur.
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.focused(cx).is_none()));
     }
 }

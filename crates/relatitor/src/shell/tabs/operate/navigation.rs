@@ -50,6 +50,7 @@ pub(super) struct Navigation {
     handle: ScrollHandle,
     last_offset: Rc<Cell<Pixels>>,
     anchor: Cell<Option<Target>>,
+    pub(super) root: FocusHandle,
     trigger: FocusHandle,
 }
 
@@ -64,6 +65,7 @@ impl OperateTabs {
             handle: ScrollHandle::new(),
             last_offset: Rc::default(),
             anchor: Cell::default(),
+            root: cx.focus_handle(),
             trigger: cx.focus_handle().tab_stop(true),
         })
     }

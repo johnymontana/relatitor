@@ -69,6 +69,7 @@ pub struct OperateTabs {
     pub engine_settings: super::engine_settings::EngineSettingsPanels,
     pub(super) navigation: HashMap<DatabaseId, super::navigation::Navigation>,
     pub(super) picker: Option<super::navigation::Picker>,
+    pub(super) visible: Option<DatabaseId>,
 }
 
 impl OperateTabs {

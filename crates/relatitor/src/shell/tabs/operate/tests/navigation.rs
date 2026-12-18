@@ -88,7 +88,9 @@ fn operate_navigation_preserves_forms_search_and_each_database_position(cx: &mut
             assert_eq!(search.read(cx).text(), "snapshot");
         });
         let second_id = open_operate(&shell, &second, cx);
+        assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
         heading_visible("serve-panel", cx);
+        jump_to("serve", cx);
         click("operate-jump", cx);
         assert!(drawn("operate-section-picker", cx));
         cx.simulate_input("convert");
@@ -110,7 +112,12 @@ fn operate_navigation_preserves_forms_search_and_each_database_position(cx: &mut
         assert_eq!(bar, cx.debug_bounds("operate-navigation"));
         shell.update(cx, |s, cx| s.activate_database(id, cx));
         cx.run_until_parked();
+        assert!(cx.update(|window, cx| shell.focus_handle(cx).is_focused(window)));
         heading_visible("engine-settings", cx);
+        assert_eq!(
+            search.read_with(cx, |input, _| input.text().to_owned()),
+            "snapshot"
+        );
         jump_to("csv", cx);
         heading_visible("import-panel", cx);
         assert!(drawn("import-error-1", cx));
