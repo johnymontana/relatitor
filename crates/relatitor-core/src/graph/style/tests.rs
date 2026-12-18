@@ -673,3 +673,54 @@ fn other_labels_keep_their_slots_on_the_amounts_scale() {
     );
     assert_eq!(shown.legend.len(), 6, "four steps and two label chips");
 }
+
+fn composed_rows() -> ResultSet {
+    rows_of(vec![
+        Value::Node(node(1, "Task", &[("rt_status", text("agreed"))])),
+        Value::Node(node(2, "Task", &[("rt_status", text("added"))])),
+        Value::Node(node(3, "Person", &[("rt_status", text("contradicted"))])),
+        Value::Node(node(4, "Person", &[("rt_status", text("added"))])),
+    ])
+}
+
+#[test]
+fn status_maps_to_three_distinct_slots_and_words() {
+    let slots: BTreeSet<u32> = Status::ALL.iter().map(|s| s.slot()).collect();
+    assert_eq!(slots.len(), 3);
+    assert!(slots.iter().all(|slot| *slot < LABEL_SLOTS));
+    let words: Vec<&str> = Status::ALL.iter().map(|s| s.word()).collect();
+    assert_eq!(words, ["agreed", "added", "contradicted"]);
+    assert_eq!(Status::parse("added"), Some(Status::Added));
+    assert_eq!(Status::parse("other"), None);
+
+    let shown = result_graph(&composed_rows(), None);
+    let Legend::Status(chips) = &shown.legend else {
+        panic!("a composed graph starts coloured by status");
+    };
+    let counts: Vec<(Status, usize)> = chips.iter().map(|c| (c.status, c.count)).collect();
+    assert_eq!(
+        counts,
+        [
+            (Status::Agreed, 1),
+            (Status::Added, 2),
+            (Status::Contradicted, 1)
+        ]
+    );
+    let slot_of = |id: &str| shown.model.node(id).unwrap().slot;
+    assert_eq!(slot_of("1"), Status::Agreed.slot());
+    assert_eq!(slot_of("3"), Status::Contradicted.slot());
+}
+
+#[test]
+fn label_colours_can_replace_status_and_ordinary_graphs_start_with_them() {
+    let mut prefs = DatabasePreferences::default();
+    prefs.graph_style.status_colouring = Some(false);
+    let shown = result_graph(&composed_rows(), Some(&prefs));
+    assert!(matches!(shown.legend, Legend::Labels(_)));
+
+    let ordinary = rows_of(vec![Value::Node(node(1, "Task", &[]))]);
+    assert!(matches!(
+        result_graph(&ordinary, None).legend,
+        Legend::Labels(_)
+    ));
+}

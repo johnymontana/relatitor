@@ -205,6 +205,7 @@ pub fn keep_hidden_chips(
 ) {
     let (chips, coloured) = match legend {
         Legend::Labels(chips) => (chips, None),
+        Legend::Status(_) => return,
         Legend::Groups { label, labels, .. } | Legend::Amounts { label, labels, .. } => {
             (labels, Some(label.as_str()))
         }

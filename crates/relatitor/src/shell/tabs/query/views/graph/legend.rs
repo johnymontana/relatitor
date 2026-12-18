@@ -300,6 +300,28 @@ pub fn legend_row(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> Any
             let children = label_chips(chips, 0, cx);
             row.children(children)
         }
+        Legend::Status(chips) => {
+            let children = chips
+                .into_iter()
+                .enumerate()
+                .map(|(index, c)| {
+                    chip(
+                        ("legend-status", index),
+                        format!("legend-status-{}", c.status.word()),
+                        &theme,
+                    )
+                    .child(swatch(theme.label(c.status.slot() as usize).fill))
+                    .child(c.status.word())
+                    .child(
+                        div()
+                            .text_color(theme.muted)
+                            .child(group_thousands(c.count)),
+                    )
+                    .into_any_element()
+                })
+                .collect();
+            row.child(part("legend-status", children))
+        }
         Legend::Groups {
             label,
             property,
