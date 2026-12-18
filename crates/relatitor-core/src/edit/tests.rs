@@ -720,6 +720,51 @@ fn recovery_copy_checks_revision_lease_source_and_backup_before_writing() {
 }
 
 #[test]
+fn recovery_copy_rejects_an_identical_backup_replacement_before_commit() {
+    use std::fs;
+
+    let (_dir, editor) = open_at("source");
+    let mut stage = Stage::new();
+    node(&mut stage);
+    let copy = recovery::RecoveryPlan::review(&editor, stage.revision())
+        .unwrap()
+        .create()
+        .unwrap();
+    copy.check_backup().unwrap();
+
+    // Keep the original file alive and match its size, contents and mtime.
+    // Only the file ID can distinguish the new backup at the reviewed path.
+    let path = copy.path();
+    let original = path.with_extension("original");
+    fs::rename(path, &original).unwrap();
+    fs::copy(&original, path).unwrap();
+    let modified = original.metadata().unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+    assert!(copy.check_backup().is_err());
+    let failure = stage
+        .commit_with_recovery(
+            &editor,
+            true,
+            RunOptions::default(),
+            None,
+            Some(Arc::new(copy)),
+        )
+        .wait()
+        .unwrap_err();
+    assert!(failure.to_string().contains("The backup changed"));
+    assert_eq!(
+        read(&editor, "MATCH (n) RETURN count(n)"),
+        vec![vec![Value::Integer(0)]]
+    );
+}
+
+#[test]
 fn recovery_copy_rejects_replacement_while_counting_the_source() {
     use crate::engine::EngineSession;
     use crate::session::{OpenConfig, SessionError, SnapshotFormat, Store};

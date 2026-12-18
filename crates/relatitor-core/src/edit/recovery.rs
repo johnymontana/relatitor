@@ -1,18 +1,18 @@
 //! An optional, independently reopenable copy of the committed data (#721).
 //! A directory writer excludes other writers. Its worker and the revision
-//! identify the review, and the file handle and Fleet stamps catch moves,
+//! identify the review, and the file handle and store fingerprints catch moves,
 //! replacements and changes to the checkpoint or WAL while it is open.
 
 use std::{path::Path, sync::Arc, thread::ThreadId};
 
 use crate::{
     engine::{Engine, RelateEngine},
-    fleet::{Kind, Stamp},
     operate::clone::{
         ClonePlan, CloneReport, StoreCounts, TargetForm, check_target, default_target,
         run_clone_with_stamp,
     },
     session::{Session, StoreForm},
+    store::Fingerprint,
 };
 
 const CHANGED: &str = "The database or staged changes changed. Review a new backup.";
@@ -67,12 +67,12 @@ impl RecoveryPlan {
         &self.plan.target
     }
 
-    fn source(&self) -> Result<Stamp, &'static str> {
+    fn source(&self) -> Result<Fingerprint, &'static str> {
         let path = &self.plan.source;
         if same_file::Handle::from_path(path).ok().as_ref() != Some(&*self.original) {
             return Err(CHANGED);
         }
-        Ok(Stamp::read(path, Kind::Directory))
+        Ok(Fingerprint::directory(path))
     }
 
     /// Blocking. A cancelled caller must ignore the result, since the
@@ -83,9 +83,8 @@ impl RecoveryPlan {
 
     pub(super) fn create_with(self, engine: &dyn Engine) -> Result<RecoveryCopy, String> {
         let source = self.source()?;
-        let (report, target) =
-            run_clone_with_stamp(engine, &self.plan, |path| Stamp::read(path, Kind::Bundle))
-                .map_err(|e| e.to_string())?;
+        let (report, target) = run_clone_with_stamp(engine, &self.plan, Fingerprint::single)
+            .map_err(|e| e.to_string())?;
         let counts = verified_counts(report)?;
         if self.source()? != source {
             return Err(CHANGED.into());
@@ -116,8 +115,8 @@ fn verified_counts(report: CloneReport) -> Result<StoreCounts, String> {
 
 pub struct RecoveryCopy {
     review: RecoveryPlan,
-    source: Stamp,
-    target: Stamp,
+    source: Fingerprint,
+    target: Fingerprint,
     counts: StoreCounts,
 }
 
@@ -132,7 +131,7 @@ impl RecoveryCopy {
 
     /// The source will have changed by the time the receipt is used.
     pub fn check_backup(&self) -> Result<(), &'static str> {
-        if Stamp::read(self.path(), Kind::Bundle) != self.target {
+        if Fingerprint::single(self.path()) != self.target {
             return Err(UNAVAILABLE);
         }
         Ok(())

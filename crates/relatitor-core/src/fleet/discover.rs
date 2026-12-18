@@ -4,16 +4,16 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use super::{FolderIssue, Sources};
+use crate::store::{FileId, FileStamp, Fingerprint};
 use crate::vault;
 
 /// A watched root is depth zero. Add another folder to include deeper stores.
 pub const MAX_DEPTH: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Kind {
+pub(super) enum Kind {
     Directory,
     Bundle,
     Vault,
@@ -163,29 +163,12 @@ pub(super) fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
-/// Same identity as a registry stamp, from an already open session handle.
-pub(super) fn handle_id(handle: &same_file::Handle) -> (u64, u64) {
-    #[cfg(unix)]
-    {
-        (handle.dev(), handle.ino())
-    }
-    #[cfg(not(unix))]
-    {
-        // The Windows handle hashes the volume and file index.
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let mut hash = DefaultHasher::new();
-        handle.hash(&mut hash);
-        (0, hash.finish())
-    }
-}
-
-/// Cheap change triggers for the checkpoint cache. Checkpoint metadata is
-/// replaced atomically. A growing WAL can change the size between checkpoints.
+/// Keep the discovery kind in the checkpoint cache key.
 #[derive(PartialEq, Eq, Hash)]
-pub(crate) struct Stamp {
-    pub file_id: Option<(u64, u64)>,
+pub(super) struct Stamp {
+    pub file_id: Option<FileId>,
     kind: Kind,
-    files: Vec<(PathBuf, u64, Option<SystemTime>)>,
+    files: Vec<FileStamp>,
 }
 
 impl Stamp {
@@ -200,24 +183,10 @@ impl Stamp {
     }
 
     pub fn read(path: &Path, kind: Kind) -> Self {
-        // A replacement can have the same size and modification time.
-        #[cfg(unix)]
-        let file_id = path.symlink_metadata().ok().map(|meta| {
-            use std::os::unix::fs::MetadataExt;
-            (meta.dev(), meta.ino())
-        });
-        #[cfg(not(unix))]
-        let file_id = same_file::Handle::from_path(path)
-            .ok()
-            .as_ref()
-            .map(handle_id);
-        let mut files = Vec::new();
-        let mut add = |file: PathBuf| {
-            if let Ok(meta) = file.symlink_metadata() {
-                files.push((file, meta.len(), meta.modified().ok()));
-            }
+        let mut fingerprint = match kind {
+            Kind::Directory => Fingerprint::directory(path),
+            Kind::Bundle | Kind::Vault | Kind::Notes => Fingerprint::single(path),
         };
-        add(path.to_owned());
         if kind.unbootstrapped() {
             // In-place note edits do not update the parent mtime.
             let mut pending = vec![(path.to_owned(), 0)];
@@ -228,41 +197,18 @@ impl Stamp {
                 for entry in entries.flatten() {
                     let Ok(ty) = entry.file_type() else { continue };
                     if ty.is_file() {
-                        add(entry.path());
+                        fingerprint.add(entry.path());
                     } else if ty.is_dir() && depth < MAX_DEPTH {
                         pending.push((entry.path(), depth + 1));
                     }
                 }
             }
-            files.sort();
-        } else if kind == Kind::Directory {
-            for name in [
-                "manifest.json",
-                ".relate/manifest.json",
-                ".cypherlite/manifest.json",
-                "graph.json",
-                "ontology.yaml",
-                "ontology.json",
-                "relate.yaml",
-            ] {
-                add(path.join(name));
-            }
-            for name in ["wal", ".relate/wal", ".cypherlite/wal"] {
-                let wal = path.join(name);
-                if wal.symlink_metadata().is_ok_and(|m| m.is_dir())
-                    && let Ok(entries) = fs::read_dir(&wal)
-                {
-                    for entry in entries.flatten() {
-                        add(entry.path());
-                    }
-                }
-            }
-            files.sort();
+            fingerprint.files.sort();
         }
         Self {
             kind,
-            files,
-            file_id,
+            files: fingerprint.files,
+            file_id: fingerprint.file_id,
         }
     }
 }

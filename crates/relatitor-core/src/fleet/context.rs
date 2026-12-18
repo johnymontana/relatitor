@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Registry, Row, Sources, Status,
-    discover::{Stamp, handle_id},
+    discover::Stamp,
     read::{Event, Reads},
 };
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
     session::{CancelToken, RunOptions, SessionError, StoreForm},
     settings::StoreIdentity,
     shell::OpenDatabase,
+    store::{FileId, handle_id},
 };
 
 fn trimmed(text: &str) -> Option<String> {
@@ -281,7 +282,7 @@ pub struct Context {
     pub last: Option<OntologyName>,
     pub checked_at: Option<SystemTime>,
     pub attempted_at: Option<SystemTime>,
-    file_id: Option<(u64, u64)>,
+    file_id: Option<FileId>,
     stamp: u64,
     writer_seen: Option<SystemTime>,
     #[serde(skip)]
