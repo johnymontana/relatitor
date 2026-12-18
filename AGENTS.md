@@ -252,6 +252,7 @@ crates/
     src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
     src/settings_dir.rs   the settings folder for the run (--settings-dir, RELATITOR_SETTINGS_DIR)
     src/log_file.rs       the log file in the settings folder: notices and panic locations
+    src/open_requests.rs  stores the system asks the running app to open; src/finder.rs decodes Finder's (macOS)
     src/services.rs       the secret store and the relate CLI check, as globals of the main window (RELATITOR_SECRETS)
     examples/app_icon.rs  renders the app icon into a macOS iconset, for the bundle
     web/                  the graph surface page: NVL, bridge.ts, the schema test
