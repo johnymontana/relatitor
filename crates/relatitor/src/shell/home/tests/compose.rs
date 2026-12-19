@@ -117,13 +117,17 @@ fn a_composed_graph_opens_as_a_database_and_answers_a_query(cx: &mut TestAppCont
             };
             let versions: Vec<_> = stores
                 .iter()
-                .map(|s| s.ontology.as_ref().and_then(|o| o.version.clone()))
+                .map(|s| {
+                    s.survey()
+                        .and_then(|s| s.ontology.as_ref())
+                        .and_then(|o| o.version.clone())
+                })
                 .collect();
             assert_eq!(
                 versions,
                 ["1.3.0", "1.2.0", "1.2.0"].map(|v| Some(v.to_owned()))
             );
-            assert!(stores.iter().all(|s| s.exclusion.is_none()));
+            assert!(stores.iter().all(|s| s.exclusion().is_none()));
         });
         for store in ["compose-store-0", "compose-store-1", "compose-store-2"] {
             assert!(cx.debug_bounds(store).is_some());

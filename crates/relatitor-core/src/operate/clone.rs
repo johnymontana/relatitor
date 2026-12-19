@@ -31,7 +31,9 @@ use chrono::{DateTime, Local};
 
 use crate::engine::Engine;
 use crate::result::Value;
-use crate::session::{Location, Params, RunOptions, Session, SessionError, SnapshotFormat};
+use crate::session::{
+    Location, Params, RunOptions, Session, SessionError, SnapshotFormat, is_bundle_path,
+};
 
 /// The statement that counts every node of a store.
 pub const COUNT_NODES: &str = "MATCH (n) RETURN count(n) AS count";
@@ -68,18 +70,6 @@ impl TargetForm {
             Self::Bundle => ".rl file",
         }
     }
-}
-
-/// Whether the engine reads `path` as a single-file bundle: its last part
-/// ends in `.rl`, or the legacy `.cl`, in any case, trailing separators
-/// aside. The engine's own rule (`relate_storage::is_bundle_path`), which a
-/// test compares with this one.
-pub fn is_bundle_path(path: &Path) -> bool {
-    let raw = path.as_os_str().to_string_lossy();
-    let trimmed = raw.trim_end_matches(['/', '\\']);
-    Path::new(trimmed)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("rl") || e.eq_ignore_ascii_case("cl"))
 }
 
 /// One copy to make: from the store at `source` to a new store at `target`,

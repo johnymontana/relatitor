@@ -8,18 +8,22 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 
-use super::super::{
-    context::source_letters,
-    read::{Event, Reads, wait},
+use super::{
+    AcceptedMatch, ComposeError, LabelFilter, MatchEnd, NAME_PROPERTY, NodeRef, Plan, paged,
+    read_all,
 };
-use super::{NAME_PROPERTY, NodeRef, PAGE, Plan, filter};
 use crate::engine::EngineSession;
 use crate::explore::meaning::{UNSUPPORTED, embed_text, supported};
 use crate::model::ModelClient;
 use crate::result::Value;
-use crate::session::{CancelToken, Params, RunOptions, SessionError};
-use crate::settings::{AcceptedMatch, MatchEnd, StoreIdentity};
+use crate::session::{CancelToken, SessionError};
+use crate::settings::StoreIdentity;
+
+/// Embedding requests in flight at once.
+const EMBED_AT_ONCE: usize = 4;
 
 /// One node whose name may be compared.
 #[derive(Clone, Debug)]
@@ -38,97 +42,58 @@ pub struct StoreCandidates {
 }
 
 /// Blocking. Read the named nodes of each source's composed labels in one
-/// snapshot per store.
+/// snapshot per store, from the stores the preview admits: an excluded
+/// store, one over the node cap among them, contributes no candidate.
 pub fn candidates(
     plan: &Plan,
     settings: Option<&Path>,
     cancel: &CancelToken,
-) -> Result<Vec<StoreCandidates>, String> {
-    let rows: Vec<_> = plan.sources.iter().map(|s| s.row.clone()).collect();
-    let labels: Vec<_> = plan.sources.iter().map(|s| s.labels.clone()).collect();
-    let reads = Reads::start_jobs(
-        &rows,
-        settings,
-        |_| Ok(()),
-        move |i, session, cancel| {
-            let labels = labels[i].clone();
-            let pending =
-                session.submit(move |engine, cancel| read_store(engine, i, &labels, cancel));
-            wait(pending, cancel)
-        },
-    )
-    .map_err(|e| format!("Could not start reading. {e}"))?;
-    let mut results: Vec<_> = (0..rows.len()).map(|_| None).collect();
-    while let Some(event) = reads.wait(cancel).map_err(|e| e.to_string())? {
-        if let Event::Done(i, result) = event {
-            results[i] = Some(result);
-        }
-    }
-    results
+) -> Result<Vec<StoreCandidates>, ComposeError> {
+    let reads = read_all(plan, settings, cancel, read_candidates)?;
+    Ok(reads
         .into_iter()
-        .zip(&rows)
-        .enumerate()
-        .map(|(i, (result, row))| {
-            let candidates = result
-                .unwrap_or(Err(SessionError::Cancelled))
-                .map_err(|e| format!("{}: {e}", row.name()))?;
-            Ok(StoreCandidates {
-                letter: source_letters(i),
-                path: row.path.clone(),
-                candidates,
+        .filter_map(|read| {
+            let store = read.preview.store();
+            Some(StoreCandidates {
+                letter: store.letter.clone(),
+                path: store.path.clone(),
+                candidates: read.admitted?.data,
             })
         })
-        .collect()
+        .collect())
 }
 
-fn read_store(
+fn read_candidates(
     engine: &mut dyn EngineSession,
+    filter: &LabelFilter,
     store: usize,
-    labels: &BTreeSet<String>,
     cancel: &CancelToken,
 ) -> Result<Vec<Candidate>, SessionError> {
-    let options = RunOptions::background();
     let statement = format!(
         "MATCH (n) WHERE {} UNWIND labels(n) AS l WITH n, l WHERE $all OR l IN $labels \
-         RETURN id(n), l, n[$name] ORDER BY id(n), l SKIP $offset LIMIT $limit",
-        filter("n")
+         RETURN id(n), l, n[$name] ORDER BY id(n), l",
+        LabelFilter::on("n")
     );
+    let mut params = filter.params();
+    params.insert("name".into(), Value::String(NAME_PROPERTY.into()));
     let mut candidates = Vec::new();
-    let mut offset = 0;
-    loop {
-        let params = Params::from([
-            ("all".into(), Value::Boolean(labels.is_empty())),
-            (
-                "labels".into(),
-                Value::List(labels.iter().cloned().map(Value::String).collect()),
-            ),
-            ("name".into(), Value::String(NAME_PROPERTY.into())),
-            ("offset".into(), Value::Integer(offset)),
-            ("limit".into(), Value::Integer(PAGE)),
-        ]);
-        let rows = engine.run(&statement, &params, &options, cancel)?.rows;
-        let count = rows.len() as i64;
-        for row in rows {
-            let [Value::Integer(id), Value::String(label), text] = row.as_slice() else {
-                return Err(SessionError::Engine {
-                    message: "Unexpected row while reading match candidates.".into(),
-                });
-            };
-            let Value::String(text) = text else { continue };
-            if text.trim().is_empty() {
-                continue;
-            }
+    paged(engine, &statement, params, cancel, |row| {
+        let [Value::Integer(id), Value::String(label), text] = row.as_slice() else {
+            return Err(SessionError::Engine {
+                message: "Unexpected row while reading match candidates.".into(),
+            });
+        };
+        if let Value::String(text) = text
+            && !text.trim().is_empty()
+        {
             candidates.push(Candidate {
                 node: NodeRef { store, id: *id },
                 label: label.clone(),
                 text: text.trim().to_owned(),
             });
         }
-        if count < PAGE {
-            break;
-        }
-        offset += PAGE;
-    }
+        Ok(())
+    })?;
     Ok(candidates)
 }
 
@@ -145,7 +110,8 @@ pub struct Disclosed {
 #[derive(Clone, Debug)]
 pub struct Disclosure {
     pub model: &'static str,
-    /// Every text to embed, in the order sent: one request each.
+    /// Every text to embed, one request each, in the order listed: a few
+    /// are in flight at once.
     pub texts: Vec<Disclosed>,
     stores: Vec<StoreCandidates>,
 }
@@ -210,16 +176,16 @@ impl Approval {
         client: &dyn ModelClient,
         cancel: &CancelToken,
     ) -> Result<Vec<Suggestion>, String> {
-        let Disclosure { model, stores, .. } = self.0;
-        let mut vectors: Vec<Vec<Vec<f64>>> = Vec::new();
-        for store in &stores {
-            let mut embedded = Vec::new();
-            for candidate in &store.candidates {
-                let embedding = embed_text(client, model, &candidate.text, cancel)?;
-                embedded.push(embedding.vector.iter().map(|&v| f64::from(v)).collect());
-            }
-            vectors.push(embedded);
-        }
+        let Disclosure {
+            model,
+            stores,
+            texts,
+        } = self.0;
+        let mut embedded = embed_all(client, model, &texts, cancel)?.into_iter();
+        let vectors: Vec<Vec<Vec<f64>>> = stores
+            .iter()
+            .map(|store| embedded.by_ref().take(store.candidates.len()).collect())
+            .collect();
         let mut seen = BTreeSet::new();
         let mut suggestions = Vec::new();
         for (s, from) in stores.iter().enumerate() {
@@ -253,6 +219,46 @@ impl Approval {
         suggestions.sort_by(|x, y| y.score.total_cmp(&x.score));
         Ok(suggestions)
     }
+}
+
+/// Embed every disclosed text, at most [`EMBED_AT_ONCE`] at a time, and
+/// return the vectors in the disclosed order. The first failure stops the
+/// requests not yet sent.
+fn embed_all(
+    client: &dyn ModelClient,
+    model: &str,
+    texts: &[Disclosed],
+    cancel: &CancelToken,
+) -> Result<Vec<Vec<f64>>, String> {
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let mut done: Vec<(usize, Result<Vec<f64>, String>)> = thread::scope(|scope| {
+        let workers: Vec<_> = (0..EMBED_AT_ONCE.min(texts.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut out = Vec::new();
+                    while !failed.load(Ordering::Relaxed) {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(disclosed) = texts.get(i) else { break };
+                        let vector = embed_text(client, model, &disclosed.text, cancel)
+                            .map(|e| e.vector.iter().map(|&v| f64::from(v)).collect());
+                        failed.fetch_or(vector.is_err(), Ordering::Relaxed);
+                        out.push((i, vector));
+                    }
+                    out
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| {
+                w.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, vector)| vector).collect()
 }
 
 fn endpoint(store: &StoreCandidates, candidate: &Candidate) -> Endpoint {

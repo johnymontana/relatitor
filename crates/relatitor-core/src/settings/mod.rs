@@ -140,11 +140,11 @@ pub use app::{
     ThemeChoice,
 };
 pub use database::{
-    AcceptedMatch, AiDataSwitches, ColourSlot, Composition, DatabaseGuardrails,
-    DatabasePreferences, DocumentMapping, FleetEdit, FleetPreferences, GraphStyle, HistoryEntry,
-    HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens, LensChoices,
-    MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, MatchEnd, OntologyVersion, PropertyRef,
-    RelationshipStyle, RememberedRowLimit, SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
+    AiDataSwitches, ColourSlot, Composition, DatabaseGuardrails, DatabasePreferences,
+    DocumentMapping, FleetEdit, FleetPreferences, GraphStyle, HistoryEntry, HistoryOutcome,
+    InvalidColourSlot, LabelColours, LabelStyle, Lens, LensChoices, MAX_HISTORY_PER_DATABASE,
+    MAX_ONTOLOGY_VERSIONS, OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit,
+    SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
 pub use merge::{LibraryConflict, LibraryMove};
 pub use migrate::SCHEMA_VERSION;

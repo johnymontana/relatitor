@@ -23,8 +23,8 @@ use std::sync::{Arc, mpsc};
 
 use super::app::AppSettings;
 use super::database::{
-    Composition, DatabaseGuardrails, FleetEdit, HistoryEntry, MAX_HISTORY_PER_DATABASE,
-    OntologyVersion, StoreIdentity,
+    DatabaseGuardrails, FleetEdit, HistoryEntry, MAX_HISTORY_PER_DATABASE, OntologyVersion,
+    StoreIdentity,
 };
 use super::merge::{
     DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_app, merge_library,
@@ -74,6 +74,15 @@ pub(super) struct QueuedFleet {
     pub edits: Vec<(Context, FleetEdit)>,
 }
 
+/// A queued save that replaces what one key holds: the latest queued for a
+/// key is written, in the batch's transaction. A new kind of save that
+/// needs nothing read under the lease is one impl of this trait.
+pub(super) trait Replace: std::fmt::Debug + Send {
+    /// Unique across kinds: start it with the kind.
+    fn key(&self) -> String;
+    fn statements(&self) -> Vec<model::Statement>;
+}
+
 /// Saves waiting to be written.
 #[derive(Debug, Default)]
 pub(super) struct Batch {
@@ -84,11 +93,9 @@ pub(super) struct Batch {
     /// after [`databases`](Self::databases), each as its own small replace.
     pub guardrails: BTreeMap<String, (StoreIdentity, DatabaseGuardrails)>,
     pub versions: BTreeMap<String, (StoreIdentity, Vec<OntologyVersion>)>,
-    /// Fleet tag edits never overwrite the database's other preferences.
-    pub tags: BTreeMap<String, (StoreIdentity, Vec<String>)>,
     pub fleet: BTreeMap<String, QueuedFleet>,
-    /// The latest composition per ontology name, by [`Composition::key`].
-    pub compositions: BTreeMap<String, Composition>,
+    /// The latest replacement queued for each [`Replace::key`].
+    pub replaces: BTreeMap<String, Box<dyn Replace>>,
     pub history: Vec<(StoreIdentity, HistoryEntry)>,
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
@@ -105,11 +112,15 @@ impl Batch {
             && self.guardrails.is_empty()
             && self.history.is_empty()
             && self.versions.is_empty()
-            && self.tags.is_empty()
             && self.fleet.is_empty()
-            && self.compositions.is_empty()
+            && self.replaces.is_empty()
             && self.cleared.is_empty()
             && self.library.is_none()
+    }
+
+    /// Queues `change`, in place of any change queued for its key.
+    pub fn replace(&mut self, change: impl Replace + 'static) {
+        self.replaces.insert(change.key(), Box::new(change));
     }
 
     /// Queues the removal of `id`'s history, and drops its entries queued so
@@ -229,8 +240,8 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<LibraryResults, SettingsN
     for (id, versions) in batch.versions.values() {
         statements.extend(model::version_statements(&session, id, versions).map_err(failed)?);
     }
-    for (id, tags) in batch.tags.values() {
-        statements.extend(model::tag_statements(id, tags));
+    for change in batch.replaces.values() {
+        statements.extend(change.statements());
     }
     if !batch.fleet.is_empty() {
         let keys = batch.fleet.keys().cloned().map(Value::String).collect();
@@ -242,9 +253,6 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<LibraryResults, SettingsN
             }
             statements.extend(model::fleet_statements(id, &prefs).map_err(failed)?);
         }
-    }
-    for composition in batch.compositions.values() {
-        statements.extend(model::composition_statements(composition));
     }
     // Clears first: the entries still queued were recorded after them.
     for id in batch.cleared.values() {

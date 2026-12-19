@@ -23,6 +23,7 @@
 #![allow(dead_code)]
 
 pub mod builder;
+pub mod compose;
 
 use std::path::PathBuf;
 use std::process::Command;

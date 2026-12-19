@@ -157,21 +157,14 @@ mod tests {
     #[test]
     fn the_schema_is_at_fourteen() {
         assert_eq!(SCHEMA_VERSION, 14);
-        assert_eq!(statements(13, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(12, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(11, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(10, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(9, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(8, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(7, MIGRATIONS).len(), 1, "only the version");
+        for version in 0..SCHEMA_VERSION {
+            assert_eq!(
+                statements(version, MIGRATIONS).len(),
+                1,
+                "only the version, from {version}"
+            );
+        }
         assert!(statements(SCHEMA_VERSION, MIGRATIONS).is_empty());
-        assert_eq!(statements(0, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(1, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(2, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(3, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(4, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(5, MIGRATIONS).len(), 1, "only the version");
-        assert_eq!(statements(6, MIGRATIONS).len(), 1, "only the version");
     }
 
     /// A made-up second version that renames a property, to show the chain

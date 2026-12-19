@@ -299,7 +299,7 @@ impl Shared {
             message: format!("{}: {err}", self.root.display()),
         })?;
         let path = self.store_path();
-        self.retry_locked(|| Session::create_writer(self.engine.as_ref(), &path, false))
+        self.retry_locked(|| Session::open_or_create_writer(self.engine.as_ref(), &path, false))
     }
 }
 
@@ -647,13 +647,11 @@ impl SettingsStore {
         self.ensure_loaded();
         {
             let mut state = lock(&self.inner.shared.state);
-            if state.saves_allowed() {
-                state.pending.compositions.insert(
-                    Composition::key(&composition.ontology_name),
-                    composition.clone(),
-                );
-                self.queue(state);
+            if let Some(notice) = state.notice.as_ref().filter(|n| n.saves_disabled()) {
+                return Err(SettingsError::Unavailable(notice.clone()));
             }
+            state.pending.replace(composition.clone());
+            self.queue(state);
         }
         self.flush()
     }
@@ -707,7 +705,10 @@ impl SettingsStore {
                 .filter(|s| !s.is_empty() && seen.insert(*s))
                 .map(str::to_owned)
                 .collect();
-            state.pending.tags.insert(id.key(), (id.clone(), names));
+            state.pending.replace(model::Tags {
+                id: id.clone(),
+                names,
+            });
             self.queue(state);
         }
     }

@@ -7,13 +7,14 @@ use std::path::{Path, PathBuf};
 
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::fleet::compose::{
-    self, Composed, Exclusion, LabelQuorum, NODE_CAP_PER_STORE, Plan, Source,
+    self, AcceptedMatch, Composed, Exclusion, LabelQuorum, MatchEnd, NODE_CAP_PER_STORE, Plan,
+    Staleness,
 };
-use relatitor_core::fleet::{Registry, Row, Sources, Status, snapshots_opened};
+use relatitor_core::fleet::{Row, Status};
 use relatitor_core::operate::clone::count_store;
 use relatitor_core::result::Value;
 use relatitor_core::session::{CancelToken, Params, RunOptions, Session, SessionKind};
-use relatitor_core::settings::{AcceptedMatch, MatchEnd};
+use support::compose::plan;
 
 const ONTOLOGY: &str = "schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
 version: VERSION
@@ -63,30 +64,6 @@ fn store(dir: &Path, file: &str, version: &str, script: &str) -> PathBuf {
     let yaml = ONTOLOGY.replace("VERSION", version);
     support::builder::build(&path, file, script, Some((file, &yaml))).unwrap();
     path
-}
-
-fn row(path: &Path) -> Row {
-    Registry::default()
-        .scan(&Sources {
-            recents: vec![path.to_owned()],
-            ..Default::default()
-        })
-        .rows
-        .pop()
-        .expect("a Fleet row")
-}
-
-fn plan(paths: &[&Path]) -> Plan {
-    Plan {
-        sources: paths
-            .iter()
-            .map(|p| Source {
-                row: row(p),
-                labels: BTreeSet::new(),
-            })
-            .collect(),
-        ..Default::default()
-    }
 }
 
 fn compose(plan: &Plan) -> Composed {
@@ -139,7 +116,16 @@ fn the_design_worked_example() {
     let versions: Vec<_> = composed
         .stores
         .iter()
-        .map(|s| s.ontology.as_ref().unwrap().version.clone().unwrap())
+        .map(|s| {
+            s.survey()
+                .unwrap()
+                .ontology
+                .as_ref()
+                .unwrap()
+                .version
+                .clone()
+                .unwrap()
+        })
         .collect();
     assert_eq!(versions, ["1.3.0", "1.2.0", "1.2.0"]);
     let session = composed.open().unwrap();
@@ -302,7 +288,7 @@ fn a_supplied_match_merges_two_nodes() {
 }
 
 #[test]
-fn a_compose_with_accepted_matches_reads_each_store_once() {
+fn an_accepted_match_resolves_when_case_and_spacing_differ() {
     let dir = tempfile::tempdir().unwrap();
     let a = store(
         dir.path(),
@@ -314,22 +300,23 @@ fn a_compose_with_accepted_matches_reads_each_store_once() {
         dir.path(),
         "b",
         "1.2.0",
-        "CREATE (:Concept {name: 'legacy download endpoint'})",
+        "CREATE (:Concept {name: 'legacy  download endpoint'})",
     );
-    let paths = [a.canonicalize().unwrap(), b.canonicalize().unwrap()];
-    let before = paths.each_ref().map(|p| snapshots_opened(p));
-    let plan = Plan {
-        matches: vec![accepted(&a, "export API", &b, "legacy download endpoint")],
+    let composed = compose(&Plan {
+        matches: vec![accepted(
+            &a,
+            "Export   api",
+            &b,
+            "LEGACY download\tendpoint",
+        )],
         ..plan(&[&a, &b])
-    };
-    let composed = compose(&plan);
-    let after = paths.each_ref().map(|p| snapshots_opened(p));
+    });
+    assert!(composed.missing.is_empty(), "both ends resolved");
+    let session = composed.open().unwrap();
     assert_eq!(
-        [after[0] - before[0], after[1] - before[1]],
-        [1, 1],
-        "one snapshot read per source"
+        rows(&session, "MATCH (c:Concept) RETURN c.rt_sources LIMIT 5"),
+        [[letters(&["A", "B"])]]
     );
-    assert!(composed.missing.is_empty());
 }
 
 #[test]
@@ -356,12 +343,19 @@ fn preview_reports_versions_and_excludes_with_reasons() {
     plan.sources[2].row.status = Status::WriterActive;
     let preview = compose::preview(&plan, None, &CancelToken::new()).unwrap();
     assert_eq!(
-        preview[0].ontology.as_ref().unwrap().version.as_deref(),
+        preview[0]
+            .survey()
+            .unwrap()
+            .ontology
+            .as_ref()
+            .unwrap()
+            .version
+            .as_deref(),
         Some("1.3.0")
     );
-    assert_eq!(preview[0].exclusion, None);
+    assert_eq!(preview[0].exclusion().cloned(), None);
     assert_eq!(
-        preview[1].exclusion,
+        preview[1].exclusion().cloned(),
         Some(Exclusion::Reserved(vec![
             "rt_conflicts".into(),
             "rt_status".into()
@@ -369,31 +363,22 @@ fn preview_reports_versions_and_excludes_with_reasons() {
     );
     assert!(
         preview[1]
-            .exclusion
-            .as_ref()
+            .exclusion()
             .unwrap()
             .reason()
             .contains("rt_status")
     );
-    assert_eq!(preview[2].exclusion, Some(Exclusion::Locked));
-    assert!(
-        preview[2]
-            .exclusion
-            .as_ref()
-            .unwrap()
-            .reason()
-            .contains("writer")
-    );
+    assert_eq!(preview[2].exclusion().cloned(), Some(Exclusion::Locked));
+    assert!(preview[2].exclusion().unwrap().reason().contains("writer"));
     assert_eq!(
-        preview[3].exclusion,
+        preview[3].exclusion().cloned(),
         Some(Exclusion::OverCap {
             nodes: NODE_CAP_PER_STORE + 2
         })
     );
     assert!(
         preview[3]
-            .exclusion
-            .as_ref()
+            .exclusion()
             .unwrap()
             .reason()
             .contains("Choose labels")
@@ -401,8 +386,8 @@ fn preview_reports_versions_and_excludes_with_reasons() {
 
     plan.sources[3].labels = BTreeSet::from(["Person".to_owned()]);
     let preview = compose::preview(&plan, None, &CancelToken::new()).unwrap();
-    assert_eq!(preview[3].exclusion, None);
-    assert_eq!(preview[3].nodes, Some(1));
+    assert_eq!(preview[3].exclusion().cloned(), None);
+    assert_eq!(preview[3].survey().map(|s| s.nodes), Some(1));
 
     // Composing leaves the excluded stores out.
     let composed = compose(&plan);
@@ -426,7 +411,7 @@ fn a_source_checkpoint_makes_the_composition_stale() {
     let a = store(dir.path(), "a", "1.3.0", "CREATE (:Person {id: 1})");
     let b = store(dir.path(), "b", "1.2.0", "CREATE (:Person {id: 1})");
     let composed = compose(&plan(&[&a, &b]));
-    assert!(!composed.is_stale());
+    assert_eq!(composed.is_stale(), Staleness::Unchanged);
     let db = relate::Database::open(a.to_str().unwrap()).unwrap();
     db.connect()
         .unwrap()
@@ -434,7 +419,7 @@ fn a_source_checkpoint_makes_the_composition_stale() {
         .unwrap();
     db.checkpoint().unwrap();
     drop(db);
-    assert!(composed.is_stale());
+    assert_eq!(composed.is_stale(), Staleness::Changed);
 }
 
 #[test]
@@ -466,8 +451,10 @@ fn save_writes_a_bundle_with_the_composed_counts() {
 fn the_example_composes_with_provenance_and_a_store_filter() {
     let example = compose::Example::create().unwrap();
     let previews = compose::preview(&example.plan, None, &CancelToken::new()).unwrap();
-    assert!(previews.iter().all(|p| p.exclusion.is_none()));
-    assert_eq!(previews[1].labels, ["Person", "Release", "Source"]);
+    assert!(previews.iter().all(|p| p.exclusion().is_none()));
+    let survey = previews[1].survey().unwrap();
+    assert_eq!(survey.labels, ["Person", "Release", "Source"]);
+    assert!(!survey.labels_cut);
 
     // Only one shared cached ontology name can be composed.
     let mut rows: Vec<Row> = example.plan.sources.iter().map(|s| s.row.clone()).collect();

@@ -13,11 +13,12 @@ use std::sync::Arc;
 use gpui::{AnyElement, Context, Entity, actions, div, prelude::*, px};
 use relatitor_core::explore::meaning::MODELS;
 use relatitor_core::fleet::compose::{
-    self, Composed, Disclosure, Example, Exclusion, Plan, Source, StorePreview, Suggestion,
+    self, AcceptedMatch, Composed, Disclosure, Example, Exclusion, Plan, Source, StorePreview,
+    Suggestion,
 };
 use relatitor_core::model::{ModelClient, ProviderClient};
 use relatitor_core::session::CancelToken;
-use relatitor_core::settings::{AcceptedMatch, Composition, ModelProvider, SettingsStore};
+use relatitor_core::settings::{Composition, ModelProvider, SettingsStore};
 use relatitor_core::shell::DatabaseId;
 
 use super::setup::{column, row};
@@ -91,8 +92,11 @@ impl Panel {
         match &self.preview {
             Some(Ok(stores)) => stores
                 .iter()
-                .find(|s| s.letter == letter)
-                .map_or_else(|| letter.to_owned(), |s| format!("{letter} · {}", s.name)),
+                .find(|s| s.store().letter == letter)
+                .map_or_else(
+                    || letter.to_owned(),
+                    |s| format!("{letter} · {}", s.store().name),
+                ),
             _ => letter.to_owned(),
         }
     }
@@ -109,7 +113,7 @@ impl Job {
     /// Blocking. Read each source once, resolve the reviewed matches by name
     /// in that read, and compose. The source stores are only read.
     fn run(&self, settings: Option<PathBuf>, cancel: &CancelToken) -> Result<Composed, String> {
-        compose::compose(&self.plan, settings.as_deref(), cancel)
+        compose::compose(&self.plan, settings.as_deref(), cancel).map_err(|e| e.to_string())
     }
 
     /// The record that keeps the reviewed matches for Recompose.
@@ -244,7 +248,9 @@ impl Shell {
         let settings = self.fleet.sources.settings_path.clone();
         self.compose_job(
             "Reading each database…",
-            move |cancel| compose::preview(&plan, settings.as_deref(), cancel),
+            move |cancel| {
+                compose::preview(&plan, settings.as_deref(), cancel).map_err(|e| e.to_string())
+            },
             |shell, result, _| {
                 if let Some(panel) = shell.fleet.compose_panel() {
                     panel.preview = Some(result);
@@ -277,7 +283,8 @@ impl Shell {
         self.compose_job(
             "Reading match candidates…",
             move |cancel| {
-                let stores = compose::candidates(&plan, settings.as_deref(), cancel)?;
+                let stores = compose::candidates(&plan, settings.as_deref(), cancel)
+                    .map_err(|e| e.to_string())?;
                 compose::disclose(stores, MODELS[0])
             },
             |shell, result, _| {
@@ -485,18 +492,21 @@ impl Panel {
             }
         };
         for (i, store) in stores.iter().enumerate() {
-            let version = store.ontology.as_ref().map_or_else(
+            let survey = store.survey();
+            let version = survey.and_then(|s| s.ontology.as_ref()).map_or_else(
                 || "No ontology".to_owned(),
                 relatitor_core::fleet::context::version_label,
             );
-            let nodes = store
-                .nodes
-                .map_or_else(|| "Unknown size".to_owned(), |n| format!("{n} nodes"));
+            let nodes = survey.map_or_else(
+                || "Unknown size".to_owned(),
+                |s| format!("{} nodes", s.nodes),
+            );
+            let source = store.store();
             let mut entry = column()
                 .debug_selector(move || format!("compose-store-{i}"))
                 .child(
                     row()
-                        .child(HEADING.text(format!("{} · {}", store.letter, store.name)))
+                        .child(HEADING.text(format!("{} · {}", source.letter, source.name)))
                         .child(Pill::new(("compose-version", i), version))
                         .child(SMALL.apply(div()).text_color(theme.muted).child(nodes)),
                 )
@@ -504,9 +514,9 @@ impl Panel {
                     SMALL
                         .apply(div())
                         .text_color(theme.muted)
-                        .child(store.path.display().to_string()),
+                        .child(source.path.display().to_string()),
                 );
-            if let Some(exclusion) = &store.exclusion {
+            if let Some(exclusion) = store.exclusion() {
                 entry = entry.child(
                     div()
                         .debug_selector(move || format!("compose-exclusion-{i}"))
@@ -514,7 +524,7 @@ impl Panel {
                         .child(exclusion.reason()),
                 );
             }
-            if matches!(store.exclusion, Some(Exclusion::OverCap { .. })) {
+            if matches!(store.exclusion(), Some(Exclusion::OverCap { .. })) {
                 entry = entry.child(self.label_picker(i, store, cx));
             }
             list = list.child(entry);
@@ -528,21 +538,26 @@ impl Panel {
         row()
             .debug_selector(move || format!("compose-labels-{i}"))
             .child(SMALL.text("Labels to compose"))
-            .children(store.labels.iter().enumerate().map(|(j, label)| {
-                let on = chosen.contains(label);
-                let label = label.clone();
-                Pill::new(("compose-label", i * 1000 + j), label.clone())
-                    .tone(if on {
-                        PillTone::Accent
-                    } else {
-                        PillTone::Neutral
-                    })
-                    .on_click(
-                        cx.listener(move |s, _, _, cx| {
-                            s.toggle_compose_label(i, label.clone(), cx)
-                        }),
-                    )
-            }))
+            .children(
+                store
+                    .survey()
+                    .into_iter()
+                    .flat_map(|s| &s.labels)
+                    .enumerate()
+                    .map(|(j, label)| {
+                        let on = chosen.contains(label);
+                        let label = label.clone();
+                        Pill::new(("compose-label", i * 1000 + j), label.clone())
+                            .tone(if on {
+                                PillTone::Accent
+                            } else {
+                                PillTone::Neutral
+                            })
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.toggle_compose_label(i, label.clone(), cx)
+                            }))
+                    }),
+            )
             .child(
                 Button::new(("compose-repreview", i), "Preview again")
                     .disabled(self.busy.is_some() || chosen.is_empty())
