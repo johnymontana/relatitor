@@ -451,7 +451,10 @@ fn the_start_words_run_a_statement_and_show_the_table(cx: &mut TestAppContext) {
         let tab = s.query.get(db.id()).expect("the Query tab");
         assert_eq!(tab.view, query::ResultView::Table);
         let first = &db.graph(DatabaseTab::Query).expect("a graph").nodes()[0];
-        assert_eq!(db.selection(), Some(&Selected::Node(first.id.clone())));
+        assert_eq!(
+            db.selection(),
+            Some(&Selected::Node(first.id.as_str().into()))
+        );
         assert!(first.labels.iter().any(|label| label == "Person"));
     });
 }

@@ -15,7 +15,7 @@ use crate::{
         empty_state::EmptyState,
     },
 };
-use gpui::{AnyElement, Context, FocusHandle, Task, actions, div, prelude::*, px};
+use gpui::{AnyElement, Context, Task, actions, div, prelude::*, px};
 use relatitor_core::{
     edit::Stage,
     fleet::demo_workspace::{DemoWorkspace, QUERY},
@@ -156,7 +156,8 @@ impl Shell {
 }
 
 impl Panel {
-    pub(super) fn render(&self, focus: &FocusHandle, cx: &mut Context<Shell>) -> AnyElement {
+    pub(super) fn render(&self, shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+        let focus = &shell.fleet.demo_focus;
         let theme = cx.theme().clone();
         let title = row()
             .child(HEADING.text("2.4 demo"))

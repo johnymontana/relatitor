@@ -1,16 +1,22 @@
-//! A composed graph open as a database: `Composed · N stores` on the mode
-//! pill, a bar with its stores, the stale banner with Recompose, Save as .rl
-//! and the store filter. The temporary store lives as long as the database
-//! is open.
+//! A composed graph open as a database (docs/design/graph-composition):
+//! `Composed · N stores` on the mode pill, a bar with its stores, the stale
+//! banner with Recompose, Save as .rl and the store filter. The temporary
+//! store lives as long as the database is open. Fleet → Compose
+//! (`home/compose.rs`) builds it and opens it here.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
-use relatitor_core::fleet::compose::{Composed, Example, Staleness};
-use relatitor_core::shell::{DatabaseId, DatabaseRef};
+use relatitor_core::fleet::compose::{Composed, Example, SourceStore, Staleness};
+use relatitor_core::fleet::context::{source_label, source_letters};
+use relatitor_core::shell::{DatabaseId, DatabaseRef, Mode, Route};
 
-use super::{Job, Shell};
+use super::home::compose::Job;
+use super::open::Recents;
+use super::tabs::query::views::graph;
+use super::{Shell, open};
 use crate::icons::Icon;
 use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
@@ -20,12 +26,51 @@ use crate::ui::pill::{Pill, PillTone};
 /// How often an open composed graph checks its sources' checkpoints.
 const STALE_CHECK: Duration = Duration::from_secs(3);
 
+/// The composed graphs open as databases, with their temporary stores.
+#[derive(Default)]
+pub(in crate::shell) struct ComposedGraphs {
+    by_database: HashMap<DatabaseId, Opened>,
+}
+
+impl ComposedGraphs {
+    pub(in crate::shell) fn get(&self, id: DatabaseId) -> Option<&Opened> {
+        self.by_database.get(&id)
+    }
+
+    /// Forgets database `id`'s composed graph and hands it back, to be
+    /// dropped after the session that reads its temporary store.
+    pub(in crate::shell) fn drop_for(&mut self, id: DatabaseId) -> Option<Opened> {
+        self.by_database.remove(&id)
+    }
+
+    /// The names of database `id`'s stores in letter order; none for a
+    /// database that is not composed.
+    pub(in crate::shell) fn store_names(&self, id: DatabaseId) -> Vec<String> {
+        self.get(id).map_or_else(Vec::new, |opened| {
+            opened
+                .composed
+                .stores
+                .iter()
+                .map(|s| s.store().name.clone())
+                .collect()
+        })
+    }
+}
+
+/// `A · name` for the store with `letter`, among `names` in letter order,
+/// or the letter alone when there is no such store.
+pub(in crate::shell) fn store_label(names: &[String], letter: &str) -> String {
+    names
+        .iter()
+        .enumerate()
+        .find(|(i, _)| source_letters(*i) == letter)
+        .map_or_else(|| letter.to_owned(), |(i, name)| source_label(i, name))
+}
+
 pub(in crate::shell) struct Opened {
     composed: Arc<Composed>,
     job: Job,
-    /// The store letter whose contribution the canvas shows, or every store.
-    pub(in crate::shell) filter: Option<String>,
-    stale: bool,
+    staleness: Staleness,
     busy: bool,
     notice: Option<String>,
     /// The demo's temporary sources, kept while their composition is open.
@@ -33,49 +78,65 @@ pub(in crate::shell) struct Opened {
 }
 
 impl Opened {
-    /// The stores composed, excluded ones left out: (letter, name).
-    fn composed_stores(&self) -> impl Iterator<Item = (&str, &str)> {
+    /// The stores composed, excluded ones left out, with their position.
+    fn composed_stores(&self) -> impl Iterator<Item = (usize, &SourceStore)> {
         self.composed
             .stores
             .iter()
-            .filter(|s| s.exclusion().is_none())
-            .map(|s| (s.store().letter.as_str(), s.store().name.as_str()))
+            .enumerate()
+            .filter(|(_, s)| s.exclusion().is_none())
+            .map(|(i, s)| (i, s.store()))
     }
 
     #[cfg(test)]
     pub(in crate::shell) fn is_stale(&self) -> bool {
-        self.stale
+        self.staleness == Staleness::Changed
     }
 
     #[cfg(test)]
     pub(in crate::shell) fn accepted(&self) -> &[relatitor_core::fleet::compose::AcceptedMatch] {
         &self.job.plan.matches
     }
-
-    /// The name of the store with `letter`.
-    pub(in crate::shell) fn store_name(&self, letter: &str) -> Option<&str> {
-        self.composed
-            .stores
-            .iter()
-            .find(|s| s.store().letter == letter)
-            .map(|s| s.store().name.as_str())
-    }
 }
 
-/// The mode pill's words for the database showing, when it is composed.
-pub(in crate::shell) fn mode_label(shell: &Shell) -> Option<String> {
-    let id = shell.route.workspace().active_id()?;
-    let opened = shell.composed.get(&id)?;
-    Some(format!(
-        "Composed · {} stores",
-        opened.composed_stores().count()
-    ))
+/// What the mode pill of the database showing stands for: a composed graph
+/// of several stores, or one store in its mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum HeaderMode {
+    Composed { stores: usize },
+    Plain(Mode),
+}
+
+impl HeaderMode {
+    pub(in crate::shell) fn of(shell: &Shell) -> Self {
+        let route = shell.route();
+        route
+            .workspace()
+            .active_id()
+            .and_then(|id| shell.composed.get(id))
+            .map_or(Self::Plain(route.mode()), |opened| Self::Composed {
+                stores: opened.composed_stores().count(),
+            })
+    }
+
+    pub(in crate::shell) fn label(self) -> String {
+        match self {
+            Self::Composed { stores } => format!("Composed · {stores} stores"),
+            Self::Plain(mode) => mode.label().into(),
+        }
+    }
+
+    /// Whether the pill switches the store between a snapshot and following
+    /// live. A composed graph's temporary store has no writer to follow.
+    pub(in crate::shell) fn can_follow_live(self, route: &Route) -> bool {
+        matches!(self, Self::Plain(_)) && open::can_follow_live(route)
+    }
 }
 
 impl Shell {
     /// Opens `composed` as a database with its own tab. It is not a recent:
     /// its folder is removed when the database closes.
-    pub(super) fn open_composed(
+    pub(in crate::shell) fn open_composed(
         &mut self,
         composed: Composed,
         job: Job,
@@ -84,14 +145,13 @@ impl Shell {
     ) -> DatabaseId {
         let mut database = DatabaseRef::from_path(composed.path());
         database.name = format!("{} · composed", job.ontology);
-        let id = self.open_database_with(database, false, cx);
-        self.composed.insert(
+        let id = self.open_database_with(database, Recents::Skip, cx);
+        self.composed.by_database.insert(
             id,
             Opened {
                 composed: Arc::new(composed),
                 job,
-                filter: None,
-                stale: false,
+                staleness: Staleness::Unchanged,
                 busy: false,
                 notice: None,
                 _example: example,
@@ -101,25 +161,47 @@ impl Shell {
         id
     }
 
+    /// Shows `notice` in the bar of composed database `id`.
+    pub(in crate::shell) fn composed_notice(
+        &mut self,
+        id: DatabaseId,
+        notice: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(opened) = self.composed.by_database.get_mut(&id) {
+            opened.notice = Some(notice);
+            cx.notify();
+        }
+    }
+
+    /// Shows only what the store with `letter` contributed to composed
+    /// database `id`'s Query graph, or every store with None.
+    fn set_store_filter(&mut self, id: DatabaseId, letter: Option<String>, cx: &mut Context<Self>) {
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.views.graph.exploration_mut().set_store(letter);
+        }
+        graph::refresh(self, id, cx);
+    }
+
     /// Checks the sources' checkpoints now and then while `id` is open.
     fn watch_staleness(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(STALE_CHECK).await;
                 let Ok(Some(composed)) =
-                    this.read_with(cx, |s, _| s.composed.get(&id).map(|o| o.composed.clone()))
+                    this.read_with(cx, |s, _| s.composed.get(id).map(|o| o.composed.clone()))
                 else {
                     break;
                 };
-                let stale = cx
-                    .background_spawn(async move { composed.is_stale() == Staleness::Changed })
+                let staleness = cx
+                    .background_spawn(async move { composed.is_stale() })
                     .await;
                 let kept = this.update(cx, |s, cx| {
-                    let Some(opened) = s.composed.get_mut(&id) else {
+                    let Some(opened) = s.composed.by_database.get_mut(&id) else {
                         return false;
                     };
-                    if opened.stale != stale {
-                        opened.stale = stale;
+                    if opened.staleness != staleness {
+                        opened.staleness = staleness;
                         cx.notify();
                     }
                     true
@@ -135,30 +217,28 @@ impl Shell {
     /// Composes the same stores again with the reviewed matches, then
     /// replaces this database with the new graph.
     fn recompose(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
-        let Some(opened) = self.composed.get_mut(&id).filter(|o| !o.busy) else {
+        let Some(opened) = self.composed.by_database.get_mut(&id).filter(|o| !o.busy) else {
             return;
         };
         opened.busy = true;
         opened.notice = Some("Recomposing…".into());
         let job = opened.job.clone();
         let example = opened._example.clone();
-        let settings = self.fleet.sources.settings_path.clone();
         let work = job.clone();
-        let task = cx.background_spawn(async move { work.run(settings, &Default::default()) });
+        let task = cx.background_spawn(async move { work.run(&Default::default()) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |s, cx| match result {
-                Ok(composed) if s.composed.contains_key(&id) => {
+                Ok(composed) if s.composed.get(id).is_some() => {
                     s.close_database(id, cx);
                     s.open_composed(composed, job, example, cx);
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    if let Some(opened) = s.composed.get_mut(&id) {
+                    if let Some(opened) = s.composed.by_database.get_mut(&id) {
                         opened.busy = false;
-                        opened.notice = Some(format!("Could not recompose. {e}"));
-                        cx.notify();
                     }
+                    s.composed_notice(id, format!("Could not recompose. {e}"), cx);
                 }
             })
             .ok();
@@ -170,7 +250,7 @@ impl Shell {
     /// Asks for a new path and copies the composed graph there with the
     /// core's save (a clone, counted on both sides).
     fn save_composed(&mut self, id: DatabaseId, cx: &mut Context<Self>) {
-        let Some(opened) = self.composed.get(&id) else {
+        let Some(opened) = self.composed.get(id) else {
             return;
         };
         let composed = opened.composed.clone();
@@ -185,16 +265,12 @@ impl Shell {
             let saved = cx
                 .background_spawn(async move { composed.save(&target) })
                 .await;
-            this.update(cx, |s, cx| {
-                if let Some(opened) = s.composed.get_mut(&id) {
-                    opened.notice = Some(match saved {
-                        Ok(_) => format!("Saved as {}.", path.display()),
-                        Err(e) => format!("Could not save. {e}"),
-                    });
-                    cx.notify();
-                }
-            })
-            .ok();
+            let notice = match saved {
+                Ok(_) => format!("Saved as {}.", path.display()),
+                Err(e) => format!("Could not save. {e}"),
+            };
+            this.update(cx, |s, cx| s.composed_notice(id, notice, cx))
+                .ok();
         })
         .detach();
     }
@@ -203,14 +279,18 @@ impl Shell {
 /// The bar under the header of a composed database.
 pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<AnyElement> {
     let id = shell.route.workspace().active_id()?;
-    let opened = shell.composed.get(&id)?;
+    let opened = shell.composed.get(id)?;
     let theme = cx.theme().clone();
+    let shown = shell
+        .query
+        .get(id)
+        .and_then(|tab| tab.views.graph.exploration().store());
     let stores: Vec<String> = opened
         .composed_stores()
-        .map(|(letter, name)| format!("{letter} · {name}"))
+        .map(|(i, store)| source_label(i, &store.name))
         .collect();
     let filter_pill = |key: usize, text: String, letter: Option<String>| {
-        let on = opened.filter == letter;
+        let on = shown == letter.as_deref();
         div()
             .debug_selector(move || format!("compose-filter-{key}"))
             .child(
@@ -226,13 +306,34 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
             )
     };
     let mut filters = vec![filter_pill(0, "All stores".into(), None)];
-    for (i, (letter, name)) in opened.composed_stores().enumerate() {
+    for (key, (i, store)) in opened.composed_stores().enumerate() {
         filters.push(filter_pill(
-            i + 1,
-            format!("{letter} · {name}"),
-            Some(letter.to_owned()),
+            key + 1,
+            source_label(i, &store.name),
+            Some(store.letter.clone()),
         ));
     }
+    let excluded: Vec<String> = opened
+        .composed
+        .stores
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let exclusion = s.exclusion()?;
+            Some(format!(
+                "{}: {}",
+                source_label(i, &s.store().name),
+                exclusion.reason()
+            ))
+        })
+        .collect();
+    let warning = |selector: &'static str, text: String| {
+        SMALL
+            .apply(div())
+            .debug_selector(move || selector.into())
+            .text_color(theme.warn)
+            .child(text)
+    };
     Some(
         div()
             .debug_selector(|| "compose-bar".into())
@@ -244,7 +345,7 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
             .py(px(6.))
             .border_b_1()
             .border_color(theme.line)
-            .when(opened.stale, |d| {
+            .when(opened.staleness == Staleness::Changed, |d| {
                 d.child(
                     div()
                         .debug_selector(|| "compose-stale".into())
@@ -263,6 +364,13 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
                         ),
                 )
             })
+            .when(opened.staleness == Staleness::Unknown, |d| {
+                d.child(warning(
+                    "compose-stale-unknown",
+                    "A source could not be checked for changes since this graph was composed."
+                        .into(),
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -279,6 +387,12 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
                         ),
                     ),
             )
+            .when(!excluded.is_empty(), |d| {
+                d.child(warning(
+                    "compose-excluded",
+                    format!("Left out: {}", excluded.join(" · ")),
+                ))
+            })
             .child(
                 div()
                     .flex()
@@ -295,16 +409,13 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
                     .iter()
                     .map(|m| format!("{} “{}” ↔ “{}”", m.label, m.left.text, m.right.text))
                     .collect();
-                d.child(
-                    SMALL
-                        .apply(div())
-                        .debug_selector(|| "compose-missing".into())
-                        .text_color(theme.warn)
-                        .child(format!(
-                            "Accepted matches no longer found, not merged: {}.",
-                            names.join(", ")
-                        )),
-                )
+                d.child(warning(
+                    "compose-missing",
+                    format!(
+                        "Accepted matches no longer found, not merged: {}.",
+                        names.join(", ")
+                    ),
+                ))
             })
             .when_some(opened.notice.clone(), |d, notice| {
                 d.child(

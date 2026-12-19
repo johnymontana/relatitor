@@ -672,7 +672,7 @@ fn the_lenses_share_one_selection(cx: &mut TestAppContext) {
     let selected = shell.read_with(cx, |s, _| {
         s.workspace().get(id).and_then(|db| db.selection().cloned())
     });
-    assert_eq!(selected, Some(Selected::Node(first)));
+    assert_eq!(selected, Some(Selected::Node(first.into())));
 
     // Selected on the graph, as a click on the page records it: the table
     // highlights that node's row.
@@ -997,7 +997,7 @@ fn a_search_hit_outside_the_sample_shows_on_the_graph_lens(cx: &mut TestAppConte
             DatabaseTab::Explore,
             Lens::Graph,
             Some("Member".to_owned()),
-            Some(Selected::Node(node.clone()))
+            Some(Selected::Node(node.as_str().into()))
         )
     );
     let shown = explore_node_ids(&shell, id, cx);
@@ -1048,7 +1048,7 @@ fn a_search_hit_inside_the_sample_adds_nothing(cx: &mut TestAppContext) {
     settle_lens(&shell, id, cx, "the sample with the hit");
     assert_eq!(
         after_hit(&shell, id, cx).3,
-        Some(Selected::Node(node.clone()))
+        Some(Selected::Node(node.as_str().into()))
     );
     assert!(!graph_added(&shell, id, cx));
     let shown = explore_node_ids(&shell, id, cx);
@@ -1082,7 +1082,7 @@ fn a_search_hit_on_another_label_switches_the_label(cx: &mut TestAppContext) {
             DatabaseTab::Explore,
             Lens::Graph,
             Some("Member".to_owned()),
-            Some(Selected::Node(node.clone()))
+            Some(Selected::Node(node.as_str().into()))
         )
     );
     assert_eq!(

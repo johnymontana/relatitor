@@ -5,21 +5,16 @@
 use gpui::{Div, div, prelude::*, px};
 use relatitor_core::graph::provenance::{Status, provenance};
 use relatitor_core::result::Map;
-use relatitor_core::shell::DatabaseId;
 
-use crate::shell::Shell;
+use crate::shell::composed::store_label;
 use crate::theme::Theme;
 use crate::typography::SMALL;
 use crate::ui::key_value::KeyValueRow;
 use crate::ui::section_caption::SectionCaption;
 
-/// None when the element carries no provenance.
-pub(super) fn render(
-    shell: &Shell,
-    id: DatabaseId,
-    properties: &Map,
-    theme: &Theme,
-) -> Option<Div> {
+/// None when the element carries no provenance. `stores` are the composed
+/// store names in letter order.
+pub(super) fn render(stores: &[String], properties: &Map, theme: &Theme) -> Option<Div> {
     let section = div()
         .debug_selector(|| "inspector-sources".into())
         .flex()
@@ -42,16 +37,12 @@ pub(super) fn render(
             );
         }
     };
-    let opened = shell.composed.get(&id);
-    let store = |letter: &str| match opened.and_then(|o| o.store_name(letter)) {
-        Some(name) => format!("{letter} · {name}"),
-        None => letter.to_owned(),
-    };
-    let stores: Vec<String> = found.sources.iter().map(|l| store(l)).collect();
+    let store = |letter: &str| store_label(stores, letter);
+    let sources: Vec<String> = found.sources.iter().map(|l| store(l)).collect();
     Some(
         section
             .child(SectionCaption::new("Sources").count(found.sources.len() as u64))
-            .child(KeyValueRow::new("stores", stores.join(", ")))
+            .child(KeyValueRow::new("stores", sources.join(", ")))
             .when_some(found.status.map(Status::word), |d, status| {
                 d.child(KeyValueRow::new("status", status))
             })

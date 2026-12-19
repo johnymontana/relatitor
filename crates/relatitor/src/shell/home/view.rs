@@ -67,13 +67,13 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         );
     let content = if let Some(tool) = &fleet.tool {
         match tool {
-            Tool::Demo(panel) => panel.render(&fleet.demo_focus, cx),
-            Tool::Review(review) => review.render(cx),
-            Tool::Investigation(search) => search.render(cx),
-            Tool::Maintenance(tab) => tab.render(cx),
+            Tool::Demo(panel) => panel.render(shell, cx),
+            Tool::Review(review) => review.render(shell, cx),
+            Tool::Investigation(search) => search.render(shell, cx),
+            Tool::Maintenance(tab) => tab.render(shell, cx),
             Tool::Compare(tab) => tab.render(shell, cx),
-            Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
-            Tool::Compose(panel) => panel.render(cx),
+            Tool::QueryAcross(tab) => tab.render(shell, cx),
+            Tool::Compose(panel) => panel.render(shell, cx),
         }
     } else {
         let grid = div()

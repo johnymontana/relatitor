@@ -325,7 +325,7 @@ impl Review {
         }
     }
 
-    pub(super) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+    pub(super) fn render(&self, _: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         let (title, action, help) = match self {
             Self::Compare(_) => (
                 "Compare",

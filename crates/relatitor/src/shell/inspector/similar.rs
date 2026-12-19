@@ -464,7 +464,8 @@ impl Shell {
         self.add_to_query_graph(id, &hits, &[], cx);
         if let Some(db) = self.route.workspace_mut().get_mut(id) {
             db.select_many(SelectedElements::from_items(
-                hits.iter().map(|node| Selected::Node(node.id.to_string())),
+                hits.iter()
+                    .map(|node| Selected::Node(node.id.to_string().into())),
             ));
         }
         crate::shell::tabs::query::views::graph::sync_selection(self, id, cx);

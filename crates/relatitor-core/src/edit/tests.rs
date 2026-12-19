@@ -604,11 +604,11 @@ fn commit_receipt_resolves_new_ids_and_groups_changes_by_element_kind() {
     assert_eq!(targets.len(), 3);
     assert_eq!(
         targets[0].inspect,
-        Some(Selected::Node(changes[0].id.to_string()))
+        Some(Selected::Node(changes[0].id.to_string().into()))
     );
     assert_eq!(
         targets[2].inspect,
-        Some(Selected::Relationship(changes[2].id.to_string()))
+        Some(Selected::Relationship(changes[2].id.to_string().into()))
     );
     assert_eq!(
         targets[2].description,

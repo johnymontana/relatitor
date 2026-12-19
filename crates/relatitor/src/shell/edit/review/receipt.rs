@@ -136,17 +136,17 @@ impl Receipt {
             (
                 "clarification-inspect-note",
                 "Note",
-                Selected::Node(self.note.to_string()),
+                Selected::Node(self.note.to_string().into()),
             ),
             (
                 "clarification-inspect-task",
                 "Task",
-                Selected::Node(self.evidence.task.to_string()),
+                Selected::Node(self.evidence.task.to_string().into()),
             ),
             (
                 "clarification-inspect-link",
                 "Link",
-                Selected::Relationship(self.link.to_string()),
+                Selected::Relationship(self.link.to_string().into()),
             ),
         ] {
             actions = actions.child(div().debug_selector(move || selector.into()).child(

@@ -173,7 +173,7 @@ impl Shell {
             if let Some(Selected::Node(key)) = &target.inspect {
                 let caption = inspected
                     .as_ref()
-                    .filter(|(at, _)| at == key)
+                    .filter(|(at, _)| at.as_str() == &**key)
                     .map(|(_, node)| inspector::caption(node))
                     .or_else(|| {
                         self.query

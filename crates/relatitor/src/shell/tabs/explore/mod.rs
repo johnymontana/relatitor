@@ -352,7 +352,7 @@ fn selected_node_ids(shell: &Shell, id: DatabaseId) -> Vec<String> {
                 .items()
                 .iter()
                 .filter_map(|item| match item {
-                    Selected::Node(node) => Some(node.clone()),
+                    Selected::Node(node) => Some(node.to_string()),
                     _ => None,
                 })
                 .collect()
@@ -660,7 +660,7 @@ impl Shell {
             _ => return Err("the Graph or Table lens is not showing"),
         }
         .ok_or("the lens has no node at that index")?;
-        self.select_result_element(id, Some(Selected::Node(node)), cx);
+        self.select_result_element(id, Some(Selected::Node(node.into())), cx);
         Ok(())
     }
 

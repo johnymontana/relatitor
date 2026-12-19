@@ -1265,8 +1265,8 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
         });
         let selected = || {
             [
-                Selected::Node(node.clone()),
-                Selected::Relationship(edge.clone()),
+                Selected::Node(node.as_str().into()),
+                Selected::Relationship(edge.as_str().into()),
             ]
         };
         let select = |items: &[Selected], cx: &mut VisualTestContext| {
@@ -1385,7 +1385,7 @@ fn pending_counts_follow_the_graph_and_keep_the_original_rows(cx: &mut TestAppCo
             5,
             cx,
         );
-        check_selection(&[Selected::Node(node.clone())], cx);
+        check_selection(&[Selected::Node(node.as_str().into())], cx);
         palette_action("Redo the last staged edit", cx);
         check(all, "Person 6", pending, 5, cx);
         assert_pinned(None, cx);
@@ -1987,7 +1987,7 @@ fn vault_dialog_shows_full_note_text_and_explains_read_only(cx: &mut TestAppCont
         };
         shell.update(cx, |s, cx| {
             s.select_tab(DatabaseTab::Query, cx);
-            s.select_result_element(id, Some(Selected::Node(node.to_string())), cx);
+            s.select_result_element(id, Some(Selected::Node(node.to_string().into())), cx);
         });
         for _ in 0..250 {
             cx.executor()

@@ -424,7 +424,10 @@ fn a_different_result_clears_a_selection_it_does_not_show(cx: &mut TestAppContex
     run(&shell, id, PATHS, RunKind::Run, cx);
     let person = first_with_label(&query_graph(&shell, id, cx), "Person");
     select_on_page(&shell, id, Selection::of_nodes([person.clone()]), cx);
-    assert_eq!(selection(&shell, id, cx), Some(Selected::Node(person)));
+    assert_eq!(
+        selection(&shell, id, cx),
+        Some(Selected::Node(person.into()))
+    );
 
     // Companies only: the person is gone, so is the selection (issue #320).
     run(&shell, id, COMPANIES, RunKind::Run, cx);
@@ -448,7 +451,7 @@ fn a_result_that_still_shows_the_element_keeps_it(cx: &mut TestAppContext) {
     run(&shell, id, PATHS, RunKind::Run, cx);
     assert_eq!(
         selection(&shell, id, cx),
-        Some(Selected::Node(person.clone()))
+        Some(Selected::Node(person.as_str().into()))
     );
     assert_eq!(
         query_graph(&shell, id, cx).selection(),
@@ -461,7 +464,7 @@ fn a_result_that_still_shows_the_element_keeps_it(cx: &mut TestAppContext) {
     assert_eq!(model.nodes().len(), 30, "every person");
     assert_eq!(
         selection(&shell, id, cx),
-        Some(Selected::Node(person.clone()))
+        Some(Selected::Node(person.as_str().into()))
     );
     assert_eq!(model.selection(), &Selection::of_nodes([person]));
 }
@@ -482,9 +485,9 @@ fn several_selected_keep_those_the_new_result_shows(cx: &mut TestAppContext) {
         &shell,
         id,
         SelectedElements::from_items([
-            Selected::Relationship(works_at),
-            Selected::Node(company),
-            Selected::Node(person.clone()),
+            Selected::Relationship(works_at.into()),
+            Selected::Node(company.into()),
+            Selected::Node(person.as_str().into()),
         ]),
         cx,
     );
@@ -493,7 +496,7 @@ fn several_selected_keep_those_the_new_result_shows(cx: &mut TestAppContext) {
     run(&shell, id, PEOPLE, RunKind::Run, cx);
     assert_eq!(
         selected_elements(&shell, id, cx),
-        SelectedElements::one(Selected::Node(person.clone()))
+        SelectedElements::one(Selected::Node(person.as_str().into()))
     );
     assert_eq!(
         query_graph(&shell, id, cx).selection(),
@@ -564,7 +567,7 @@ fn exploring_is_not_a_different_result(cx: &mut TestAppContext) {
     run(&shell, id, PATHS, RunKind::Run, cx);
     let person = first_with_label(&query_graph(&shell, id, cx), "Person");
     select_on_page(&shell, id, Selection::of_nodes([person.clone()]), cx);
-    let want = Some(Selected::Node(person));
+    let want = Some(Selected::Node(person.into()));
 
     shell.update(cx, |s, cx| s.expand_selected(id, cx));
     settle_expansion(&shell, id, cx);
@@ -600,7 +603,7 @@ fn the_graph_follows_what_the_inspector_shows(cx: &mut TestAppContext) {
             .workspace_mut()
             .get_mut(id)
             .unwrap()
-            .select(Some(Selected::Node(node.clone())));
+            .select(Some(Selected::Node(node.as_str().into())));
     });
     redraw(&shell, cx);
     assert_eq!(
@@ -689,7 +692,7 @@ fn the_search_selects_nodes_by_caption_and_counts_them(cx: &mut TestAppContext) 
     );
     assert_eq!(
         selection(&shell, id, cx),
-        Some(Selected::Node(model.selection().nodes[0].clone()))
+        Some(Selected::Node(model.selection().nodes[0].clone().into()))
     );
 
     shell.update(cx, |s, cx| s.search_graph(id, "zzz", cx));

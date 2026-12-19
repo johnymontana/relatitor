@@ -451,7 +451,7 @@ impl Shell {
             selection
                 .ids
                 .iter()
-                .map(|id| Selected::Node(id.to_string())),
+                .map(|id| Selected::Node(id.to_string().into())),
         ));
         let mirrored = db.selected_elements().clone();
         if let Some(v) = self.vector_view_mut(id) {

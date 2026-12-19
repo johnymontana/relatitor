@@ -63,7 +63,7 @@ impl Investigation {
         Some((db, h, hit))
     }
 
-    pub(in crate::shell::home) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+    pub(in crate::shell::home) fn render(&self, _: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         let shell = cx.entity();
         let body = column()
             .flex_1()

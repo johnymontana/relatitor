@@ -62,10 +62,8 @@ pub(super) async fn compose_demo(this: &WeakEntity<Shell>, cx: &mut AsyncWindowC
     .await;
     let pill = this
         .read_with(cx, |shell, _| {
-            crate::shell::home::compose::mode_label(shell)
+            crate::shell::composed::HeaderMode::of(shell).label()
         })
-        .ok()
-        .flatten()
         .unwrap_or_default();
     eprintln!(
         "relatitor: compose-demo: {} · opened as {pill}",

@@ -123,6 +123,13 @@ pub fn provenance(props: &Map) -> Option<Result<Provenance, ProvenanceError>> {
     Some(read(letters, props))
 }
 
+/// Whether store `letter` contributed the element with `props`. An element
+/// whose provenance is missing or cannot be read counts as contributed, so
+/// a canvas showing one store's contribution keeps it in view.
+pub fn contributed_by(props: &Map, letter: &str) -> bool {
+    provenance(props).is_none_or(|p| p.map_or(true, |p| p.sources.iter().any(|s| s == letter)))
+}
+
 fn read(letters: &Value, props: &Map) -> Result<Provenance, ProvenanceError> {
     let Value::List(letters) = letters else {
         return Err(ProvenanceError::Sources);

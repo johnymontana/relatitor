@@ -31,6 +31,7 @@
 
 mod about;
 mod chrome;
+mod composed;
 mod database_menu;
 mod edit;
 mod export;
@@ -70,14 +71,11 @@ use gpui::{
     App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding,
     Subscription, Task, Window, actions, div, prelude::*,
 };
-use relatitor_core::engine::RelateEngine;
 use relatitor_core::graph::GraphModel;
-use relatitor_core::session::Session;
 use relatitor_core::settings::{Guardrails, SettingsStore};
 use relatitor_core::shell::{
-    DatabaseId, DatabaseRef, DatabaseTab, INSPECTOR, Mode, OpenDatabase, OpenState, Rect,
-    RightPanel, Route, SIDEBAR, Scope, ShellLayout, WindowPlacement, Workspace, fit_panels,
-    open_session_with_limits,
+    DatabaseId, DatabaseTab, INSPECTOR, OpenDatabase, OpenState, Rect, RightPanel, Route, SIDEBAR,
+    Scope, ShellLayout, WindowPlacement, Workspace, fit_panels,
 };
 
 use crate::theme::ActiveTheme;
@@ -219,7 +217,7 @@ pub struct Shell {
     /// A commit outlives the Query result and the writer lease.
     receipts: std::collections::HashMap<DatabaseId, edit::review::committed::Receipt>,
     /// Composed graphs open as databases, with their temporary stores.
-    composed: std::collections::HashMap<DatabaseId, home::compose::Opened>,
+    composed: composed::ComposedGraphs,
     quit: Option<quit::Dialog>,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
@@ -361,128 +359,6 @@ impl Shell {
         self.route.workspace()
     }
 
-    /// Opens the store `database` names, read-only (ADR-0006), and shows it. It
-    /// shows as opening at once; the session opens off the UI thread. A store
-    /// that is already open is shown, not opened again; one that failed to open
-    /// is opened again in place, under the same id. This is how Retry, the open
-    /// dialog, a drop and the recents try a failed path again.
-    pub fn open_database(&mut self, database: DatabaseRef, cx: &mut Context<Self>) -> DatabaseId {
-        self.open_database_with(database, true, cx)
-    }
-
-    /// Opens `database` as [`open_database`](Self::open_database) does, and
-    /// records it in the recents only when `remember` is set.
-    pub(crate) fn open_database_with(
-        &mut self,
-        database: DatabaseRef,
-        remember: bool,
-        cx: &mut Context<Self>,
-    ) -> DatabaseId {
-        self.route.show_database();
-        cx.notify();
-        // A store that failed to open falls through: begin_open opens it again
-        // in place, under the same id.
-        if let Some(id) = self.route.workspace().find(database.path())
-            && !self
-                .route
-                .workspace()
-                .get(id)
-                .is_some_and(|db| db.state().is_failed())
-        {
-            self.route.workspace_mut().activate(id);
-            return id;
-        }
-        let id = self.route.workspace_mut().begin_open(database.clone());
-        let started = std::time::Instant::now();
-        self.snapshot_starts.insert(id, started);
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let active = this.update(cx, |shell, cx| {
-                    let active = shell.snapshot_starts.get(&id) == Some(&started);
-                    if active {
-                        cx.notify();
-                    }
-                    active
-                });
-                if !matches!(active, Ok(true)) {
-                    break;
-                }
-            }
-        })
-        .detach();
-        let path = database.path().to_path_buf();
-        let settings = self.persist.store.clone();
-        let opening =
-            cx.background_spawn(async move { Self::read_snapshot(&database, settings.as_ref()) });
-        cx.spawn(async move |this, cx| {
-            let (session, remembered) = opening.await;
-            let mut result = Some(session);
-            let handoff = this.update(cx, |this, cx| {
-                cx.notify();
-                let result = result.take()?;
-                this.snapshot_starts.remove(&id);
-                let unwanted = this.route.workspace_mut().finish_open(id, result);
-                let opened = this.route.workspace().get(id).map(|db| db.state());
-                if opened == Some(&OpenState::Open) {
-                    if remember {
-                        this.record_recent(path);
-                    }
-                    if let Some(remembered) = remembered {
-                        this.query.remember(id, remembered);
-                    }
-                }
-                unwanted
-            });
-            let unwanted = match handoff {
-                Ok(unwanted) => unwanted,
-                Err(_) => result.and_then(Result::ok),
-            };
-            if let Some(session) = unwanted {
-                // Dropping a session waits for its thread: not on the UI thread.
-                cx.background_spawn(async move { drop::<Session>(session) })
-                    .detach();
-            }
-        })
-        .detach();
-        id
-    }
-
-    /// Open on a worker. Fleet also uses this path so it can verify a
-    /// record against the actual snapshot before showing the database.
-    fn read_snapshot(
-        database: &DatabaseRef,
-        settings: Option<&SettingsStore>,
-    ) -> (
-        Result<Session, relatitor_core::session::SessionError>,
-        Option<relatitor_core::settings::DatabaseGuardrails>,
-    ) {
-        let defaults = settings.map(|s| s.load_app()).unwrap_or_default();
-        let default_safe_mode = defaults.default_guardrails.safe_mode;
-        let limits = defaults.default_limits;
-        // The pills chosen for this database (issues #276, #321), safe
-        // mode included; one not changed there follows the defaults.
-        let remembered = settings.and_then(|store| {
-            let identity = relatitor_core::query::history::store_identity(database);
-            store
-                .load_guardrails(&identity)
-                .inspect_err(|_| crate::log_file::notice("settings: saved guardrails not read"))
-                .ok()
-                .flatten()
-        });
-        let safe_mode = remembered
-            .and_then(|g| g.safe_mode)
-            .unwrap_or(default_safe_mode);
-        let session = open_session_with_limits(
-            &RelateEngine,
-            database,
-            Mode::ReadOnlySnapshot,
-            safe_mode,
-            limits,
-        );
-        (session, remembered)
-    }
-
     /// The guardrails a new Query tab starts with: the saved defaults, or the
     /// built-in ones when there is no settings store.
     pub(crate) fn default_guardrails(&self) -> Guardrails {
@@ -521,7 +397,7 @@ impl Shell {
         self.inspector.drop_for(id);
         self.similar.drop_for(id);
         // A composed graph's temporary store goes after its session.
-        let composed = self.composed.remove(&id);
+        let composed = self.composed.drop_for(id);
         let session = self.route.workspace_mut().begin_close(id);
         self.close_ontology_panel(id, cx);
         self.close_clarification_destination(id);

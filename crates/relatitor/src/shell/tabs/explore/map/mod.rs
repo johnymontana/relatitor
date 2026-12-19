@@ -395,7 +395,7 @@ fn dot_slot(shell: &Shell, id: DatabaseId, label: &str) -> u32 {
 /// The node the database has selected, when it is one.
 fn selected_node(shell: &Shell, id: DatabaseId) -> Option<String> {
     match shell.route.workspace().get(id)?.selection()? {
-        Selected::Node(node) => Some(node.clone()),
+        Selected::Node(node) => Some(node.to_string()),
         _ => None,
     }
 }
@@ -786,7 +786,7 @@ impl Shell {
             .is_some_and(|tab| tab.map.places().iter().any(|p| p.id == node))
             && let Some(db) = self.route.workspace_mut().get_mut(id)
         {
-            db.select(Some(Selected::Node(node)));
+            db.select(Some(Selected::Node(node.into())));
             cx.notify();
         }
     }

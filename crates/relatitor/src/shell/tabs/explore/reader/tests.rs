@@ -294,7 +294,10 @@ fn discarding_off_query_retires_the_preview_before_a_reader_merge(cx: &mut TestA
                     .is_none(),
                 "discard left a pending edge in the hidden Query graph"
             );
-            assert_eq!(db.selected_elements().items(), &[Selected::Node(kept)]);
+            assert_eq!(
+                db.selected_elements().items(),
+                &[Selected::Node(kept.into())]
+            );
             assert!(!s.edits.stage(id).unwrap().can_undo());
         });
         assert!(!drawn("reader-unlink", cx));

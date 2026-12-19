@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use super::layout::ShellLayout;
 use super::selection::SelectedElements;
 use super::workspace::{OpenDatabase, Workspace};
+use crate::edit::ElementId;
+use crate::edit::canvas::parse_id;
 use crate::graph::Selection as GraphSelection;
 
 /// What fills the window beside the rail.
@@ -245,13 +247,54 @@ impl DatabaseRef {
     }
 }
 
+/// A node's or relationship's id as the graph carries it, with the typed id
+/// it names when it is one: a stored element or a pending creation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ElementKey {
+    text: String,
+    id: Option<ElementId>,
+}
+
+impl ElementKey {
+    /// The stored or temporary element, or None for another graph's id.
+    pub fn id(&self) -> Option<ElementId> {
+        self.id
+    }
+}
+
+impl From<String> for ElementKey {
+    fn from(text: String) -> Self {
+        let id = parse_id(&text).ok();
+        Self { text, id }
+    }
+}
+
+impl From<&str> for ElementKey {
+    fn from(text: &str) -> Self {
+        text.to_owned().into()
+    }
+}
+
+impl std::ops::Deref for ElementKey {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl std::fmt::Display for ElementKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 /// What the inspector shows: one element of the database.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Selected {
     /// A node, by its element id.
-    Node(String),
+    Node(ElementKey),
     /// A relationship, by its element id.
-    Relationship(String),
+    Relationship(ElementKey),
     /// A node label.
     Label(String),
     /// A relationship type.
@@ -265,12 +308,12 @@ impl Selected {
         selection
             .nodes
             .first()
-            .map(|id| Selected::Node(id.clone()))
+            .map(|id| Selected::Node(id.as_str().into()))
             .or_else(|| {
                 selection
                     .relationships
                     .first()
-                    .map(|id| Selected::Relationship(id.clone()))
+                    .map(|id| Selected::Relationship(id.as_str().into()))
             })
     }
 
@@ -287,10 +330,8 @@ impl Selected {
     /// The element's id or name.
     pub fn key(&self) -> &str {
         match self {
-            Selected::Node(key)
-            | Selected::Relationship(key)
-            | Selected::Label(key)
-            | Selected::RelationshipType(key) => key,
+            Selected::Node(key) | Selected::Relationship(key) => key,
+            Selected::Label(name) | Selected::RelationshipType(name) => name,
         }
     }
 }
