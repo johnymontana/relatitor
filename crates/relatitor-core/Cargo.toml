@@ -62,6 +62,9 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 # Provider HTTPS requests run on a background thread with a bounded lifetime.
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["rt", "time"] }
+# Read the file URLs Finder sends to open a document. Already in the tree
+# through reqwest, so it adds no crate.
+url = "2"
 
 # The guard that ends a `relate` child when the app dies, and the clean stop by a
 # system call (issue #358, ADR-0046). Unix: the parent-death signal on Linux, the

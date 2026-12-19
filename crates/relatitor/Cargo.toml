@@ -86,6 +86,9 @@ resvg = { version = "=0.49.0", default-features = false }
 # relationships, which no fixture has). The same pinned engine as
 # relatitor-core, already in Cargo.lock; it moves with it (ADR-0045).
 relate = "=1.6.0"
+# Builds the file URLs Finder would send, for the Finder tests. Already in the
+# tree through GPUI and relatitor-core.
+url = "2"
 
 # Reads the NVL version from web/package.json for the About section.
 [build-dependencies]

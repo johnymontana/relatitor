@@ -17,6 +17,7 @@ use relatitor_core::shell::{
     MIN_WINDOW, Rect, ShellLayout, WindowPlacement, default_size, initial_placement,
 };
 
+use crate::open_requests::OpenRequests;
 use crate::shell::{self, Shell, SurfacePolicy};
 use crate::theme;
 
@@ -123,8 +124,8 @@ pub fn quit(_: &crate::Quit, cx: &mut App) {
 }
 
 /// Opens the main window, and in it the stores at `paths` (from the command
-/// line), read-only.
-pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {
+/// line) and those the system asks for later (`requests`), read-only.
+pub fn open_main_window(paths: Vec<PathBuf>, requests: OpenRequests, cx: &mut App) {
     cx.bind_keys(shell::key_bindings());
     let (store, layout) = saved_layout(cx);
     let options = window_options(opening_bounds(layout.window.as_ref(), cx));
@@ -137,6 +138,7 @@ pub fn open_main_window(paths: Vec<PathBuf>, cx: &mut App) {
             shell.hold(appearance);
             shell.load_recents(cx);
             shell.open_paths(paths, cx);
+            requests.listen(window, cx);
             #[cfg(debug_assertions)]
             if let Ok(start) = std::env::var(START_VAR) {
                 shell.start_from(&start, window, cx);

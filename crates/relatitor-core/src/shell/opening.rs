@@ -8,10 +8,19 @@
 //! error. Whether a folder really is a store is for the engine to say when it
 //! opens it.
 //!
+//! A document the system asks the app to open (a Finder double-click or Open
+//! With) is held to a narrower rule, [`is_document_store`]: only a `.rl` file.
+//! The system sends it as a URL, read by [`document_store`].
+//!
 //! Nothing here opens a store or reads one: deciding needs only whether a path is
 //! a folder (ADR-0037).
 
 use std::path::{Path, PathBuf};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod document_url;
+#[cfg(not(target_arch = "wasm32"))]
+pub use document_url::{DocumentRefusal, document_store};
 
 /// The extension of a single-file store.
 pub const STORE_FILE_EXTENSION: &str = "rl";
@@ -29,8 +38,17 @@ pub fn store_candidates(
         .partition(|path| is_dir(path) || is_store_file(path))
 }
 
+/// Whether `path`, a document the system asks the app to open (a Finder
+/// double-click or Open With), is a store to open. The app registers only the
+/// single-file `.rl` type, so unlike [`store_candidates`] a folder is not one,
+/// even one whose name ends in `.rl`. Nor is a path holding a NUL byte, which
+/// no file can have. `is_dir` is as for [`store_candidates`].
+pub fn is_document_store(path: &Path, is_dir: impl Fn(&Path) -> bool) -> bool {
+    is_store_file(path) && !path.as_os_str().as_encoded_bytes().contains(&0) && !is_dir(path)
+}
+
 /// Whether `path` names a single-file store: it ends in `.rl`, in any case.
-fn is_store_file(path: &Path) -> bool {
+pub fn is_store_file(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case(STORE_FILE_EXTENSION))
 }
@@ -85,6 +103,26 @@ mod tests {
     fn nothing_given_gives_nothing() {
         let (open, rejected) = store_candidates(&[], |_| true);
         assert!(open.is_empty() && rejected.is_empty());
+    }
+
+    #[test]
+    fn a_document_store_is_a_rl_file_and_never_a_folder() {
+        let folder = Path::new("/data/folder.rl");
+        let is_dir = |p: &Path| p == folder;
+        for store in ["/data/movies.rl", "/data/LOUD.RL", "/data/Café #1 + 50%.rl"] {
+            assert!(is_document_store(Path::new(store), is_dir), "{store}");
+        }
+        for refused in [
+            "/data/folder.rl",
+            "/data/photo.png",
+            "/data/movies",
+            "/data/bad\0.rl",
+        ] {
+            assert!(!is_document_store(Path::new(refused), is_dir), "{refused}");
+        }
+        // The folder a drop or the open dialog would accept.
+        let (open, _) = store_candidates(&[folder.to_path_buf()], is_dir);
+        assert_eq!(open, [folder]);
     }
 
     #[test]

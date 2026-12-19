@@ -56,6 +56,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 - A folder of Markdown notes or a committed vault ontology opens as a graph. An unbootstrapped vault stays read-only in memory. On every tab, Why read-only? explains the restriction and opens Back up and convert for a separate editable copy (#715). Fleet shows whether the vault is bootstrapped, and the inspector displays each note’s full body (#84).
 - A Relate database opens read-only, as a snapshot: by the open dialog (⌘O, or the Open… button on the home screen), by dropping a folder or a `.rl` file on the window, from a path on the command line, and from the recents on the home screen (#17).
+- The macOS bundle built from source also opens `.rl` files [from Finder](docs/design/finder-open-rl/design.md) by double-click or **Open With**. Reopening a file activates its existing session and keeps staged edits. The published 0.3.0 and 0.3.1 alphas predate this support.
 - Opening a snapshot shows elapsed time. Cancel closes the pending tab and discards a late result. A long name leaves the mode visible (#565, #578).
 - Recents are kept in the settings store; those whose path is gone are dropped when the list loads.
 - Edit in the header takes the writer lease for one open database, with an offer to release it after 15 idle minutes. Leave edit mode returns to the previous reader. Ordinary queries remain read-only (#66).
@@ -252,6 +253,7 @@ crates/
     src/popup_probe.rs    the popup spike, kept as a debug mode (--popup-probe)
     src/settings_dir.rs   the settings folder for the run (--settings-dir, RELATITOR_SETTINGS_DIR)
     src/log_file.rs       the log file in the settings folder: notices and panic locations
+    src/open_requests.rs  stores the system asks the running app to open; src/finder.rs decodes Finder's (macOS)
     src/services.rs       the secret store and the relate CLI check, as globals of the main window (RELATITOR_SECRETS)
     examples/app_icon.rs  renders the app icon into a macOS iconset, for the bundle
     web/                  the graph surface page: NVL, bridge.ts, the schema test
