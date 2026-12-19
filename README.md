@@ -19,6 +19,8 @@ Download [`Relatitor-0.3.1-macos-arm64.zip`](https://github.com/johnymontana/rel
 - **Starting with an empty Fleet?** Choose **Try the 2.4 example** to [resolve a conflict between three agents](docs/tour.md#search-agent-contexts) in temporary databases. You can also [open this repository’s Markdown notes](docs/tour.md#markdown-vaults). Both work without a key.
 - **Already have data?** Drop a Relate folder or `.rl` file on the window. It opens as a read-only snapshot. Pick a label in [Overview](docs/tour.md#overview) or press ⌘K to search for a node, saved query or action.
 
+**Opening files from Finder.** In a [macOS bundle built from this source](docs/release.md#building-one-locally), double-click a `.rl` file if Relatitor is your default, or choose **Open With → Relatitor**. To [change the default](https://support.apple.com/guide/mac-help/mh35597/mac) for all `.rl` files, choose **Get Info → Open with**, select Relatitor and click **Change All**. The [Finder test checklist](docs/release.md#testing-finder-opening) covers launch and reopening. In the published 0.3.1 alpha, use **Open…** or drop the file on the window.
+
 ## Follow a story through the graph
 
 Five *New York Times* Climate articles share a link to California. Select the yellow California node and the inspector finds **818 incoming links** in the archive. You can follow one to a story outside the current result.

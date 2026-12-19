@@ -6,7 +6,7 @@
 #
 # Writes dist/Relatitor.app and dist/Relatitor-<version>-macos-<arch>.zip. Needs
 # macOS, the Rust toolchain from rust-toolchain.toml, and Node and npm (for the
-# graph surface web bundle only).
+# graph surface web bundle and the Info.plist check).
 #
 # Steps: build the web bundle, build the release binary, render the app icon from
 # assets/brand/relate-app-icon.svg (only scaled, ADR-0044), assemble the bundle,

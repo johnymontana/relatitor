@@ -24,7 +24,9 @@ pub use layout::{
     initial_placement,
 };
 pub use notices::{NoticeId, SessionNotices};
-pub use opening::{STORE_FILE_EXTENSION, absolute, store_candidates};
+#[cfg(not(target_arch = "wasm32"))]
+pub use opening::{DocumentRefusal, document_store};
+pub use opening::{STORE_FILE_EXTENSION, absolute, is_document_store, store_candidates};
 pub use quit::{QuitCheck, check_quit};
 pub use route::{
     DatabaseRef, DatabaseTab, Milestone, Mode, Panels, RightPanel, Route, Scope, Selected,

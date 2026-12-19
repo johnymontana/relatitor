@@ -27,6 +27,19 @@ scripts/package-macos.sh
 
 Without the signing variables below it signs the bundle ad-hoc. That build runs on the machine that built it. On another Mac, Gatekeeper blocks a downloaded ad-hoc build the first time: try to open it, then choose Open Anyway in System Settings, Privacy & Security (on macOS 14 and earlier, right-click the app and choose Open).
 
+## Testing Finder opening
+
+The bundle built from this checkout registers `.rl` files as **Relate Database**. The published 0.3.0 and 0.3.1 alphas predate this change. Use **Open…** or drop files on its window. Folder stores and Markdown vaults still open those ways in both builds.
+
+Run `bash packaging/macos/test-bundle.sh` on macOS to check the rendered plist and the launch and cleanup logic with a stub executable. The release check starts the binary directly. Test Finder delivery separately with the installed bundle.
+
+Use a disposable macOS account with an empty `~/Library/Application Support/Relatitor/` as its temporary settings folder. Copy [fixtures](../fixtures/README.md) such as `basic.rl` and `typed.rl` to a temporary folder. Repeat in light and dark appearances and record the macOS version and **Settings → About → Build**.
+
+1. **Open With.** If another app is the default for `.rl`, verify it remains selected after installing and launching the new bundle. Control-click a copy and choose **Open With → Relatitor** to open it once. Check the default again. If Relatitor isn’t the default, choose **Get Info → Open with**, select Relatitor and click **Change All** in the test account only.
+2. **App quit.** Quit Relatitor and double-click `basic.rl`. Check for one window showing that database on **Overview** with **Read-only · snapshot**.
+3. **App running.** Choose **Edit** and stage a change on the copy without committing. Hide Relatitor, then double-click `typed.rl`. The same window should come forward with the second database on Overview as a read-only snapshot. Minimise it and reopen `basic.rl`. Check that the window returns, both databases are available and the first retains its tab and staged change. Discard the change.
+4. **Several files.** Select several fresh copies including `Café #1 + 50%.RL` and use **Open With → Relatitor**. Check each appears once in the database menu. Also check a plain launch, ⌘O, drag and drop, and a path passed directly to the executable.
+
 ## Testing an alpha on another Mac
 
 [Download Relatitor 0.3.0 Alpha for Apple silicon](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) (ZIP, macOS 11 or later). The [published release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0) include the build commit and SHA-256 checksum. The [Fleet walkthrough](tour.md#search-agent-contexts) shows how to try the new agent context features.
@@ -50,7 +63,7 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 `.github/workflows/release.yml` has two jobs.
 
-- **macOS app bundle** runs the script on a macOS runner. Before uploading the zip as the `relatitor-macos` artifact, it checks the finished bundle with `bash packaging/macos/check-bundle.sh dist/Relatitor.app --launch` (#200). This verifies the signature and system libraries, starts the packaged executable with a temporary settings folder and fails if it exits within five seconds. The check stops the app and removes the folder. The job runs on every trigger and can only read the repository.
+- **macOS app bundle** runs the script on a macOS runner. Before uploading the zip as the `relatitor-macos` artifact, it checks the finished bundle with `bash packaging/macos/check-bundle.sh dist/Relatitor.app --launch` (#200). This verifies the signature, system libraries and Finder declaration in `Contents/Info.plist`, starts the packaged executable with a temporary settings folder and fails if it exits within five seconds. The check stops the app and removes the folder. The job runs on every trigger and can only read the repository.
 - **Draft release** runs only on a pushed tag `v*`, after the first job succeeds. It downloads the `relatitor-macos` artifact and creates a draft GitHub Release for the tag, with the zip attached and `.github/release-notes-template.md` as its text. When the version is below 1.0.0, or has a pre-release suffix (a `-`, as in `1.2.0-rc.1`), the release is a draft pre-release. It is the only job that can write to the repository's contents; the workflow's default is read-only. A draft is seen only by people with write access to the repository, and nothing is published until the owner presses Publish.
 
 The workflow runs:
@@ -101,4 +114,4 @@ The app saves its notices in `relatitor.log` in the settings folder, so a tester
 
 ## Not covered
 
-Auto-update, a DMG, a universal (Apple silicon and Intel) binary, opening `.rl` files from Finder, Linux packages and Windows packaging (issue #135).
+Auto-update, a DMG, a universal (Apple silicon and Intel) binary, Linux packages and Windows packaging (issue #135).

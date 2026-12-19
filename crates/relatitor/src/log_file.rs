@@ -355,6 +355,7 @@ mod tests {
     /// is added here after the same review.
     const REVIEWED_CALLERS: [&str; 13] = [
         "device_zone.rs",
+        "finder.rs",
         "services.rs",
         "settings_dir.rs",
         "shell/home/compose.rs",
