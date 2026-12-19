@@ -30,6 +30,83 @@ use crate::result::Date;
 use crate::serve::{ServeMode, Surface};
 use crate::settings::{Lens, ThemeChoice};
 
+/// Words that take no value, read and printed through one table.
+const SIMPLE_WORDS: &[(&str, StartWord)] = &[
+    ("fleet", StartWord::Fleet),
+    ("settings", StartWord::Settings),
+    ("ask-panel", StartWord::AskPanel),
+    ("palette", StartWord::PaletteCheck),
+    ("open-palette", StartWord::OpenPalette),
+    ("sample", StartWord::Sample),
+    ("style", StartWord::Style),
+    ("expand", StartWord::Expand),
+    ("pin", StartWord::Pin),
+    ("viewport", StartWord::Viewport),
+    ("save-field", StartWord::SaveField),
+    ("about", StartWord::About),
+    ("shortcuts", StartWord::Shortcuts),
+    ("live", StartWord::Live),
+    ("compose-demo", StartWord::ComposeDemo),
+    ("database-menu", StartWord::DatabaseMenu),
+    ("similar", StartWord::Similar),
+    ("serve-start", StartWord::ServeStart(ServeMode::ReadOnly)),
+    ("serve-stop", StartWord::ServeStop),
+    ("show-cypher", StartWord::ShowCypher),
+    ("inspector-open-query", StartWord::InspectorOpenQuery),
+    ("time-gap", StartWord::TimeGap),
+    ("date-picker", StartWord::DatePicker),
+    ("map-clear-area", StartWord::MapClearArea),
+    ("explore-add", StartWord::ExploreAddMenu),
+];
+
+const VIEWS: &[(&str, StartView)] = &[
+    ("graph", StartView::Graph),
+    ("table", StartView::Table),
+    ("plan", StartView::Plan),
+    ("raw", StartView::Raw),
+];
+
+const THEMES: &[(&str, ThemeChoice)] = &[
+    ("dark", ThemeChoice::Dark),
+    ("light", ThemeChoice::Light),
+    ("auto", ThemeChoice::Auto),
+];
+
+const LAYOUTS: &[(&str, StartLayout)] = &[
+    ("force", StartLayout::Force),
+    ("hierarchy", StartLayout::Hierarchy),
+    ("rerun", StartLayout::Rerun),
+];
+
+const POPOVERS: &[(&str, StartPopover)] = &[
+    ("namespace", StartPopover::Namespace),
+    ("timeout", StartPopover::Timeout),
+    ("safe-mode", StartPopover::SafeMode),
+    ("rows", StartPopover::RowLimit),
+];
+
+const MAP_TOOLS: &[(&str, StartMapTool)] = &[
+    ("select", StartMapTool::Select),
+    ("box", StartMapTool::Box),
+    ("circle", StartMapTool::Circle),
+];
+
+/// The table entry whose word is `value`, in any case.
+fn from_table<T: Copy>(table: &[(&str, T)], value: &str) -> Option<T> {
+    table
+        .iter()
+        .find(|(word, _)| word.eq_ignore_ascii_case(value))
+        .map(|(_, item)| *item)
+}
+
+/// The word of `item` in its table.
+fn table_word<T: Copy + PartialEq>(table: &[(&'static str, T)], item: T) -> &'static str {
+    table
+        .iter()
+        .find(|(_, candidate)| *candidate == item)
+        .map_or("", |(word, _)| word)
+}
+
 /// The longest `wait:` a start word may ask for.
 pub const MAX_START_WAIT: Duration = Duration::from_secs(60);
 
@@ -259,6 +336,32 @@ pub enum StartWord {
     },
 }
 
+impl StartWord {
+    /// True for the words that act on the Query tab of the database showing,
+    /// which is made when the tab is first drawn.
+    pub fn needs_query_tab(&self) -> bool {
+        matches!(
+            self,
+            Self::View(_)
+                | Self::Select(_)
+                | Self::Style
+                | Self::ColourBy { .. }
+                | Self::Expand
+                | Self::Hide(_)
+                | Self::Layout(_)
+                | Self::Pin
+                | Self::SaveQuery(_)
+                | Self::SaveField
+                | Self::LibraryCopy(_)
+                | Self::LibraryRun(_)
+                | Self::RowMenu { .. }
+                | Self::Popover(_)
+                | Self::SafeMode(_)
+                | Self::Param { .. }
+        )
+    }
+}
+
 /// A Map lens tool a start word picks (issue #50).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartMapTool {
@@ -270,11 +373,7 @@ pub enum StartMapTool {
 impl StartMapTool {
     /// The tool's word: `select`, `box` or `circle`.
     pub fn word(self) -> &'static str {
-        match self {
-            Self::Select => "select",
-            Self::Box => "box",
-            Self::Circle => "circle",
-        }
+        table_word(MAP_TOOLS, self)
     }
 }
 
@@ -425,37 +524,16 @@ fn statement_end(text: &str) -> usize {
 /// One word that is not a statement.
 fn parse_word(word: &str) -> Result<StartWord, String> {
     let lower = word.to_ascii_lowercase();
-    let simple = match lower.as_str() {
-        "fleet" => Some(StartWord::Fleet),
-        "settings" => Some(StartWord::Settings),
-        "ask-panel" => Some(StartWord::AskPanel),
-        "palette" => Some(StartWord::PaletteCheck),
-        "open-palette" => Some(StartWord::OpenPalette),
-        "sample" => Some(StartWord::Sample),
-        "style" => Some(StartWord::Style),
-        "expand" => Some(StartWord::Expand),
-        "pin" => Some(StartWord::Pin),
-        "viewport" => Some(StartWord::Viewport),
-        "save-field" => Some(StartWord::SaveField),
-        "about" => Some(StartWord::About),
-        "shortcuts" => Some(StartWord::Shortcuts),
-        "live" => Some(StartWord::Live),
-        "compose-demo" => Some(StartWord::ComposeDemo),
-        "database-menu" => Some(StartWord::DatabaseMenu),
-        "similar" => Some(StartWord::Similar),
-        "serve-start" => Some(StartWord::ServeStart(ServeMode::ReadOnly)),
-        "serve-stop" => Some(StartWord::ServeStop),
-        "show-cypher" => Some(StartWord::ShowCypher),
-        "inspector-open-query" => Some(StartWord::InspectorOpenQuery),
-        "time-gap" => Some(StartWord::TimeGap),
-        "date-picker" => Some(StartWord::DatePicker),
-        "map-clear-area" => Some(StartWord::MapClearArea),
-        "explore-add" => Some(StartWord::ExploreAddMenu),
-        other => DatabaseTab::ALL
-            .into_iter()
-            .find(|tab| tab.title().eq_ignore_ascii_case(other))
-            .map(StartWord::Tab),
-    };
+    let simple = SIMPLE_WORDS
+        .iter()
+        .find(|(name, _)| *name == lower)
+        .map(|(_, word)| word.clone())
+        .or_else(|| {
+            DatabaseTab::ALL
+                .into_iter()
+                .find(|tab| tab.title().eq_ignore_ascii_case(&lower))
+                .map(StartWord::Tab)
+        });
     if let Some(simple) = simple {
         return Ok(simple);
     }
@@ -466,13 +544,9 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
     match keyword.trim().to_ascii_lowercase().as_str() {
         "open" => non_empty(value, "the path is empty").map(|p| StartWord::Open(PathBuf::from(p))),
         "search" => non_empty(value, "the text is empty").map(|t| StartWord::Search(t.to_owned())),
-        "view" => match value.to_ascii_lowercase().as_str() {
-            "graph" => Ok(StartWord::View(StartView::Graph)),
-            "table" => Ok(StartWord::View(StartView::Table)),
-            "plan" => Ok(StartWord::View(StartView::Plan)),
-            "raw" => Ok(StartWord::View(StartView::Raw)),
-            _ => Err("the view is not graph, table, plan or raw".to_owned()),
-        },
+        "view" => from_table(VIEWS, value)
+            .map(StartWord::View)
+            .ok_or_else(|| "the view is not graph, table, plan or raw".to_owned()),
         "select" => parse_select(value).map(StartWord::Select),
         "select-many" => value
             .parse::<usize>()
@@ -489,28 +563,18 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             non_empty(value, "the name is empty").map(|n| StartWord::LibraryRun(n.to_owned()))
         }
         "row-menu" => parse_row_menu(value),
-        "popover" => match value.to_ascii_lowercase().as_str() {
-            "namespace" => Ok(StartWord::Popover(StartPopover::Namespace)),
-            "timeout" => Ok(StartWord::Popover(StartPopover::Timeout)),
-            "safe-mode" => Ok(StartWord::Popover(StartPopover::SafeMode)),
-            "rows" => Ok(StartWord::Popover(StartPopover::RowLimit)),
-            _ => Err("the popover is not namespace, timeout, safe-mode or rows".to_owned()),
-        },
-        "theme" => match value.to_ascii_lowercase().as_str() {
-            "dark" => Ok(StartWord::Theme(ThemeChoice::Dark)),
-            "light" => Ok(StartWord::Theme(ThemeChoice::Light)),
-            "auto" => Ok(StartWord::Theme(ThemeChoice::Auto)),
-            _ => Err("the theme is not dark, light or auto".to_owned()),
-        },
+        "popover" => from_table(POPOVERS, value)
+            .map(StartWord::Popover)
+            .ok_or_else(|| "the popover is not namespace, timeout, safe-mode or rows".to_owned()),
+        "theme" => from_table(THEMES, value)
+            .map(StartWord::Theme)
+            .ok_or_else(|| "the theme is not dark, light or auto".to_owned()),
         "wait" => parse_wait(value).map(StartWord::Wait),
         "scroll" => non_empty(value, "the panel is empty")
             .map(|p| StartWord::Scroll(p.to_ascii_lowercase())),
-        "layout" => match value.to_ascii_lowercase().as_str() {
-            "force" => Ok(StartWord::Layout(StartLayout::Force)),
-            "hierarchy" => Ok(StartWord::Layout(StartLayout::Hierarchy)),
-            "rerun" => Ok(StartWord::Layout(StartLayout::Rerun)),
-            _ => Err("the layout is not force, hierarchy or rerun".to_owned()),
-        },
+        "layout" => from_table(LAYOUTS, value)
+            .map(StartWord::Layout)
+            .ok_or_else(|| "the layout is not force, hierarchy or rerun".to_owned()),
         "zoom" => parse_zoom(value).map(StartWord::Zoom),
         "safe-mode" => match value.to_ascii_lowercase().as_str() {
             "on" => Ok(StartWord::SafeMode(true)),
@@ -568,12 +632,9 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
             .map(StartWord::SearchHit)
             .map_err(|_| "search-hit needs a hit number from 0: search-hit:<n>".to_owned()),
         "date-pick" => parse_date_pick(value),
-        "map-tool" => match value.to_ascii_lowercase().as_str() {
-            "select" => Ok(StartWord::MapTool(StartMapTool::Select)),
-            "box" => Ok(StartWord::MapTool(StartMapTool::Box)),
-            "circle" => Ok(StartWord::MapTool(StartMapTool::Circle)),
-            _ => Err("map-tool takes select, box or circle".to_owned()),
-        },
+        "map-tool" => from_table(MAP_TOOLS, value)
+            .map(StartWord::MapTool)
+            .ok_or_else(|| "map-tool takes select, box or circle".to_owned()),
         "map-box" => match numbers::<4>(value) {
             Some([west, south, east, north]) => Ok(StartWord::MapBox {
                 west,
@@ -817,16 +878,13 @@ fn parse_wait(value: &str) -> Result<Duration, String> {
 
 impl fmt::Display for StartWord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some((word, _)) = SIMPLE_WORDS.iter().find(|(_, simple)| simple == self) {
+            return f.write_str(word);
+        }
         match self {
             Self::Tab(tab) => write!(f, "{}", tab.title().to_ascii_lowercase()),
-            Self::Fleet => f.write_str("fleet"),
-            Self::Settings => f.write_str("settings"),
-            Self::AskPanel => f.write_str("ask-panel"),
-            Self::PaletteCheck => f.write_str("palette"),
-            Self::OpenPalette => f.write_str("open-palette"),
             Self::Search(text) => write!(f, "search:{text}"),
             Self::Open(path) => write!(f, "open:{}", path.display()),
-            Self::Sample => f.write_str("sample"),
             Self::Run { kind, statement } => {
                 let keyword = match kind {
                     RunKind::Run => "run",
@@ -835,58 +893,34 @@ impl fmt::Display for StartWord {
                 };
                 write!(f, "{keyword}:{statement};")
             }
-            Self::View(view) => write!(f, "view:{}", format!("{view:?}").to_ascii_lowercase()),
+            Self::View(view) => write!(f, "view:{}", table_word(VIEWS, *view)),
             Self::Select(StartSelect::Node(n)) => write!(f, "select:node:{n}"),
             Self::Select(StartSelect::Relationship(n)) => write!(f, "select:rel:{n}"),
             Self::Select(StartSelect::Label(label)) => write!(f, "select:label:{label}"),
             Self::Select(StartSelect::Type(rel_type)) => write!(f, "select:type:{rel_type}"),
             Self::SelectMany(n) => write!(f, "select-many:{n}"),
-            Self::Style => f.write_str("style"),
             Self::ColourBy { label, property } => write!(f, "colour-by:{label}:{property}"),
             Self::SchemaProfile { label, property } => {
                 write!(f, "schema-profile:{label}:{property}")
             }
-            Self::Expand => f.write_str("expand"),
             Self::Hide(label) => write!(f, "hide:{label}"),
-            Self::Layout(layout) => f.write_str(match layout {
-                StartLayout::Force => "layout:force",
-                StartLayout::Hierarchy => "layout:hierarchy",
-                StartLayout::Rerun => "layout:rerun",
-            }),
+            Self::Layout(layout) => write!(f, "layout:{}", table_word(LAYOUTS, *layout)),
             Self::Zoom(scale) => write!(f, "zoom:{scale}"),
-            Self::Viewport => f.write_str("viewport"),
-            Self::Pin => f.write_str("pin"),
             Self::SaveQuery(name) => write!(f, "save:{name}"),
-            Self::SaveField => f.write_str("save-field"),
             Self::LibraryCopy(name) => write!(f, "library-copy:{name}"),
             Self::LibraryRun(name) => write!(f, "library-run:{name}"),
             Self::RowMenu { library, index } => {
                 let list = if *library { "library" } else { "saved" };
                 write!(f, "row-menu:{list}:{index}")
             }
-            Self::Popover(which) => f.write_str(match which {
-                StartPopover::Namespace => "popover:namespace",
-                StartPopover::Timeout => "popover:timeout",
-                StartPopover::SafeMode => "popover:safe-mode",
-                StartPopover::RowLimit => "popover:rows",
-            }),
+            Self::Popover(which) => write!(f, "popover:{}", table_word(POPOVERS, *which)),
             Self::SafeMode(on) => f.write_str(if *on { "safe-mode:on" } else { "safe-mode:off" }),
-            Self::About => f.write_str("about"),
-            Self::Shortcuts => f.write_str("shortcuts"),
-            Self::Live => f.write_str("live"),
-            Self::ComposeDemo => f.write_str("compose-demo"),
-            Self::DatabaseMenu => f.write_str("database-menu"),
-            Self::Theme(choice) => {
-                write!(f, "theme:{}", format!("{choice:?}").to_ascii_lowercase())
-            }
+            Self::Theme(choice) => write!(f, "theme:{}", table_word(THEMES, *choice)),
             Self::Wait(wait) => write!(f, "wait:{}", wait.as_secs_f64()),
             Self::Scroll(panel) => write!(f, "scroll:{panel}"),
             Self::Backup(path) => write!(f, "backup:{}", path.display()),
             Self::ServePort { surface, port } => write!(f, "serve:{}:{port}", surface.word()),
-            Self::ServeStart(ServeMode::ReadOnly) => f.write_str("serve-start"),
-            Self::ServeStart(ServeMode::ReadWrite) => f.write_str("serve-start:read-write"),
-            Self::ServeStop => f.write_str("serve-stop"),
-            Self::Similar => f.write_str("similar"),
+            Self::ServeStart(_) => f.write_str("serve-start:read-write"),
             Self::Lens(lens) => write!(f, "lens:{}", lens_word(*lens)),
             Self::LensSelect(n) => write!(f, "lens-select:{n}"),
             Self::FilterLabel(label) => write!(f, "filter-label:{label}"),
@@ -896,13 +930,9 @@ impl fmt::Display for StartWord {
             Self::TimeGrain(grain) => write!(f, "time-grain:{}", grain.word()),
             Self::TimeSelect { from, to } if from == to => write!(f, "time-select:{from}"),
             Self::TimeSelect { from, to } => write!(f, "time-select:{from}:{to}"),
-            Self::ShowCypher => f.write_str("show-cypher"),
             Self::MapProperty { label, property } => write!(f, "map-property:{label}.{property}"),
             Self::MapSelect(at) => write!(f, "map-select:{at}"),
-            Self::InspectorOpenQuery => f.write_str("inspector-open-query"),
             Self::SearchHit(n) => write!(f, "search-hit:{n}"),
-            Self::TimeGap => f.write_str("time-gap"),
-            Self::DatePicker => f.write_str("date-picker"),
             Self::DatePick { mode, from, to } if from == to => {
                 write!(f, "date-pick:{}:{from}", mode.word())
             }
@@ -921,7 +951,6 @@ impl fmt::Display for StartWord {
                 latitude,
                 metres,
             } => write!(f, "map-circle:{longitude}:{latitude}:{metres}"),
-            Self::MapClearArea => f.write_str("map-clear-area"),
             Self::MapLines(at) => write!(f, "map-lines:{at}"),
             Self::Param { name, kind, text } => {
                 write!(
@@ -930,7 +959,6 @@ impl fmt::Display for StartWord {
                     kind.title().to_ascii_lowercase()
                 )
             }
-            Self::ExploreAddMenu => f.write_str("explore-add"),
             Self::ExploreAdd {
                 equals,
                 property,
@@ -940,6 +968,7 @@ impl fmt::Display for StartWord {
                 "explore-add:{}:{property}:{value}",
                 if *equals { "equals" } else { "text" }
             ),
+            _ => unreachable!("words without a value print from SIMPLE_WORDS"),
         }
     }
 }

@@ -1138,3 +1138,27 @@ fn select_many_reads_and_prints_a_node_count() {
         );
     }
 }
+
+#[test]
+fn every_word_round_trips_through_format_and_parse() {
+    use crate::settings::Lens;
+    let mut all = vec![
+        StartWord::ServeStart(ServeMode::ReadWrite),
+        StartWord::Theme(ThemeChoice::Auto),
+        StartWord::Zoom(1.5),
+        StartWord::Wait(Duration::from_secs(2)),
+        StartWord::Lens(Lens::Map),
+        StartWord::Open(PathBuf::from("/a.rl")),
+        run("MATCH (n) RETURN n"),
+    ];
+    all.extend(SIMPLE_WORDS.iter().map(|(_, word)| word.clone()));
+    all.extend(DatabaseTab::ALL.map(StartWord::Tab));
+    all.extend(VIEWS.iter().map(|(_, v)| StartWord::View(*v)));
+    all.extend(THEMES.iter().map(|(_, t)| StartWord::Theme(*t)));
+    all.extend(LAYOUTS.iter().map(|(_, l)| StartWord::Layout(*l)));
+    all.extend(POPOVERS.iter().map(|(_, p)| StartWord::Popover(*p)));
+    all.extend(MAP_TOOLS.iter().map(|(_, t)| StartWord::MapTool(*t)));
+    for word in all {
+        assert_eq!(words(&word.to_string()), vec![word.clone()], "{word}");
+    }
+}

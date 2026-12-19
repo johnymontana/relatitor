@@ -173,25 +173,7 @@ async fn run_word(
 ) -> Outcome {
     // Words that need the Query tab of the database showing wait for it: it is
     // made when the tab is first drawn.
-    let needs_query_tab = matches!(
-        word,
-        StartWord::View(_)
-            | StartWord::Select(_)
-            | StartWord::Style
-            | StartWord::ColourBy { .. }
-            | StartWord::Expand
-            | StartWord::Hide(_)
-            | StartWord::Layout(_)
-            | StartWord::Pin
-            | StartWord::SaveQuery(_)
-            | StartWord::SaveField
-            | StartWord::LibraryCopy(_)
-            | StartWord::LibraryRun(_)
-            | StartWord::RowMenu { .. }
-            | StartWord::Popover(_)
-            | StartWord::SafeMode(_)
-            | StartWord::Param { .. }
-    );
+    let needs_query_tab = word.needs_query_tab();
     if needs_query_tab {
         let ready = until(this, cx, |shell, _, _| {
             // Nothing showing: stop waiting, the step says so below.
