@@ -24,6 +24,7 @@ use crate::catalog::CatalogState;
 use crate::engine::Engine;
 use crate::explore::ExploreState;
 use crate::graph::GraphModel;
+use crate::graph::provenance;
 use crate::query::{QueryFailure, QueryResult};
 use crate::session::{LimitChoices, Location, OpenConfig, Session, SessionError, SessionKind};
 use crate::settings::{DatabasePreferences, LabelColours, Lens};
@@ -99,6 +100,9 @@ pub struct OpenDatabase {
     ontology_graph: GraphModel,
     /// What the Overview read of this store (issue #18).
     catalog: CatalogState,
+    /// Whether the catalog names a composed graph's properties, decided
+    /// when the catalog is set.
+    composed: bool,
     /// This store's saved preferences: label colours and graph style (issue #30).
     preferences: PreferencesState,
     /// What the Explore tab keeps: the type profile (issue #40).
@@ -123,6 +127,7 @@ impl OpenDatabase {
             explore_graph: GraphModel::new(),
             ontology_graph: GraphModel::new(),
             catalog: CatalogState::NotRead,
+            composed: false,
             preferences: PreferencesState::NotLoaded,
             explore: ExploreState::new(),
         }
@@ -270,7 +275,28 @@ impl OpenDatabase {
     }
 
     pub fn set_catalog(&mut self, state: CatalogState) {
+        self.composed = state.catalog().is_some_and(|catalog| {
+            provenance::is_composed(
+                catalog
+                    .labels
+                    .iter()
+                    .flat_map(|l| &l.properties)
+                    .chain(
+                        catalog
+                            .relationship_types
+                            .iter()
+                            .flat_map(|t| &t.properties),
+                    )
+                    .map(|p| p.name.as_str()),
+            )
+        });
         self.catalog = state;
+    }
+
+    /// Whether this store is a composed graph, by its catalog's property
+    /// names ([`provenance::is_composed`]); false until a catalog names them.
+    pub fn is_composed(&self) -> bool {
+        self.composed
     }
 
     /// What the Explore tab keeps about this store: the type profile and
@@ -914,6 +940,39 @@ mod tests {
         db.set_result(ResultSlot::Empty);
         assert_eq!(db.result(), &ResultSlot::Empty);
         assert!(db.query_failure().is_none());
+    }
+
+    #[test]
+    fn composed_is_decided_from_the_catalog_when_it_is_set() {
+        use crate::catalog::{Catalog, CatalogSource, Count, PropertyEntry, RelationshipTypeEntry};
+        let mut workspace = Workspace::new();
+        let id = opened(&mut workspace, "/data/a");
+        let db = workspace.get_mut(id).unwrap();
+        assert!(!db.is_composed());
+        let mut catalog = Catalog {
+            source: CatalogSource::Open,
+            nodes: Count::Unknown,
+            relationships: Count::Unknown,
+            labels: Vec::new(),
+            relationship_types: vec![RelationshipTypeEntry {
+                name: "LINKS".into(),
+                count: Count::Unknown,
+                properties: vec![PropertyEntry {
+                    name: crate::graph::provenance::SOURCES.into(),
+                    types: Vec::new(),
+                    mandatory: None,
+                }],
+            }],
+            indexes: Vec::new(),
+            constraints: Vec::new(),
+        };
+        db.set_catalog(CatalogState::Loaded(Box::new(catalog.clone())));
+        assert!(db.is_composed());
+        catalog.relationship_types.clear();
+        db.set_catalog(CatalogState::Cold(Box::new(catalog)));
+        assert!(!db.is_composed());
+        db.set_catalog(CatalogState::NotRead);
+        assert!(!db.is_composed());
     }
 
     #[test]

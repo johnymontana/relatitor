@@ -31,6 +31,7 @@ use relatitor_core::graph::explore::{
     VIEW_NODE_LIMIT, changes, expand_warning_above, explored_graph, hover_tip, merged, visible,
 };
 use relatitor_core::graph::result_view::ResultGraph;
+use relatitor_core::graph::style::Colouring;
 use relatitor_core::graph::{GraphModel, NodePosition, Point};
 use relatitor_core::inspect::expand::{ExpandRequest, Expansion, load_expansion};
 use relatitor_core::inspect::parse_element_id;
@@ -80,11 +81,9 @@ pub const NOTHING_NEW_TEXT: &str = "Every neighbour is already in view.";
 fn target_graph(shell: &Shell, id: DatabaseId) -> Option<(ResultGraph, String)> {
     let view = &shell.query.get(id)?.views.graph;
     let base = view.base.as_ref()?;
-    let prefs = shell
-        .route
-        .workspace()
-        .get(id)
-        .and_then(|db| loaded(db.preferences()));
+    let db = shell.route.workspace().get(id);
+    let prefs = db.and_then(|db| loaded(db.preferences()));
+    let composed = db.is_some_and(|db| db.is_composed());
     if let Some(stage) = shell.edits.stage(id).filter(|stage| !stage.is_empty())
         && let Some(canvas) = shell.edits.canvas(id)
     {
@@ -92,12 +91,13 @@ fn target_graph(shell: &Shell, id: DatabaseId) -> Option<(ResultGraph, String)> 
             base,
             &view.exploration,
             prefs,
+            composed,
             stage,
             &canvas.positions,
         ));
     }
     Some((
-        explored_graph(base, &view.exploration, prefs),
+        explored_graph(base, &view.exploration, prefs, composed),
         String::new(),
     ))
 }
@@ -513,11 +513,11 @@ impl Shell {
     pub(in crate::shell) fn set_status_colouring(
         &mut self,
         id: DatabaseId,
-        by_status: bool,
+        colouring: Colouring,
         cx: &mut Context<Self>,
     ) {
         if let Some(tab) = self.query.get_mut(id) {
-            tab.views.graph.exploration.set_status_colouring(by_status);
+            tab.views.graph.exploration.set_status_colouring(colouring);
         }
         refresh(self, id, cx);
     }

@@ -24,10 +24,9 @@
 
 use gpui::{AnyElement, Context, ElementId, Rgba, SharedString, div, prelude::*, px};
 use relatitor_core::catalog::PropertyEntry;
-use relatitor_core::fleet::compose;
 use relatitor_core::graph::LABEL_SLOTS;
 use relatitor_core::graph::style::{
-    MAX_NODE_SIZE, MAX_REL_WIDTH, MIN_NODE_SIZE, MIN_REL_WIDTH, colours_by_status, fixed_node_size,
+    Colouring, MAX_NODE_SIZE, MAX_REL_WIDTH, MIN_NODE_SIZE, MIN_REL_WIDTH, fixed_node_size,
     fixed_rel_width, is_number_property, short_number,
 };
 use relatitor_core::settings::{ColourSlot, DatabasePreferences};
@@ -251,23 +250,12 @@ fn panel(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shell>) 
         })
         .collect();
     let mut body = base;
-    let names = || {
-        catalog
-            .iter()
-            .flat_map(|c| c.labels.iter())
-            .flat_map(|l| l.properties.iter().map(|p| p.name.as_str()))
-    };
-    if compose::is_composed(names()) {
+    if db.is_composed() {
         let choice = shell
             .query
             .get(id)
-            .and_then(|t| t.views.graph.exploration().status_colouring());
-        body = body.child(colouring_row(
-            colours_by_status(choice, names()),
-            id,
-            theme,
-            cx,
-        ));
+            .map_or(Colouring::Auto, |t| t.views.graph.exploration().colouring());
+        body = body.child(colouring_row(choice.resolve(true), id, theme, cx));
     }
     let mut body = body.child(div().flex().flex_wrap().gap(px(4.)).children(target_chips));
 
@@ -307,23 +295,24 @@ fn panel(shell: &Shell, id: DatabaseId, theme: &Theme, cx: &mut Context<Shell>) 
 
 /// A composed graph's choice between colouring by status and by label.
 fn colouring_row(
-    by_status: bool,
+    current: Colouring,
     id: DatabaseId,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
-    let chips = [("Status", true), ("Labels", false)]
+    let chips = [("Status", Colouring::Status), ("Labels", Colouring::Labels)]
         .into_iter()
-        .map(|(text, status)| {
+        .enumerate()
+        .map(|(index, (text, colouring))| {
             option_chip(
-                ("style-colouring", usize::from(status)),
+                ("style-colouring", index),
                 text,
-                by_status == status,
+                current == colouring,
                 theme,
             )
             .debug_selector(move || format!("style-colouring-{text}"))
             .on_click(cx.listener(move |shell, _, _, cx| {
-                shell.set_status_colouring(id, status, cx);
+                shell.set_status_colouring(id, colouring, cx);
             }))
             .into_any_element()
         })

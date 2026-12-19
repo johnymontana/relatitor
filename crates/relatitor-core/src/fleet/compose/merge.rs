@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use super::super::content::normalize;
-use super::{CONFLICTS, SOURCES, STATUS};
+use super::{CONFLICTS, SOURCES, STATUS, Status};
 use crate::ontology::{ConstraintType, GraphModel};
 use crate::result::{Map, Value, table::cell_text};
 use crate::settings::{AcceptedMatch, MatchEnd};
@@ -342,18 +342,18 @@ fn provenance<'a>(
         }
     }
     let status = if contradicted || !conflicts.is_empty() {
-        "contradicted"
+        Status::Contradicted
     } else if sources.len() > 1 && sources.len() >= required {
-        "agreed"
+        Status::Agreed
     } else {
-        "added"
+        Status::Added
     };
     let letters = sources
         .iter()
         .map(|s| Value::String(letter[s].to_owned()))
         .collect();
     props.insert(SOURCES.into(), Value::List(letters));
-    props.insert(STATUS.into(), Value::String(status.into()));
+    props.insert(STATUS.into(), Value::String(status.word().into()));
     if !conflicts.is_empty() {
         let text = serde_json::Value::Object(conflicts).to_string();
         props.insert(CONFLICTS.into(), Value::String(text));

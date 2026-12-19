@@ -336,7 +336,7 @@ fn a_composed_database_names_every_reserved_property() {
         .lines()
         .find(|l| l.contains("composed"))
         .expect("a composed section");
-    for name in crate::fleet::compose::RESERVED {
+    for name in crate::graph::provenance::RESERVED {
         assert!(line.contains(name), "{name} missing from {line}");
     }
 }

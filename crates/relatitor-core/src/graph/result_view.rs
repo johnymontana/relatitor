@@ -24,7 +24,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::model::{GraphModel, LabelSlots, Selection};
-use super::style::{self, Legend};
+use super::style::{self, Colouring, Legend};
 use crate::result::{self, ResultSet, Value};
 use crate::settings::DatabasePreferences;
 use crate::shell::{Selected, SelectedElements};
@@ -123,17 +123,20 @@ pub struct ResultGraph {
 /// applied ([`style::apply_style`]): captions, sizes, widths and colour by a
 /// property. With none, as before the preferences are loaded or with no
 /// settings store, labels take slots by node count in this result.
+/// Coloured by label; [`graph_of`] takes the colouring.
 pub fn result_graph(rows: &ResultSet, prefs: Option<&DatabasePreferences>) -> ResultGraph {
-    graph_of(&rows.graph(), prefs, None)
+    graph_of(&rows.graph(), prefs, Colouring::Labels)
 }
 
 /// The graph of the elements in `graph`. See [`result_graph`].
-/// `status_colouring` is the session's choice of colouring a composed graph
-/// by status or by label ([`style::colours_by_status`]).
+/// `colouring` is resolved for the database ([`Colouring::resolve`]): by
+/// status, or otherwise by label. It is never decided from what `graph`
+/// holds, so a result without the provenance properties still colours by
+/// status on a composed database.
 pub fn graph_of(
     graph: &result::Graph,
     prefs: Option<&DatabasePreferences>,
-    status_colouring: Option<bool>,
+    colouring: Colouring,
 ) -> ResultGraph {
     let mut model = match prefs {
         Some(prefs) => {
@@ -177,17 +180,10 @@ pub fn graph_of(
             .expect("every node changed is in the model");
     }
     let colour_by = prefs.and_then(|p| style::apply_style(&mut model, graph, &p.graph_style));
-    // A composed graph starts coloured by status; the session can say otherwise.
-    let by_status = style::colours_by_status(
-        status_colouring,
-        graph
-            .nodes
-            .iter()
-            .flat_map(|n| n.properties.keys().map(String::as_str)),
-    );
-    let legend = if by_status {
-        style::apply_status(&mut model, graph);
-        style::status_legend(&model)
+    let legend = if colouring == Colouring::Status {
+        let labels = legend(&model);
+        let statuses = style::apply_status(&mut model, graph);
+        style::status_legend(labels, &statuses)
     } else {
         style::legend_for(&model, colour_by.as_ref())
     };

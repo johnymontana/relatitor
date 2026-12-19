@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
-use relatitor_core::graph::style::{Legend, MAX_NODE_SIZE, MIN_NODE_SIZE};
+use relatitor_core::graph::style::{Colouring, Legend, MAX_NODE_SIZE, MIN_NODE_SIZE};
 use relatitor_core::graph::{GraphModel, LABEL_SLOTS};
 use relatitor_core::query::RunKind;
 use relatitor_core::query::history::store_identity;
@@ -318,9 +318,8 @@ fn a_lens_edit_leaves_query_styling_current(cx: &mut TestAppContext) {
     let id = open_query(&shell, &path, cx);
     run(&shell, id, ALL, cx);
     let applied = |s: &Shell| {
-        let relatitor_core::shell::PreferencesState::Loaded(prefs) =
-            s.workspace().get(id).unwrap().preferences()
-        else {
+        let db = s.workspace().get(id).unwrap();
+        let relatitor_core::shell::PreferencesState::Loaded(prefs) = db.preferences() else {
             panic!("preferences loaded")
         };
         s.query
@@ -329,7 +328,7 @@ fn a_lens_edit_leaves_query_styling_current(cx: &mut TestAppContext) {
             .applied_style
             .as_ref()
             .unwrap()
-            .matches(&prefs.label_colours, &prefs.graph_style)
+            .matches(&prefs.label_colours, &prefs.graph_style, db.is_composed())
     };
     shell.update(cx, |s, cx| {
         assert!(applied(s));
@@ -571,13 +570,15 @@ fn a_composed_session_starts_coloured_by_status_and_an_ordinary_one_by_label(
 
     let id = open_query(&shell, &composed, cx);
     run(&shell, id, ALL, cx);
-    let Legend::Status(chips) = legend(&shell, id, cx) else {
+    let Legend::Status { statuses, .. } = legend(&shell, id, cx) else {
         panic!("a composed graph starts coloured by status");
     };
-    assert_eq!(chips.iter().map(|c| c.count).sum::<usize>(), 3);
+    assert_eq!(statuses.iter().map(|c| c.count).sum::<usize>(), 3);
 
     // The Style panel's choice switches to label colours.
-    shell.update(cx, |s, cx| s.set_status_colouring(id, false, cx));
+    shell.update(cx, |s, cx| {
+        s.set_status_colouring(id, Colouring::Labels, cx)
+    });
     cx.run_until_parked();
     assert!(matches!(legend(&shell, id, cx), Legend::Labels(_)));
 

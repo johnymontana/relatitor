@@ -360,4 +360,10 @@ impl Theme {
         };
         LabelColour { fill, ink }
     }
+
+    /// The colour of a graph's label slot, as the core numbers it
+    /// ([`relatitor_core::graph::LABEL_SLOTS`] and up are the neutral).
+    pub fn slot(&self, slot: u32) -> LabelColour {
+        self.label(usize::try_from(slot).unwrap_or(usize::MAX))
+    }
 }

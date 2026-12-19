@@ -42,14 +42,16 @@ impl Marks {
 
 /// Count the whole projection before a label eye or Remove from view
 /// hides any elements. The toolbar counts what remains after those filters.
+/// `composed` is as for [`crate::graph::explore::explored_graph`].
 pub fn projected_graph(
     base: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
+    composed: bool,
     stage: &Stage,
     positions: &BTreeMap<TempId, Point>,
 ) -> (ResultGraph, String) {
-    let mut graph = before_visibility(base, exploration, prefs);
+    let mut graph = before_visibility(base, exploration, prefs, composed);
     let before = graph.model.nodes().len();
     let pending = project(stage, positions, &mut graph.model);
     let appended = before..graph.model.nodes().len();
