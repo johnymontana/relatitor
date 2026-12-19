@@ -69,7 +69,7 @@
 //!                                  kept for every database; values kept as a SavedQuery's
 //! (:Composition {key, ontology_name})                     version 14 (graph composition)
 //!   -[:HAS_ACCEPTED_MATCH]->     (:AcceptedMatch {label, left_path, left_text, right_path,
-//!                                                 right_text, score, model, accepted_at})
+//!                                                 right_text})
 //! ```
 //!
 //! A `Database` is found by [`StoreIdentity::key`], and its `path` and

@@ -1306,8 +1306,8 @@ const READ_COMPOSITION: &str = "MATCH (c:Composition {key: $key}) \
      WHERE c.ontology_name = $name RETURN count(c)";
 const READ_ACCEPTED_MATCHES: &str = "MATCH (c:Composition {key: $key})-[:HAS_ACCEPTED_MATCH]->\
      (m:AcceptedMatch) WHERE c.ontology_name = $name \
-     RETURN m.label, m.left_path, m.left_text, m.right_path, m.right_text, m.score, m.model, \
-     m.accepted_at ORDER BY m.accepted_at, id(m)";
+     RETURN m.label, m.left_path, m.left_text, m.right_path, m.right_text \
+     ORDER BY id(m)";
 const DELETE_COMPOSITION_MATCHES: &str = "MATCH (:Composition {key: $key})-\
      [:HAS_ACCEPTED_MATCH]->(m) DETACH DELETE m";
 const DELETE_COMPOSITION: &str = "MATCH (c:Composition {key: $key}) DETACH DELETE c";
@@ -1315,8 +1315,7 @@ const CREATE_COMPOSITION: &str = "CREATE (:Composition {key: $key, ontology_name
 const CREATE_ACCEPTED_MATCHES: &str = "MATCH (c:Composition {key: $key}) \
      UNWIND $items AS item CREATE (c)-[:HAS_ACCEPTED_MATCH]->(:AcceptedMatch {\
      label: item.label, left_path: item.left_path, left_text: item.left_text, \
-     right_path: item.right_path, right_text: item.right_text, \
-     score: item.score, model: item.model, accepted_at: item.accepted_at})";
+     right_path: item.right_path, right_text: item.right_text})";
 
 fn composition_params(name: &str) -> Params {
     Params::from([
@@ -1343,7 +1342,7 @@ pub(super) fn read_composition(
         .rows(READ_ACCEPTED_MATCHES, composition_params(name))?
         .into_iter()
         .filter_map(|row| {
-            let [label, lp, lt, rp, rt, score, model, at] = row.as_slice() else {
+            let [label, lp, lt, rp, rt] = row.as_slice() else {
                 return None;
             };
             let end = |path: &Value, text_value: &Value| {
@@ -1356,9 +1355,6 @@ pub(super) fn read_composition(
                 label: text(label)?,
                 left: end(lp, lt)?,
                 right: end(rp, rt)?,
-                score: float(score)?,
-                model: text(model)?,
-                accepted_at: time_from_millis(int(at)?),
             })
         })
         .collect();
@@ -1386,12 +1382,6 @@ pub(super) fn composition_statements(composition: &Composition) -> Vec<Statement
                 ("left_text", Value::String(m.left.text.clone())),
                 ("right_path", path_value(&m.right.path)),
                 ("right_text", Value::String(m.right.text.clone())),
-                ("score", optional_float(Some(m.score))),
-                ("model", Value::String(m.model.clone())),
-                (
-                    "accepted_at",
-                    Value::Integer(millis_since_epoch(m.accepted_at)),
-                ),
             ])
         })
         .collect();

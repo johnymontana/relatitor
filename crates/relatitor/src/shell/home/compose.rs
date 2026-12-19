@@ -9,7 +9,6 @@ mod opened;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use gpui::{AnyElement, Context, Entity, actions, div, prelude::*, px};
 use relatitor_core::explore::meaning::MODELS;
@@ -74,21 +73,15 @@ pub(super) struct Panel {
     notice: Option<String>,
 }
 
-/// Whether two accepted matches join the same ends.
-fn same(a: &AcceptedMatch, b: &AcceptedMatch) -> bool {
-    a.label == b.label && a.left == b.left && a.right == b.right
-}
-
 impl Panel {
     fn is_accepted(&self, suggestion: &Suggestion) -> bool {
-        let candidate = suggestion.accepted(SystemTime::now());
-        self.accepted.iter().any(|a| same(a, &candidate))
+        self.accepted.contains(&suggestion.accepted())
     }
 
     fn accept(&mut self, suggestions: impl IntoIterator<Item = Suggestion>) {
         for suggestion in suggestions {
-            let candidate = suggestion.accepted(SystemTime::now());
-            if !self.accepted.iter().any(|a| same(a, &candidate)) {
+            let candidate = suggestion.accepted();
+            if !self.accepted.contains(&candidate) {
                 self.accepted.push(candidate);
             }
         }

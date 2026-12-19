@@ -166,15 +166,11 @@ impl Composition {
 
 /// A semantic suggestion the user accepted. Ends are ordered so that
 /// `left.path < right.path`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcceptedMatch {
     pub label: String,
     pub left: MatchEnd,
     pub right: MatchEnd,
-    pub score: f64,
-    /// The embedding model id that scored it.
-    pub model: String,
-    pub accepted_at: SystemTime,
 }
 
 /// One end of an accepted match: its canonical store path and the node's

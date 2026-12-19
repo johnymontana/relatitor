@@ -4,7 +4,6 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use relatitor_core::fleet::compose::{
     self, Endpoint, NodeRef, Plan, Source, StoreCandidates, Suggestion, accept_above, disclose,
@@ -156,7 +155,7 @@ fn the_design_example_merges_an_accepted_suggestion() {
     assert_eq!(accepted, std::slice::from_ref(best));
     let composed = compose::compose(
         &Plan {
-            matches: accepted.iter().map(|s| s.accepted(UNIX_EPOCH)).collect(),
+            matches: accepted.iter().map(|s| s.accepted()).collect(),
             ..plan
         },
         None,
@@ -229,9 +228,8 @@ fn a_match_whose_node_was_renamed_is_reported_and_not_merged() {
         .approve()
         .suggest(&client, &CancelToken::new())
         .unwrap();
-    let kept = suggestions[0].accepted(UNIX_EPOCH);
+    let kept = suggestions[0].accepted();
     assert!(kept.left.path < kept.right.path);
-    assert_eq!(kept.model, SMALL);
 
     let sources = |plan: &Plan| {
         let composed = compose::compose(plan, None, &CancelToken::new()).unwrap();
