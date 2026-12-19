@@ -460,6 +460,11 @@ pub(super) fn normalize(value: &Value) -> Option<String> {
     let Value::String(text) = value else {
         return None;
     };
+    normalize_text(text)
+}
+
+/// [`normalize`] for text that is not a property value.
+pub(super) fn normalize_text(text: &str) -> Option<String> {
     let name = text
         .split_whitespace()
         .collect::<Vec<_>>()

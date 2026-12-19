@@ -1,17 +1,18 @@
 //! Suggested semantic matches for graph composition
-//! (docs/design/graph-composition), with recorded model replies only.
+//! (docs/design/graph-composition), with local model replies only.
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use relatitor_core::fleet::compose::{
-    self, Endpoint, NodeRef, Plan, Source, StoreCandidates, Suggestion, accept_above, disclose,
+    self, Endpoint, NodeRef, Plan, StoreCandidates, Suggestion, accept_above, disclose,
 };
-use relatitor_core::fleet::{Registry, Row, Sources};
-use relatitor_core::model::{Embedding, RecordedClient, RecordedReply, RecordedRequest, Usage};
+use relatitor_core::model::{Embedding, ModelClient, ModelError, Prompt, Usage};
 use relatitor_core::result::Value;
 use relatitor_core::session::{CancelToken, Params, RunOptions};
+use support::compose::plan;
 
 const SMALL: &str = "text-embedding-3-small";
 
@@ -33,49 +34,59 @@ fn store(dir: &Path, file: &str, script: &str) -> PathBuf {
     path
 }
 
-fn row(path: &Path) -> Row {
-    Registry::default()
-        .scan(&Sources {
-            recents: vec![path.to_owned()],
-            ..Default::default()
-        })
-        .rows
-        .pop()
-        .expect("a Fleet row")
-}
-
-fn plan(paths: &[&Path]) -> Plan {
-    Plan {
-        sources: paths
-            .iter()
-            .map(|p| Source {
-                row: row(p),
-                labels: BTreeSet::new(),
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
-
 fn read(plan: &Plan) -> Vec<StoreCandidates> {
     compose::candidates(plan, None, &CancelToken::new()).unwrap()
 }
 
-fn embedding(vector: &[f32]) -> RecordedReply {
-    RecordedReply::Embedding(Embedding {
-        vector: vector.to_vec(),
-        usage: Usage::default(),
-    })
+/// Embeds each text to its own vector, whatever order the requests arrive
+/// in, and records every text sent.
+struct ByText {
+    vectors: HashMap<&'static str, Vec<f32>>,
+    sent: Mutex<Vec<(String, String)>>,
 }
 
-fn sent(model: &str, texts: &[&str]) -> Vec<RecordedRequest> {
-    texts
-        .iter()
-        .map(|t| RecordedRequest::Embedding {
-            model: model.into(),
-            text: (*t).into(),
+impl ByText {
+    fn new(vectors: impl IntoIterator<Item = (&'static str, Vec<f32>)>) -> Self {
+        Self {
+            vectors: vectors.into_iter().collect(),
+            sent: Mutex::default(),
+        }
+    }
+
+    /// The (model, text) pairs sent so far, in order of text.
+    fn sent(&self) -> Vec<(String, String)> {
+        let mut sent = self.sent.lock().unwrap().clone();
+        sent.sort_by(|a, b| a.1.cmp(&b.1));
+        sent
+    }
+}
+
+impl ModelClient for ByText {
+    fn stream(
+        &self,
+        _: &Prompt,
+        _: &CancelToken,
+        _: &mut dyn FnMut(&str),
+    ) -> Result<Usage, ModelError> {
+        Err(ModelError::InvalidResponse)
+    }
+
+    fn embed(&self, model: &str, text: &str, _: &CancelToken) -> Result<Embedding, ModelError> {
+        self.sent.lock().unwrap().push((model.into(), text.into()));
+        let vector = self.vectors.get(text).ok_or(ModelError::InvalidResponse)?;
+        Ok(Embedding {
+            vector: vector.clone(),
+            usage: Usage::default(),
         })
-        .collect()
+    }
+}
+
+/// The (model, text) pairs, in order of text.
+fn sent(model: &str, texts: &[&str]) -> Vec<(String, String)> {
+    let mut sent: Vec<(String, String)> =
+        texts.iter().map(|t| (model.into(), (*t).into())).collect();
+    sent.sort_by(|a, b| a.1.cmp(&b.1));
+    sent
 }
 
 fn text(value: &str) -> Value {
@@ -118,22 +129,22 @@ fn the_design_example_merges_an_accepted_suggestion() {
     );
     assert_eq!(disclosure.texts[1].path, b.canonicalize().unwrap());
 
-    let client = RecordedClient::new([
-        embedding(&[1.0, 0.0, 0.0]),
-        embedding(&[0.86, 0.510_294, 0.0]),
-        embedding(&[0.0, 0.0, 1.0]),
+    let client = ByText::new([
+        ("export API", vec![1.0, 0.0, 0.0]),
+        ("legacy download endpoint", vec![0.86, 0.510_294, 0.0]),
+        ("build cache", vec![0.0, 0.0, 1.0]),
     ]);
-    assert!(client.take_requests().is_empty(), "nothing before approval");
+    assert!(client.sent().is_empty(), "nothing before approval");
     let suggestions = disclosure
         .approve()
         .suggest(&client, &CancelToken::new())
         .unwrap();
-    assert!(
-        client.take_requests()
-            == sent(
-                SMALL,
-                &["export API", "legacy download endpoint", "build cache"]
-            ),
+    assert_eq!(
+        client.sent(),
+        sent(
+            SMALL,
+            &["export API", "legacy download endpoint", "build cache"]
+        ),
         "exactly the disclosed texts"
     );
     let best = &suggestions[0];
@@ -223,7 +234,10 @@ fn a_match_whose_node_was_renamed_is_reported_and_not_merged() {
     );
     let plan = plan(&[&a, &b]);
     let disclosure = disclose(read(&plan), SMALL).unwrap();
-    let client = RecordedClient::new([embedding(&[1.0, 0.0]), embedding(&[1.0, 0.1])]);
+    let client = ByText::new([
+        ("export API", vec![1.0, 0.0]),
+        ("legacy download endpoint", vec![1.0, 0.1]),
+    ]);
     let suggestions = disclosure
         .approve()
         .suggest(&client, &CancelToken::new())
@@ -262,4 +276,23 @@ fn a_match_whose_node_was_renamed_is_reported_and_not_merged() {
     let (rows, missing) = sources(&matched);
     assert_eq!(rows, [letters(&["B"]), letters(&["A"])], "not merged");
     assert_eq!(missing, [kept], "reported");
+}
+
+#[test]
+fn an_excluded_store_contributes_no_disclosed_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = store(dir.path(), "a", "CREATE (:Concept {name: 'export API'})");
+    let b = store(
+        dir.path(),
+        "b",
+        "CREATE (:Concept {name: 'legacy download endpoint', rt_status: 'agreed'})",
+    );
+    let c = store(dir.path(), "c", "CREATE (:Concept {name: 'build cache'})");
+    let disclosure = disclose(read(&plan(&[&a, &b, &c])), SMALL).unwrap();
+    let listed: Vec<_> = disclosure
+        .texts
+        .iter()
+        .map(|d| (d.letter.as_str(), d.text.as_str()))
+        .collect();
+    assert_eq!(listed, [("A", "export API"), ("C", "build cache")]);
 }

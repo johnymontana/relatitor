@@ -36,6 +36,18 @@ impl fmt::Display for Location {
     }
 }
 
+/// Whether the engine reads `path` as a single-file bundle: its last part
+/// ends in `.rl`, or the legacy `.cl`, in any case, trailing separators
+/// aside. The engine's own rule (`relate_storage::is_bundle_path`), which a
+/// test compares with this one.
+pub fn is_bundle_path(path: &Path) -> bool {
+    let raw = path.as_os_str().to_string_lossy();
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    Path::new(trimmed)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("rl") || e.eq_ignore_ascii_case("cl"))
+}
+
 /// The physical shape of a store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StoreForm {

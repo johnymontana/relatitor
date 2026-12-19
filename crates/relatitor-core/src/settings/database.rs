@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fleet::compose::AcceptedMatch;
 use crate::fleet::{
     context::{Context, State},
     evidence::Mapping,
@@ -162,23 +163,6 @@ impl Composition {
         hash.write(&[0]);
         format!("{:016x}", hash.0)
     }
-}
-
-/// A semantic suggestion the user accepted. Ends are ordered so that
-/// `left.path < right.path`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcceptedMatch {
-    pub label: String,
-    pub left: MatchEnd,
-    pub right: MatchEnd,
-}
-
-/// One end of an accepted match: its canonical store path and the node's
-/// `name`, trimmed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MatchEnd {
-    pub path: PathBuf,
-    pub text: String,
 }
 
 /// 64-bit FNV-1a.

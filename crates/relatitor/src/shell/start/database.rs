@@ -35,7 +35,8 @@ pub(super) async fn compose_demo(this: &WeakEntity<Shell>, cx: &mut AsyncWindowC
     let built = cx
         .background_spawn(async {
             let example = Example::create()?;
-            let composed = compose::compose(&example.plan, None, &CancelToken::new())?;
+            let composed = compose::compose(&example.plan, None, &CancelToken::new())
+                .map_err(|e| e.to_string())?;
             Ok::<_, String>((example, composed))
         })
         .await;
@@ -46,7 +47,7 @@ pub(super) async fn compose_demo(this: &WeakEntity<Shell>, cx: &mut AsyncWindowC
     let stores: Vec<String> = composed
         .stores
         .iter()
-        .map(|s| format!("{} {}", s.letter, s.name))
+        .map(|s| format!("{} {}", s.store().letter, s.store().name))
         .collect();
     let Ok(id) = this.update(cx, |shell, cx| shell.open_example(example, composed, cx)) else {
         return Outcome::Skipped("the window is gone");

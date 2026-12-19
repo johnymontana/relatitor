@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
-use relatitor_core::fleet::compose::{Composed, Example};
+use relatitor_core::fleet::compose::{Composed, Example, Staleness};
 use relatitor_core::shell::{DatabaseId, DatabaseRef};
 
 use super::{Job, Shell};
@@ -38,8 +38,8 @@ impl Opened {
         self.composed
             .stores
             .iter()
-            .filter(|s| s.exclusion.is_none())
-            .map(|s| (s.letter.as_str(), s.name.as_str()))
+            .filter(|s| s.exclusion().is_none())
+            .map(|s| (s.store().letter.as_str(), s.store().name.as_str()))
     }
 
     #[cfg(test)]
@@ -48,7 +48,7 @@ impl Opened {
     }
 
     #[cfg(test)]
-    pub(in crate::shell) fn accepted(&self) -> &[relatitor_core::settings::AcceptedMatch] {
+    pub(in crate::shell) fn accepted(&self) -> &[relatitor_core::fleet::compose::AcceptedMatch] {
         &self.job.plan.matches
     }
 
@@ -57,8 +57,8 @@ impl Opened {
         self.composed
             .stores
             .iter()
-            .find(|s| s.letter == letter)
-            .map(|s| s.name.as_str())
+            .find(|s| s.store().letter == letter)
+            .map(|s| s.store().name.as_str())
     }
 }
 
@@ -112,7 +112,7 @@ impl Shell {
                     break;
                 };
                 let stale = cx
-                    .background_spawn(async move { composed.is_stale() })
+                    .background_spawn(async move { composed.is_stale() == Staleness::Changed })
                     .await;
                 let kept = this.update(cx, |s, cx| {
                     let Some(opened) = s.composed.get_mut(&id) else {

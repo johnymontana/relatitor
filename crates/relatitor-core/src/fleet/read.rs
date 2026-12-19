@@ -2,10 +2,9 @@
 //! session and publishes one result before taking the next queued target.
 //! Dropping the owner requests cancellation without joining on a UI thread.
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{
-    Arc, Mutex, PoisonError,
+    Arc,
     atomic::{AtomicUsize, Ordering},
     mpsc,
 };
@@ -21,20 +20,11 @@ use crate::session::{CancelToken, Location, Pending, Session, SessionError};
 
 const MAX_READERS: usize = 3;
 
-/// Snapshots opened per canonical path by Fleet reads in this process.
-static OPENED: Mutex<Option<HashMap<PathBuf, usize>>> = Mutex::new(None);
-
-/// How many Fleet reads have opened a snapshot of `path` (canonical) in this
-/// process: lets a test check that a store is read once.
-#[doc(hidden)]
-pub fn snapshots_opened(path: &Path) -> usize {
-    let opened = OPENED.lock().unwrap_or_else(PoisonError::into_inner);
-    opened
-        .as_ref()
-        .and_then(|o| o.get(path))
-        .copied()
-        .unwrap_or(0)
-}
+/// Test-only seam: every canonical path a Fleet read opened a snapshot of
+/// in this process, so a test can check that a store is read once.
+#[cfg(test)]
+pub(super) static OPENED: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
 
 pub(super) enum Event<T> {
     Started(usize),
@@ -237,18 +227,19 @@ fn read<T>(
         return Err(SessionError::Cancelled);
     }
     // A writer may have started while this store was in the queue.
-    if Writers::read()
+    let active = Writers::read()
         .active(&current, current.is_file())
-        .unwrap_or(false)
-    {
+        .map_err(|err| SessionError::Io {
+            message: format!("Could not check {} for a writer: {err}", current.display()),
+        })?;
+    if active {
         return Err(SessionError::Locked { path: current });
     }
-    *OPENED
+    #[cfg(test)]
+    OPENED
         .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get_or_insert_default()
-        .entry(current.clone())
-        .or_default() += 1;
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(current.clone());
     let session = Session::open_snapshot(&RelateEngine, &Location::Path(current))?;
     if cancel.is_cancelled() {
         return Err(SessionError::Cancelled);

@@ -58,7 +58,7 @@ pub use options::{
     DEFAULT_TIMEOUT, Explained, LimitChoices, Namespace, OpenConfig, OpenLimit, OpenLimits, Params,
     RunOptions, SessionKind,
 };
-pub use store::{Location, SnapshotFormat, Store, StoreForm};
+pub use store::{Location, SnapshotFormat, Store, StoreForm, is_bundle_path};
 
 use crate::engine::{Engine, EngineSession};
 use crate::result::ResultSet;
@@ -181,7 +181,8 @@ impl Session {
     /// writer lease: a single `.rl` file, or a directory for any other path.
     /// [`Session::open_writer`] describes the store first, which fails for a
     /// missing path; the engine creates it when it opens it for writing. For
-    /// the settings store (ADR-0051) and a composed graph.
+    /// a composed graph and new test stores. Fails when something is already
+    /// at `path`: see [`Session::open_or_create_writer`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn create_writer(
         engine: &dyn Engine,
@@ -189,11 +190,13 @@ impl Session {
         safe_mode: bool,
     ) -> Result<Self, SessionError> {
         if path.exists() {
-            return Self::open_writer(engine, &Location::path(path), safe_mode);
+            return Err(SessionError::Io {
+                message: format!("{} already exists.", path.display()),
+            });
         }
         let store = Store {
             location: Location::path(path),
-            form: if crate::operate::clone::is_bundle_path(path) {
+            form: if store::is_bundle_path(path) {
                 StoreForm::Bundle
             } else {
                 StoreForm::Directory
@@ -205,6 +208,21 @@ impl Session {
         };
         let config = OpenConfig::granted_writer().with_safe_mode(safe_mode);
         Self::start(engine, store, config)
+    }
+
+    /// The store at `path` with its writer lease, created when it is missing:
+    /// for the settings store (ADR-0051).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_or_create_writer(
+        engine: &dyn Engine,
+        path: &std::path::Path,
+        safe_mode: bool,
+    ) -> Result<Self, SessionError> {
+        if path.exists() {
+            Self::open_writer(engine, &Location::path(path), safe_mode)
+        } else {
+            Self::create_writer(engine, path, safe_mode)
+        }
     }
 
     fn open_any(

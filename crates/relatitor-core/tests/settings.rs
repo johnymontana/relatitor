@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use relatitor_core::fleet::compose::{AcceptedMatch, MatchEnd};
 use relatitor_core::query::saved::{new_saved_query, params_of};
 use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
-    AcceptedMatch, AppSettings, ColourSlot, Composition, DEFAULT_TIMEOUT_SECS, DatabaseGuardrails,
+    AppSettings, ColourSlot, Composition, DEFAULT_TIMEOUT_SECS, DatabaseGuardrails,
     DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome, Lens,
-    MAX_HISTORY_PER_DATABASE, MatchEnd, MemorySecrets, ModelChoice, ModelProvider, PropertyRef,
+    MAX_HISTORY_PER_DATABASE, MemorySecrets, ModelChoice, ModelProvider, PropertyRef,
     RememberedRowLimit, RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery,
     SecretKey, SecretValue, Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity,
     ThemeChoice, TimeGrain, default_root,
@@ -1831,4 +1832,42 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
     );
     let theme = read_raw(&path, "MATCH (a:AppSettings) RETURN a.theme");
     assert_eq!(theme, [[relate::Value::String("light".into())]]);
+}
+
+#[test]
+fn a_malformed_accepted_match_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let key = Composition::key("Agent Memory");
+    write_raw_store(
+        &path,
+        &[
+            &format!("CREATE (:SettingsSchema {{version: {SCHEMA_VERSION}}})"),
+            &format!(
+                "CREATE (:Composition {{key: '{key}', ontology_name: 'Agent Memory'}})\
+                 -[:HAS_ACCEPTED_MATCH]->(:AcceptedMatch {{label: 'Concept', left_path: '/a'}})"
+            ),
+        ],
+    );
+    let store = SettingsStore::at(dir.path());
+    assert!(matches!(
+        store.composition("Agent Memory"),
+        Err(SettingsError::Engine(_))
+    ));
+}
+
+#[test]
+fn saving_a_composition_when_saves_are_stopped_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    write_raw_store(&path, &["CREATE (:SettingsSchema {version: 99})"]);
+    let store = SettingsStore::at(dir.path());
+    let composition = Composition {
+        ontology_name: "Agent Memory".into(),
+        matches: Vec::new(),
+    };
+    assert!(matches!(
+        store.save_composition(&composition),
+        Err(SettingsError::Unavailable(SettingsNotice::NewerApp { .. }))
+    ));
 }

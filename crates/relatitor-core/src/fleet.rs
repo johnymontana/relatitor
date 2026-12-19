@@ -34,7 +34,6 @@ use writers::Writers;
 
 pub use discover::MAX_DEPTH;
 #[doc(hidden)]
-pub use read::snapshots_opened;
 pub use watch::Watcher;
 
 /// Refresh these inputs after a settings edit. The scanner has no settings
