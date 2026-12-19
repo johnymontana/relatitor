@@ -29,7 +29,7 @@ use crate::catalog::{
     self, ConstraintEntry, EntityKind, Owner, PropertyEntry, SchemaPattern, SchemaProperties,
 };
 use crate::engine::EngineSession;
-use crate::fleet::compose;
+use crate::graph::provenance;
 use crate::result::{Column, ResultSet, Value};
 use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionError};
 use crate::settings::AiDataSwitches;
@@ -282,14 +282,11 @@ fn metadata(
         properties = catalog::read_properties(&mut run)?;
         if source == ContextSource::Schema {
             check(cancel)?;
-            if compose::is_composed(
+            if let Some(note) = provenance::context_note(
                 owners(&properties)
                     .flat_map(|(_, entries)| entries.iter().map(|p| p.name.as_str())),
-            ) && !output.push(
-                Section::Graph,
-                json!({"composed": RESERVED_MEANINGS}),
-                budget,
-            ) {
+            ) && !output.push(Section::Graph, note, budget)
+            {
                 return Ok((output, properties, patterns));
             }
             patterns = catalog::observed_patterns(engine, &options, cancel)?;
@@ -320,23 +317,6 @@ fn metadata(
     check(cancel)?;
     Ok((output, properties, patterns))
 }
-
-/// What the properties a composed database adds to every element mean
-/// (`fleet::compose`). Sent only when the schema holds them.
-const RESERVED_MEANINGS: [(&str, &str); 3] = [
-    (
-        compose::SOURCES,
-        "letters of the source stores the element came from",
-    ),
-    (
-        compose::STATUS,
-        "agreed (enough sources hold it), added (one source only) or contradicted (sources disagree)",
-    ),
-    (
-        compose::CONFLICTS,
-        "JSON text of the differing values by source letter; the conflicting property itself is left out",
-    ),
-];
 
 fn check(cancel: &CancelToken) -> Result<(), SessionError> {
     if cancel.is_cancelled() {

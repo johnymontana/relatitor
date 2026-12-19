@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog::{CatalogSource, Count, LabelEntry};
+use crate::graph::provenance::{STATUS, Status};
 use crate::graph::result_view::{graph_of, result_graph};
 use crate::result::{Column, ColumnType, Map, Node, QueryKind, Relationship, ResultSet, Timings};
 use crate::settings::DatabasePreferences;
@@ -390,7 +391,7 @@ fn a_style_sizes_nodes_widens_relationships_and_sets_captions() {
             rel(12, 1, 3, "LIVES_IN", &[]),
         ],
     };
-    let shown = graph_of(&graph, Some(&prefs), None);
+    let shown = graph_of(&graph, Some(&prefs), Colouring::Labels);
     let m = &shown.model;
     assert_eq!(m.node("1").unwrap().size, MIN_NODE_SIZE);
     assert_eq!(m.node("2").unwrap().size, MAX_NODE_SIZE);
@@ -684,20 +685,21 @@ fn composed_rows() -> ResultSet {
 }
 
 #[test]
-fn status_maps_to_three_distinct_slots_and_words() {
+fn status_maps_to_three_distinct_slots_and_legend_counts_by_status() {
     let slots: BTreeSet<u32> = Status::ALL.iter().map(|s| s.slot()).collect();
     assert_eq!(slots.len(), 3);
     assert!(slots.iter().all(|slot| *slot < LABEL_SLOTS));
-    let words: Vec<&str> = Status::ALL.iter().map(|s| s.word()).collect();
-    assert_eq!(words, ["agreed", "added", "contradicted"]);
-    assert_eq!(Status::parse("added"), Some(Status::Added));
-    assert_eq!(Status::parse("other"), None);
 
-    let shown = result_graph(&composed_rows(), None);
-    let Legend::Status(chips) = &shown.legend else {
-        panic!("a composed graph starts coloured by status");
+    let shown = graph_of(&composed_rows().graph(), None, Colouring::Status);
+    let Legend::Status {
+        statuses,
+        unknown,
+        labels,
+    } = &shown.legend
+    else {
+        panic!("coloured by status");
     };
-    let counts: Vec<(Status, usize)> = chips.iter().map(|c| (c.status, c.count)).collect();
+    let counts: Vec<(Status, usize)> = statuses.iter().map(|c| (c.status, c.count)).collect();
     assert_eq!(
         counts,
         [
@@ -706,14 +708,67 @@ fn status_maps_to_three_distinct_slots_and_words() {
             (Status::Contradicted, 1)
         ]
     );
+    assert_eq!(*unknown, 0);
+    let names: Vec<&str> = labels.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(names, ["Person", "Task"], "a chip per label in view");
     let slot_of = |id: &str| shown.model.node(id).unwrap().slot;
     assert_eq!(slot_of("1"), Status::Agreed.slot());
     assert_eq!(slot_of("3"), Status::Contradicted.slot());
 }
 
 #[test]
+fn an_unknown_or_missing_status_is_counted_as_unknown() {
+    let rows = rows_of(vec![
+        Value::Node(node(1, "Task", &[("rt_status", text("agreed"))])),
+        Value::Node(node(2, "Task", &[("rt_status", text("disputed"))])),
+        Value::Node(node(3, "Task", &[("rt_status", Value::Integer(1))])),
+    ]);
+    let shown = graph_of(&rows.graph(), None, Colouring::Status);
+    let Legend::Status {
+        statuses, unknown, ..
+    } = &shown.legend
+    else {
+        panic!("coloured by status");
+    };
+    assert_eq!(*unknown, 2, "an unknown status is visible, not dropped");
+    assert_eq!(statuses.iter().map(|c| c.count).sum::<usize>(), 1);
+    assert_eq!(shown.legend.len(), 3 + 1 + 1, "statuses, unknown, Task");
+    assert_eq!(shown.model.node("2").unwrap().slot, LABEL_SLOTS);
+}
+
+#[test]
+fn a_result_with_only_names_from_a_composed_database_colours_by_status() {
+    // `MATCH (n) RETURN n {.name}`-like nodes: no provenance property at
+    // all. The decision comes from the catalog, not from the result.
+    let mut composed = catalog(&[("Task", Some(1))]);
+    composed.labels[0].properties.push(PropertyEntry {
+        name: STATUS.to_owned(),
+        types: Vec::new(),
+        mandatory: None,
+    });
+    let names = |c: &Catalog| {
+        crate::graph::provenance::is_composed(
+            c.labels
+                .iter()
+                .flat_map(|l| l.properties.iter().map(|p| p.name.as_str()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let only_names = rows_of(vec![Value::Node(node(1, "Task", &[("name", text("a"))]))]);
+    let colouring = Colouring::Auto.resolve(names(&composed));
+    assert_eq!(colouring, Colouring::Status);
+    let shown = graph_of(&only_names.graph(), None, colouring);
+    assert!(matches!(shown.legend, Legend::Status { unknown: 1, .. }));
+
+    let ordinary = catalog(&[("Task", Some(1))]);
+    assert_eq!(Colouring::Auto.resolve(names(&ordinary)), Colouring::Labels);
+    assert_eq!(Colouring::Labels.resolve(true), Colouring::Labels);
+    assert_eq!(Colouring::Status.resolve(false), Colouring::Status);
+}
+
+#[test]
 fn label_colours_can_replace_status_and_ordinary_graphs_start_with_them() {
-    let shown = graph_of(&composed_rows().graph(), None, Some(false));
+    let shown = graph_of(&composed_rows().graph(), None, Colouring::Labels);
     assert!(matches!(shown.legend, Legend::Labels(_)));
 
     let ordinary = rows_of(vec![Value::Node(node(1, "Task", &[]))]);
@@ -721,24 +776,4 @@ fn label_colours_can_replace_status_and_ordinary_graphs_start_with_them() {
         result_graph(&ordinary, None).legend,
         Legend::Labels(_)
     ));
-}
-
-#[test]
-fn status_colouring_is_the_choice_else_whether_the_catalog_is_composed() {
-    let mut composed = catalog(&[("Task", Some(1))]);
-    composed.labels[0].properties.push(PropertyEntry {
-        name: STATUS.to_owned(),
-        types: Vec::new(),
-        mandatory: None,
-    });
-    let ordinary = catalog(&[("Task", Some(1))]);
-    fn names(c: &Catalog) -> impl Iterator<Item = &str> {
-        c.labels
-            .iter()
-            .flat_map(|l| l.properties.iter().map(|p| p.name.as_str()))
-    }
-    assert!(colours_by_status(None, names(&composed)));
-    assert!(!colours_by_status(None, names(&ordinary)));
-    assert!(!colours_by_status(Some(false), names(&composed)));
-    assert!(colours_by_status(Some(true), names(&ordinary)));
 }

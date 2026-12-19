@@ -240,7 +240,12 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         model,
         captions,
         legend,
-    } = explored_graph(&base, exploration, loaded(db.preferences()));
+    } = explored_graph(
+        &base,
+        exploration,
+        loaded(db.preferences()),
+        db.is_composed(),
+    );
     let full_counts = (model.nodes().len(), model.relationships().len());
     let model = visible(&model, exploration);
     let search = view.search.clone();

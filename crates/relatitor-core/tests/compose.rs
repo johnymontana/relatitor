@@ -503,9 +503,9 @@ fn the_example_composes_with_provenance_and_a_store_filter() {
         .iter()
         .find(|n| n.labels == ["Decision"])
         .unwrap();
-    let found = compose::provenance(&decision.properties).unwrap();
+    let found = compose::provenance(&decision.properties).unwrap().unwrap();
     assert_eq!(found.sources, ["A", "C"]);
-    assert_eq!(found.status.as_deref(), Some("contradicted"));
+    assert_eq!(found.status, Some(compose::Status::Contradicted));
     assert_eq!(
         found.conflicts,
         [(

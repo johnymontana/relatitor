@@ -1653,8 +1653,9 @@ fn legend_chip(
     });
     let chips = match legend {
         Legend::Labels(chips) => chips,
-        Legend::Groups { labels, .. } | Legend::Amounts { labels, .. } => labels,
-        Legend::Status(_) => return None,
+        Legend::Groups { labels, .. }
+        | Legend::Amounts { labels, .. }
+        | Legend::Status { labels, .. } => labels,
     };
     chips.into_iter().find(|c| c.label == label)
 }

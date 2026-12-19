@@ -16,7 +16,11 @@ use gpui::{
     Window, actions,
 };
 use relatitor_core::ask::{Answer, Conversation, Outcome, Turn};
-use relatitor_core::graph::{GraphModel, result_view::result_graph, style::slot_map};
+use relatitor_core::graph::{
+    GraphModel,
+    result_view::graph_of,
+    style::{Colouring, slot_map},
+};
 use relatitor_core::model::{ModelClient, ProviderClient};
 use relatitor_core::provider::AskReadiness;
 use relatitor_core::settings::{AiDataSwitches, ModelChoice};
@@ -632,7 +636,8 @@ impl Shell {
                 PreferencesState::Loaded(p) => Some(p.as_ref()),
                 _ => None,
             };
-            graph = Some(result_graph(rows, prefs).model);
+            let colouring = Colouring::Auto.resolve(db.is_composed());
+            graph = Some(graph_of(&rows.graph(), prefs, colouring).model);
             let weak = cx.entity().downgrade();
             let table = cx.new(|cx| ResultTable::new(rows.clone(), id, weak, cx));
             if let Some(colours) = db.label_colours() {

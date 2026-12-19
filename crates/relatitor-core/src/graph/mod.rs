@@ -22,6 +22,8 @@ pub mod bridge;
 pub mod explore;
 mod model;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod provenance;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod result_view;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod schema_view;

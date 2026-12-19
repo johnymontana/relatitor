@@ -26,7 +26,7 @@ use super::model::{
     GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS, NodePosition, Point, Selection,
 };
 use super::result_view::{LegendChip, ResultGraph, graph_of};
-use super::style::Legend;
+use super::style::{Colouring, Legend};
 use crate::result::{self, group_thousands};
 use crate::settings::DatabasePreferences;
 
@@ -77,10 +77,9 @@ pub struct Exploration {
     /// Where nodes were dropped, by id. A node hidden and shown again, or
     /// added again after a restyle, comes back there.
     pins: HashMap<String, Point>,
-    /// Colour a composed graph by `rt_status` (`true`) or by label (`false`);
-    /// `None` takes the default ([`style::colours_by_status`]). Kept for the
-    /// session only, never saved.
-    status_colouring: Option<bool>,
+    /// How the graph is coloured; resolved for the database when drawn.
+    /// Kept for the session only, never saved.
+    colouring: Colouring,
 }
 
 impl Exploration {
@@ -145,12 +144,12 @@ impl Exploration {
         self.hidden_labels.remove(label)
     }
 
-    pub fn status_colouring(&self) -> Option<bool> {
-        self.status_colouring
+    pub fn colouring(&self) -> Colouring {
+        self.colouring
     }
 
-    pub fn set_status_colouring(&mut self, by_status: bool) {
-        self.status_colouring = Some(by_status);
+    pub fn set_status_colouring(&mut self, colouring: Colouring) {
+        self.colouring = colouring;
     }
 
     pub fn is_hidden(&self, label: &str) -> bool {
@@ -199,7 +198,7 @@ impl Exploration {
     pub fn for_new_result(&self) -> Exploration {
         Exploration {
             hidden_labels: self.hidden_labels.clone(),
-            status_colouring: self.status_colouring,
+            colouring: self.colouring,
             ..Self::default()
         }
     }
@@ -217,8 +216,7 @@ pub fn keep_hidden_chips(
     prefs: Option<&DatabasePreferences>,
 ) {
     let (chips, coloured) = match legend {
-        Legend::Labels(chips) => (chips, None),
-        Legend::Status(_) => return,
+        Legend::Labels(chips) | Legend::Status { labels: chips, .. } => (chips, None),
         Legend::Groups { label, labels, .. } | Legend::Amounts { label, labels, .. } => {
             (labels, Some(label.as_str()))
         }
@@ -288,14 +286,16 @@ fn expanded(base: &result::Graph, exploration: &Exploration) -> result::Graph {
 /// applied. The legend counts every label, hidden ones too, so a hidden
 /// label keeps its chip. View removals are excluded from this count source;
 /// a hidden label the graph holds none of has a chip
-/// with no nodes ([`keep_hidden_chips`]).
+/// with no nodes ([`keep_hidden_chips`]). `composed` is whether the
+/// database is composed, which resolves the exploration's colouring.
 pub fn explored_graph(
     base: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
+    composed: bool,
 ) -> ResultGraph {
     let count_source = merged(base, exploration);
-    let mut graph = draw(&count_source, exploration, prefs);
+    let mut graph = draw(&count_source, exploration, prefs, composed);
     keep_hidden_chips(&mut graph.legend, &exploration.hidden_labels, prefs);
     graph
 }
@@ -307,17 +307,20 @@ pub(crate) fn before_visibility(
     base: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
+    composed: bool,
 ) -> ResultGraph {
     let count_source = expanded(base, exploration);
-    draw(&count_source, exploration, prefs)
+    draw(&count_source, exploration, prefs, composed)
 }
 
 fn draw(
     elements: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
+    composed: bool,
 ) -> ResultGraph {
-    let mut graph = graph_of(elements, prefs, exploration.status_colouring);
+    let colouring = exploration.colouring.resolve(composed);
+    let mut graph = graph_of(elements, prefs, colouring);
     if !exploration.pins.is_empty() {
         let pinned: Vec<GraphNode> = graph
             .model

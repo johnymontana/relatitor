@@ -35,6 +35,7 @@ use relatitor_core::explore::graph::{
     sample_graph,
 };
 use relatitor_core::graph::result_view::{graph_of, mirror_all};
+use relatitor_core::graph::style::Colouring;
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result::{self, group_thousands};
 use relatitor_core::session::RunOptions;
@@ -317,7 +318,8 @@ fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
             .chain(&sample.relationships.rows)
             .flatten(),
     );
-    let model = graph_of(&elements, prefs.as_ref(), None).model;
+    let colouring = Colouring::Auto.resolve(db.is_composed());
+    let model = graph_of(&elements, prefs.as_ref(), colouring).model;
     if let Some(tab) = shell.explore.get_mut(id) {
         tab.graph.counts = Some(Counts {
             nodes: sample.sampled(),
@@ -355,7 +357,8 @@ fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(elements) = lens.elements.as_ref() else {
         return;
     };
-    let styled = graph_of(elements, Some(prefs), None).model;
+    let colouring = Colouring::Auto.resolve(db.is_composed());
+    let styled = graph_of(elements, Some(prefs), colouring).model;
     let colours = prefs.label_colours.clone();
     if let Some(tab) = shell.explore.get_mut(id) {
         tab.graph.coloured_for = Some(colours);

@@ -2,16 +2,17 @@
 //! provenance (docs/design/graph-composition). Each source is read in one
 //! snapshot, by at most three readers, and never written. Every node and
 //! relationship of the composed graph carries `rt_sources` (store letters)
-//! and `rt_status` (`agreed`, `added` or `contradicted`). A property whose
-//! values differ is left out and `rt_conflicts` holds a JSON object of each
-//! value by store, for example `{"status":{"A":"approved","C":"superseded"}}`:
-//! Relate stores no maps as property values.
+//! and `rt_status`, and `rt_conflicts` when values differ: the names, their
+//! meanings and their reader are in [`crate::graph::provenance`].
 
 mod example;
 mod merge;
 mod semantic;
 mod write;
 
+pub use crate::graph::provenance::{
+    CONFLICTS, Provenance, ProvenanceError, RESERVED, SOURCES, STATUS, Status, provenance,
+};
 pub use example::Example;
 pub use merge::{LabelQuorum, NAME_PROPERTY, NodeRef};
 pub use semantic::{
@@ -38,18 +39,6 @@ use crate::session::{CancelToken, Location, Params, RunOptions, Session, Session
 use crate::settings::{AcceptedMatch, StoreIdentity};
 use merge::{Rules, StoreData, StoreNode, StoreRel};
 
-/// Property names the composed graph reserves. A source that already uses
-/// one is not composed.
-pub const RESERVED: [&str; 3] = [SOURCES, STATUS, CONFLICTS];
-pub const SOURCES: &str = "rt_sources";
-pub const STATUS: &str = "rt_status";
-pub const CONFLICTS: &str = "rt_conflicts";
-
-/// Whether a database is composed: some node or relationship property of
-/// its schema, catalog or result is named one of [`RESERVED`].
-pub fn is_composed<'a>(property_names: impl IntoIterator<Item = &'a str>) -> bool {
-    property_names.into_iter().any(|n| RESERVED.contains(&n))
-}
 /// Composing and opening stay within a few seconds up to this many nodes
 /// per store (measured for v1). A larger store needs chosen labels.
 pub const NODE_CAP_PER_STORE: u64 = 60_000;
@@ -106,58 +95,13 @@ pub fn shared_ontology(rows: &[Row]) -> Option<&str> {
         .then_some(name)
 }
 
-/// Where a composed element came from: its store letters, its status and
-/// each conflicting property's value by store letter.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Provenance {
-    pub sources: Vec<String>,
-    pub status: Option<String>,
-    pub conflicts: Vec<(String, Vec<(String, String)>)>,
-}
-
-/// The provenance in a composed element's properties, or None when it has
-/// no `rt_sources`.
-pub fn provenance(props: &Map) -> Option<Provenance> {
-    let Some(Value::List(letters)) = props.get(SOURCES) else {
-        return None;
-    };
-    let text = |v: &Value| match v {
-        Value::String(s) => Some(s.clone()),
-        _ => None,
-    };
-    let conflicts = props
-        .get(CONFLICTS)
-        .and_then(text)
-        .and_then(|json| serde_json::from_str::<serde_json::Map<_, _>>(&json).ok())
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(property, values)| {
-            let values = values
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(letter, value)| {
-                    let value = value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned);
-                    (letter.clone(), value)
-                })
-                .collect();
-            (property, values)
-        })
-        .collect();
-    Some(Provenance {
-        sources: letters.iter().filter_map(text).collect(),
-        status: props.get(STATUS).and_then(text),
-        conflicts,
-    })
-}
-
 /// The node and relationship ids of `graph` that store `letter` did not
 /// contribute, for a canvas that shows one store's contribution.
 pub fn not_from(graph: &result::Graph, letter: &str) -> (Vec<String>, Vec<String>) {
-    let outside =
-        |props: &Map| provenance(props).is_some_and(|p| !p.sources.iter().any(|s| s == letter));
+    // An element whose provenance cannot be read stays in view.
+    let outside = |props: &Map| {
+        provenance(props).is_some_and(|p| p.is_ok_and(|p| !p.sources.iter().any(|s| s == letter)))
+    };
     (
         graph
             .nodes
