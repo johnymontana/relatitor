@@ -28,7 +28,7 @@ use relatitor_core::edit::{
 };
 use relatitor_core::graph::bridge::{Layout, Target};
 use relatitor_core::graph::explore::{
-    VIEW_NODE_LIMIT, changes, expand_warning_above, explored_graph, hover_tip, visible,
+    VIEW_NODE_LIMIT, changes, expand_warning_above, explored_graph, hover_tip, merged, visible,
 };
 use relatitor_core::graph::result_view::ResultGraph;
 use relatitor_core::graph::{GraphModel, NodePosition, Point};
@@ -117,7 +117,15 @@ pub(in crate::shell) fn refresh(
     let Some(tab) = shell.query.get(id) else {
         return false;
     };
-    let target = visible(&full.model, &tab.views.graph.exploration);
+    let mut target = visible(&full.model, &tab.views.graph.exploration);
+    // A composed graph can show one store's contribution only.
+    if let Some(letter) = shell.composed.get(&id).and_then(|c| c.filter.as_deref())
+        && let Some(base) = &tab.views.graph.base
+    {
+        let shown = merged(base, &tab.views.graph.exploration);
+        let (nodes, relationships) = relatitor_core::fleet::compose::not_from(&shown, letter);
+        target.remove(&nodes, &relationships);
+    }
     // An undone or discarded creation cannot stay in the inspector. A
     // later lease may reuse that temporary id. Keep stored selections,
     // including those hidden by the legend or Remove from view.
@@ -498,6 +506,35 @@ impl Shell {
         }
         tab.views.graph.hover = None;
         refresh(self, id, cx);
+    }
+
+    /// Colours database `id`'s Query graph by status or by label, for this
+    /// session only.
+    pub(in crate::shell) fn set_status_colouring(
+        &mut self,
+        id: DatabaseId,
+        by_status: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.views.graph.exploration.set_status_colouring(by_status);
+        }
+        refresh(self, id, cx);
+    }
+
+    /// Shows only what the store with `letter` contributed to composed
+    /// database `id`'s Query graph, or every store with None.
+    pub(in crate::shell) fn set_store_filter(
+        &mut self,
+        id: DatabaseId,
+        letter: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(opened) = self.composed.get_mut(&id) {
+            opened.filter = letter;
+        }
+        refresh(self, id, cx);
+        cx.notify();
     }
 
     /// The layout of database `id`'s Query graph.

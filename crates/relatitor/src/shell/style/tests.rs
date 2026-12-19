@@ -540,3 +540,48 @@ fn nodes_without_the_number_are_counted_in_other_and_the_legend_names_both_parts
         assert!(cx.debug_bounds("legend-labels").is_none(), "{choice:?}");
     }
 }
+
+/// A directory store of three tasks (and a company, which open_query waits
+/// for) tagged as a composed graph tags them.
+fn composed_store() -> (TempFolder, PathBuf) {
+    let dir = TempFolder::new();
+    let path = dir.0.join("composed");
+    let db = relate::Database::open(path.to_str().expect("UTF-8 path")).expect("create");
+    let mut conn = db.connect().expect("connect");
+    conn.query(
+        "UNWIND ['agreed', 'added', 'contradicted'] AS s \
+         CREATE (:Task {name: s, rt_sources: 'AB', rt_status: s}) \
+         WITH count(*) AS n CREATE (:Company {name: 'company'})",
+    )
+    .expect("create");
+    drop(conn);
+    db.checkpoint().expect("checkpoint");
+    drop(db);
+    (dir, path)
+}
+
+#[gpui::test]
+fn a_composed_session_starts_coloured_by_status_and_an_ordinary_one_by_label(
+    cx: &mut TestAppContext,
+) {
+    let (_db, composed) = composed_store();
+    let (_ages, ordinary) = ages_store();
+    let settings = TempFolder::new();
+    let (shell, cx) = open_shell(Some(SettingsStore::at(&settings.0)), cx);
+
+    let id = open_query(&shell, &composed, cx);
+    run(&shell, id, ALL, cx);
+    let Legend::Status(chips) = legend(&shell, id, cx) else {
+        panic!("a composed graph starts coloured by status");
+    };
+    assert_eq!(chips.iter().map(|c| c.count).sum::<usize>(), 3);
+
+    // The Style panel's choice switches to label colours.
+    shell.update(cx, |s, cx| s.set_status_colouring(id, false, cx));
+    cx.run_until_parked();
+    assert!(matches!(legend(&shell, id, cx), Legend::Labels(_)));
+
+    let id = open_query(&shell, &ordinary, cx);
+    run(&shell, id, ALL, cx);
+    assert!(matches!(legend(&shell, id, cx), Legend::Labels(_)));
+}

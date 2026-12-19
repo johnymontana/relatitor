@@ -455,7 +455,8 @@ impl ReadJob {
     }
 }
 
-fn normalize(value: &Value) -> Option<String> {
+/// The [`NORMALIZATION`] rule. Compose matches names with it too.
+pub(super) fn normalize(value: &Value) -> Option<String> {
     let Value::String(text) = value else {
         return None;
     };

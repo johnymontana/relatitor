@@ -3,6 +3,7 @@
 
 pub(super) mod across;
 pub(super) mod compare;
+pub(super) mod compose;
 pub(super) mod content;
 pub(super) mod context;
 pub(super) mod demo_workspace;
@@ -69,6 +70,7 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     let this = context::on_actions(content::on_actions(this, cx), cx);
     let this = investigation::on_actions(this, cx);
     let this = demo_workspace::on_actions(this, cx);
+    let this = compose::on_actions(this, cx);
     maintenance::on_actions(across::on_actions(this, cx), cx)
         .on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
         .on_action(cx.listener(|shell, _: &Reveal, _, cx| shell.reveal_preview(cx)))
@@ -116,6 +118,7 @@ enum Tool {
     Maintenance(Box<maintenance::Panel>),
     Compare(compare::CompareTab),
     QueryAcross(Box<across::QueryTab>),
+    Compose(Box<compose::Panel>),
 }
 
 pub struct Fleet {

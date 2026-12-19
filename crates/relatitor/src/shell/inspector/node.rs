@@ -76,6 +76,7 @@ pub fn render(
         .child(header(db, node, &theme))
         .child(KeyValueRow::new("element id", node.id.to_string()).mono())
         .child(actions(db, node, cx))
+        .children(super::sources::render(shell, id, &node.properties, &theme))
         .children(similar::render(shell, id, node, &theme, cx))
         .child(
             super::fields::render(shell, db, state, cx).unwrap_or_else(|| {

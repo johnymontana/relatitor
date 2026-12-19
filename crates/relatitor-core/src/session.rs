@@ -177,10 +177,11 @@ impl Session {
         Self::start(engine, store, config)
     }
 
-    /// Creates a single-file `.rl` store that does not exist yet and opens it
-    /// holding its writer lease. [`Session::open_writer`] describes the store
-    /// first, which fails for a missing file; the engine creates the file
-    /// when it opens it for writing. For the settings store only (ADR-0051).
+    /// Creates a store that does not exist yet and opens it holding its
+    /// writer lease: a single `.rl` file, or a directory for any other path.
+    /// [`Session::open_writer`] describes the store first, which fails for a
+    /// missing path; the engine creates it when it opens it for writing. For
+    /// the settings store (ADR-0051) and a composed graph.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn create_writer(
         engine: &dyn Engine,
@@ -192,7 +193,11 @@ impl Session {
         }
         let store = Store {
             location: Location::path(path),
-            form: StoreForm::Bundle,
+            form: if crate::operate::clone::is_bundle_path(path) {
+                StoreForm::Bundle
+            } else {
+                StoreForm::Directory
+            },
             snapshot_format: None,
             format_version: None,
             bundle_version: None,

@@ -77,6 +77,10 @@ pub struct Exploration {
     /// Where nodes were dropped, by id. A node hidden and shown again, or
     /// added again after a restyle, comes back there.
     pins: HashMap<String, Point>,
+    /// Colour a composed graph by `rt_status` (`true`) or by label (`false`);
+    /// `None` takes the default ([`style::colours_by_status`]). Kept for the
+    /// session only, never saved.
+    status_colouring: Option<bool>,
 }
 
 impl Exploration {
@@ -141,6 +145,14 @@ impl Exploration {
         self.hidden_labels.remove(label)
     }
 
+    pub fn status_colouring(&self) -> Option<bool> {
+        self.status_colouring
+    }
+
+    pub fn set_status_colouring(&mut self, by_status: bool) {
+        self.status_colouring = Some(by_status);
+    }
+
     pub fn is_hidden(&self, label: &str) -> bool {
         self.hidden_labels.contains(label)
     }
@@ -187,6 +199,7 @@ impl Exploration {
     pub fn for_new_result(&self) -> Exploration {
         Exploration {
             hidden_labels: self.hidden_labels.clone(),
+            status_colouring: self.status_colouring,
             ..Self::default()
         }
     }
@@ -205,6 +218,7 @@ pub fn keep_hidden_chips(
 ) {
     let (chips, coloured) = match legend {
         Legend::Labels(chips) => (chips, None),
+        Legend::Status(_) => return,
         Legend::Groups { label, labels, .. } | Legend::Amounts { label, labels, .. } => {
             (labels, Some(label.as_str()))
         }
@@ -303,7 +317,7 @@ fn draw(
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
 ) -> ResultGraph {
-    let mut graph = graph_of(elements, prefs);
+    let mut graph = graph_of(elements, prefs, exploration.status_colouring);
     if !exploration.pins.is_empty() {
         let pinned: Vec<GraphNode> = graph
             .model

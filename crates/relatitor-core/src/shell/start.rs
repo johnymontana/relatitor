@@ -123,6 +123,8 @@ pub enum StartWord {
     Shortcuts,
     /// `live`: follows the writer, for a directory store.
     Live,
+    /// `compose-demo`: composes three temporary stores and opens the result.
+    ComposeDemo,
     /// `database-menu`: opens the menu of open databases on the header.
     DatabaseMenu,
     /// `theme:dark`, `theme:light` or `theme:auto`: changes the theme for this
@@ -438,6 +440,7 @@ fn parse_word(word: &str) -> Result<StartWord, String> {
         "about" => Some(StartWord::About),
         "shortcuts" => Some(StartWord::Shortcuts),
         "live" => Some(StartWord::Live),
+        "compose-demo" => Some(StartWord::ComposeDemo),
         "database-menu" => Some(StartWord::DatabaseMenu),
         "similar" => Some(StartWord::Similar),
         "serve-start" => Some(StartWord::ServeStart(ServeMode::ReadOnly)),
@@ -871,6 +874,7 @@ impl fmt::Display for StartWord {
             Self::About => f.write_str("about"),
             Self::Shortcuts => f.write_str("shortcuts"),
             Self::Live => f.write_str("live"),
+            Self::ComposeDemo => f.write_str("compose-demo"),
             Self::DatabaseMenu => f.write_str("database-menu"),
             Self::Theme(choice) => {
                 write!(f, "theme:{}", format!("{choice:?}").to_ascii_lowercase())

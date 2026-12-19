@@ -320,7 +320,7 @@ fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         PreferencesState::Loaded(prefs) => Some(prefs.as_ref().clone()),
         _ => None,
     };
-    let model = graph_of(&elements, prefs.as_ref()).model;
+    let model = graph_of(&elements, prefs.as_ref(), None).model;
     if let Some(tab) = shell.explore.get_mut(id) {
         tab.graph.coloured_for = prefs.map(|p| p.label_colours);
         tab.graph.elements = Some(elements);
@@ -352,7 +352,7 @@ fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(elements) = lens.elements.as_ref() else {
         return;
     };
-    let styled = graph_of(elements, Some(prefs)).model;
+    let styled = graph_of(elements, Some(prefs), None).model;
     let colours = prefs.label_colours.clone();
     if let Some(tab) = shell.explore.get_mut(id) {
         tab.graph.coloured_for = Some(colours);

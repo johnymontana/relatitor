@@ -67,6 +67,9 @@
 //!   -[:HAS_PARAMETER]->          (:SavedParameter {name, value_json, order})
 //!                                  version 5 (issue #54): the library of saved queries,
 //!                                  kept for every database; values kept as a SavedQuery's
+//! (:Composition {key, ontology_name})                     version 14 (graph composition)
+//!   -[:HAS_ACCEPTED_MATCH]->     (:AcceptedMatch {label, left_path, left_text, right_path,
+//!                                                 right_text})
 //! ```
 //!
 //! A `Database` is found by [`StoreIdentity::key`], and its `path` and
@@ -83,7 +86,9 @@
 //! [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept.
 //! `fleet_json` holds the typed [`FleetPreferences`], including the file
 //! observation, check times and evidence roles. Its name, ontology check
-//! and mapping are merged independently under the lease.
+//! and mapping are merged independently under the lease. A `Composition` is
+//! found by [`Composition::key`] of its ontology name, and saving one
+//! replaces its accepted matches.
 //! Parameter values are stored only when
 //! [`AppSettings::history_stores_values`] is on, and a saved query's only when
 //! it was saved with Keep parameter values on. A typed parameter value is kept
@@ -135,11 +140,11 @@ pub use app::{
     ThemeChoice,
 };
 pub use database::{
-    AiDataSwitches, ColourSlot, DatabaseGuardrails, DatabasePreferences, DocumentMapping,
-    FleetEdit, FleetPreferences, GraphStyle, HistoryEntry, HistoryOutcome, InvalidColourSlot,
-    LabelColours, LabelStyle, Lens, LensChoices, MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS,
-    OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit, SavedParameter,
-    SavedQuery, StoreIdentity, TimeGrain,
+    AcceptedMatch, AiDataSwitches, ColourSlot, Composition, DatabaseGuardrails,
+    DatabasePreferences, DocumentMapping, FleetEdit, FleetPreferences, GraphStyle, HistoryEntry,
+    HistoryOutcome, InvalidColourSlot, LabelColours, LabelStyle, Lens, LensChoices,
+    MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, MatchEnd, OntologyVersion, PropertyRef,
+    RelationshipStyle, RememberedRowLimit, SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
 pub use merge::{LibraryConflict, LibraryMove};
 pub use migrate::SCHEMA_VERSION;

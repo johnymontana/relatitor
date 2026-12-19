@@ -1,6 +1,7 @@
 //! Run the same virtualized table in both palettes. One test injects a large
 //! snapshot, the other reads real fixture copies and the settings store.
 
+mod compose;
 mod demo;
 mod fleet_accessibility;
 mod fleet_context_list;

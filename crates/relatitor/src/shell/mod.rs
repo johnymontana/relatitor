@@ -218,6 +218,8 @@ pub struct Shell {
     vault_help: Option<DatabaseId>,
     /// A commit outlives the Query result and the writer lease.
     receipts: std::collections::HashMap<DatabaseId, edit::review::committed::Receipt>,
+    /// Composed graphs open as databases, with their temporary stores.
+    composed: std::collections::HashMap<DatabaseId, home::compose::Opened>,
     quit: Option<quit::Dialog>,
     persist: Persist,
     _subscriptions: Vec<Subscription>,
@@ -319,6 +321,7 @@ impl Shell {
             edits: edit::EditModes::default(),
             vault_help: None,
             receipts: Default::default(),
+            composed: Default::default(),
             quit: None,
             persist: Persist {
                 store,
@@ -364,6 +367,17 @@ impl Shell {
     /// is opened again in place, under the same id. This is how Retry, the open
     /// dialog, a drop and the recents try a failed path again.
     pub fn open_database(&mut self, database: DatabaseRef, cx: &mut Context<Self>) -> DatabaseId {
+        self.open_database_with(database, true, cx)
+    }
+
+    /// Opens `database` as [`open_database`](Self::open_database) does, and
+    /// records it in the recents only when `remember` is set.
+    pub(crate) fn open_database_with(
+        &mut self,
+        database: DatabaseRef,
+        remember: bool,
+        cx: &mut Context<Self>,
+    ) -> DatabaseId {
         self.route.show_database();
         cx.notify();
         // A store that failed to open falls through: begin_open opens it again
@@ -411,7 +425,9 @@ impl Shell {
                 let unwanted = this.route.workspace_mut().finish_open(id, result);
                 let opened = this.route.workspace().get(id).map(|db| db.state());
                 if opened == Some(&OpenState::Open) {
-                    this.record_recent(path);
+                    if remember {
+                        this.record_recent(path);
+                    }
                     if let Some(remembered) = remembered {
                         this.query.remember(id, remembered);
                     }
@@ -504,6 +520,8 @@ impl Shell {
         self.serve.drop_for(id);
         self.inspector.drop_for(id);
         self.similar.drop_for(id);
+        // A composed graph's temporary store goes after its session.
+        let composed = self.composed.remove(&id);
         let session = self.route.workspace_mut().begin_close(id);
         self.close_ontology_panel(id, cx);
         self.close_clarification_destination(id);
@@ -513,7 +531,10 @@ impl Shell {
             self.route.workspace_mut().finish_close(id);
             return;
         };
-        let dropped = cx.background_spawn(async move { drop(session) });
+        let dropped = cx.background_spawn(async move {
+            drop(session);
+            drop(composed);
+        });
         cx.spawn(async move |this, cx| {
             dropped.await;
             this.update(cx, |this, cx| {

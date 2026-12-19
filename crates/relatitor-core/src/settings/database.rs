@@ -144,6 +144,43 @@ impl FleetPreferences {
     }
 }
 
+/// The reviewed semantic matches of one ontology-name group, kept for
+/// Recompose (docs/design/graph-composition). Matches are found again by
+/// label and compared text, never by node id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composition {
+    /// Case-sensitive, as Fleet groups it.
+    pub ontology_name: String,
+    pub matches: Vec<AcceptedMatch>,
+}
+
+impl Composition {
+    /// 16 hex digits of FNV-1a over the name, the hash of [`StoreIdentity::key`].
+    pub fn key(ontology_name: &str) -> String {
+        let mut hash = Fnv1a::new();
+        hash.write(ontology_name.as_bytes());
+        hash.write(&[0]);
+        format!("{:016x}", hash.0)
+    }
+}
+
+/// A semantic suggestion the user accepted. Ends are ordered so that
+/// `left.path < right.path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptedMatch {
+    pub label: String,
+    pub left: MatchEnd,
+    pub right: MatchEnd,
+}
+
+/// One end of an accepted match: its canonical store path and the node's
+/// `name`, trimmed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchEnd {
+    pub path: PathBuf,
+    pub text: String,
+}
+
 /// 64-bit FNV-1a.
 struct Fnv1a(u64);
 

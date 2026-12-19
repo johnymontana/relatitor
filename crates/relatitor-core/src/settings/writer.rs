@@ -23,8 +23,8 @@ use std::sync::{Arc, mpsc};
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, FleetEdit, HistoryEntry, MAX_HISTORY_PER_DATABASE, OntologyVersion,
-    StoreIdentity,
+    Composition, DatabaseGuardrails, FleetEdit, HistoryEntry, MAX_HISTORY_PER_DATABASE,
+    OntologyVersion, StoreIdentity,
 };
 use super::merge::{
     DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_app, merge_library,
@@ -87,6 +87,8 @@ pub(super) struct Batch {
     /// Fleet tag edits never overwrite the database's other preferences.
     pub tags: BTreeMap<String, (StoreIdentity, Vec<String>)>,
     pub fleet: BTreeMap<String, QueuedFleet>,
+    /// The latest composition per ontology name, by [`Composition::key`].
+    pub compositions: BTreeMap<String, Composition>,
     pub history: Vec<(StoreIdentity, HistoryEntry)>,
     /// Databases whose saved history is to be removed, by
     /// [`StoreIdentity::key`]. Written before [`history`](Self::history).
@@ -105,6 +107,7 @@ impl Batch {
             && self.versions.is_empty()
             && self.tags.is_empty()
             && self.fleet.is_empty()
+            && self.compositions.is_empty()
             && self.cleared.is_empty()
             && self.library.is_none()
     }
@@ -239,6 +242,9 @@ fn write(shared: &Shared, batch: &mut Batch) -> Result<LibraryResults, SettingsN
             }
             statements.extend(model::fleet_statements(id, &prefs).map_err(failed)?);
         }
+    }
+    for composition in batch.compositions.values() {
+        statements.extend(model::composition_statements(composition));
     }
     // Clears first: the entries still queued were recorded after them.
     for id in batch.cleared.values() {
