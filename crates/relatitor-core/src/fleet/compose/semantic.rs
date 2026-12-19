@@ -8,7 +8,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use super::super::{
     context::source_letters,
@@ -287,7 +286,7 @@ pub fn accept_above(suggestions: &[Suggestion], threshold: f64) -> Vec<Suggestio
 impl Suggestion {
     /// The match to keep in settings and add to [`Plan::matches`], ends
     /// ordered by canonical path.
-    pub fn accepted(&self, at: SystemTime) -> AcceptedMatch {
+    pub fn accepted(&self) -> AcceptedMatch {
         let end = |e: &Endpoint| MatchEnd {
             path: StoreIdentity::from_path(&e.path, None).path,
             text: e.text.clone(),
@@ -300,9 +299,6 @@ impl Suggestion {
             label: self.label.clone(),
             left,
             right,
-            score: self.score,
-            model: self.model.into(),
-            accepted_at: at,
         }
     }
 }

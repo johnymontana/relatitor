@@ -1789,7 +1789,6 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
     assert_eq!(SCHEMA_VERSION, 14);
     assert_eq!(store.composition("Agent Memory").unwrap(), None);
 
-    let at = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
     let end = |file: &str, text: &str| MatchEnd {
         path: dir.path().join(file),
         text: text.into(),
@@ -1800,9 +1799,6 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
             label: "Concept".into(),
             left: end("planner", "export API"),
             right: end("researcher", "legacy download endpoint"),
-            score: 0.86,
-            model: "text-embedding-3-small".into(),
-            accepted_at: at,
         }],
     };
     store.save_composition(&composition).unwrap();

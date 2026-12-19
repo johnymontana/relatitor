@@ -266,9 +266,6 @@ fn accepted(a: &Path, left: &str, b: &Path, right: &str) -> AcceptedMatch {
         label: "Concept".into(),
         left: end(a, left),
         right: end(b, right),
-        score: 0.9,
-        model: "text-embedding-3-small".into(),
-        accepted_at: std::time::UNIX_EPOCH,
     }
 }
 
