@@ -70,7 +70,12 @@ fn a_live_store_updates_the_selected_node(cx: &mut TestAppContext) {
     };
 
     // A snapshot cannot change: nothing is read again.
-    select(&shell, id, Some(Selected::Node(ada.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(ada.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     assert_eq!(
         property(&details(&shell, id, cx), "name"),
@@ -111,7 +116,7 @@ fn a_live_store_updates_the_selected_node(cx: &mut TestAppContext) {
     select(
         &shell,
         id,
-        Some(Selected::Relationship(knows.id.to_string())),
+        Some(Selected::Relationship(knows.id.to_string().into())),
         cx,
     );
     read(&shell, id, cx);
@@ -164,7 +169,7 @@ fn state_refreshed_until(
 /// Follows database `id` live with node `node` selected in the inspector.
 fn follow_live(shell: &Entity<Shell>, id: DatabaseId, node: i64, cx: &mut VisualTestContext) {
     shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
-    select(shell, id, Some(Selected::Node(node.to_string())), cx);
+    select(shell, id, Some(Selected::Node(node.to_string().into())), cx);
     read(shell, id, cx);
     shell.update(cx, |s, cx| s.toggle_live(cx));
     settle(shell, cx, "live", |s, _| {
@@ -751,7 +756,7 @@ fn a_live_store_updates_the_rows_and_what_copy_copies(cx: &mut TestAppContext) {
     select(
         &shell,
         id,
-        Some(Selected::Relationship(knows.id.to_string())),
+        Some(Selected::Relationship(knows.id.to_string().into())),
         cx,
     );
     read(&shell, id, cx);

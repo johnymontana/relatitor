@@ -561,7 +561,7 @@ impl Shell {
             // Brought into view once the sample holds it (issue #436).
             tab.graph.focus = Some(node.to_owned());
         }
-        self.select_result_element(id, Some(Selected::Node(node.to_owned())), cx);
+        self.select_result_element(id, Some(Selected::Node(node.to_owned().into())), cx);
         cx.notify();
     }
 

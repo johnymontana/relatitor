@@ -571,3 +571,33 @@ fn a_label_of_a_composed_graph_hides_and_shows_again() {
     let graph = explored_graph(&b, &exploration, None, true);
     assert!(visible(&graph.model, &exploration).node("4").is_some());
 }
+
+#[test]
+fn a_composed_graph_shows_one_store_and_a_new_result_keeps_it() {
+    let sources = |letters: &[&str]| {
+        Value::List(letters.iter().map(|l| Value::String((*l).into())).collect())
+    };
+    let mut b = base();
+    b.nodes[0]
+        .properties
+        .insert("rt_sources".into(), sources(&["A"]));
+    b.nodes[1]
+        .properties
+        .insert("rt_sources".into(), sources(&["A", "B"]));
+    // Node 3 carries no provenance: it stays in view.
+    b.relationships[0]
+        .properties
+        .insert("rt_sources".into(), sources(&["A"]));
+    let mut exploration = Exploration::new();
+    exploration.set_store(Some("B".into()));
+
+    let model = explored_graph(&b, &exploration, None, true).model;
+    let shown = visible(&model, &exploration);
+    assert_eq!(ids(shown.nodes(), |n| &n.id), ["2", "3"]);
+    assert_eq!(ids(shown.relationships(), |r| &r.id), ["11"]);
+    assert_eq!(exploration.for_new_result().store(), Some("B"));
+
+    exploration.set_store(None);
+    let model = explored_graph(&b, &exploration, None, true).model;
+    assert_eq!(visible(&model, &exploration).nodes().len(), 3);
+}

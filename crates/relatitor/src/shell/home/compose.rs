@@ -1,29 +1,30 @@
 //! Fleet → Compose (docs/design/graph-composition). Checked stores that share
 //! one cached ontology name are previewed, semantic matches are reviewed
 //! before any text is sent, and the composed graph opens as a database with
-//! its own tab (`opened.rs`). The core reads, matches and writes; this only
-//! asks it.
-
-mod opened;
+//! its own tab (`shell/composed.rs`). The core reads, matches and writes;
+//! this only asks it.
 
 use std::collections::BTreeSet;
+use std::fmt::Display;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{AnyElement, Context, Entity, actions, div, prelude::*, px};
 use relatitor_core::explore::meaning::MODELS;
 use relatitor_core::fleet::compose::{
-    self, AcceptedMatch, Composed, Disclosure, Example, Exclusion, Plan, Source, StorePreview,
-    Suggestion,
+    self, AcceptedMatch, ComposeError, Composed, Disclosure, Example, Exclusion, Plan, Source,
+    StorePreview, Suggestion,
 };
+use relatitor_core::fleet::context::source_label;
 use relatitor_core::model::{ModelClient, ProviderClient};
 use relatitor_core::session::CancelToken;
-use relatitor_core::settings::{Composition, ModelProvider, SettingsStore};
+use relatitor_core::settings::{Composition, ModelProvider};
 use relatitor_core::shell::DatabaseId;
 
 use super::setup::{column, row};
 use super::{Shell, Tool};
 use crate::services::AppSecrets;
+use crate::shell::composed::store_label;
 use crate::shell::registry::{ActionEntry, ActionRegistry, ActionScope, MapsTo, RegistryError};
 use crate::theme::ActiveTheme;
 use crate::typography::{HEADING, SMALL};
@@ -31,8 +32,6 @@ use crate::ui::button::{Button, ButtonKind};
 use crate::ui::pill::{Pill, PillTone};
 use crate::ui::section_caption::SectionCaption;
 use crate::ui::text_input::TextInput;
-
-pub(in crate::shell) use opened::{Opened, bar, mode_label};
 
 actions!(fleet, [Compose]);
 
@@ -61,13 +60,14 @@ enum Semantic {
 
 pub(super) struct Panel {
     ontology: String,
-    plan: Plan,
-    pub(super) preview: Option<Result<Vec<StorePreview>, String>>,
+    /// The stores, their chosen labels and the reviewed matches: those
+    /// saved for this ontology name and those accepted here.
+    pub(super) plan: Plan,
+    pub(super) preview: Option<Vec<StorePreview>>,
     semantic: Semantic,
-    /// Reviewed matches: saved for this ontology name, and accepted here.
-    pub(super) accepted: Vec<AcceptedMatch>,
     threshold: Entity<TextInput>,
-    pub(super) client: Arc<dyn ModelClient>,
+    /// None without the system's secret store: nothing can be sent.
+    pub(super) client: Option<Arc<dyn ModelClient>>,
     pub(super) busy: Option<&'static str>,
     job: u64,
     cancel: CancelToken,
@@ -76,44 +76,53 @@ pub(super) struct Panel {
 
 impl Panel {
     fn is_accepted(&self, suggestion: &Suggestion) -> bool {
-        self.accepted.contains(&suggestion.accepted())
+        self.plan.matches.contains(&suggestion.accepted())
     }
 
-    fn accept(&mut self, suggestions: impl IntoIterator<Item = Suggestion>) {
-        for suggestion in suggestions {
-            let candidate = suggestion.accepted();
-            if !self.accepted.contains(&candidate) {
-                self.accepted.push(candidate);
+    /// Adds each match not accepted yet.
+    fn accept(&mut self, matches: impl IntoIterator<Item = AcceptedMatch>) {
+        for candidate in matches {
+            if !self.plan.matches.contains(&candidate) {
+                self.plan.matches.push(candidate);
             }
         }
     }
 
-    fn store_name(&self, letter: &str) -> String {
-        match &self.preview {
-            Some(Ok(stores)) => stores
-                .iter()
-                .find(|s| s.store().letter == letter)
-                .map_or_else(
-                    || letter.to_owned(),
-                    |s| format!("{letter} · {}", s.store().name),
-                ),
-            _ => letter.to_owned(),
+    /// `A · name` for the previewed store with `letter`.
+    fn store_label(&self, letter: &str) -> String {
+        let names: Vec<String> = self
+            .preview
+            .iter()
+            .flatten()
+            .map(|s| s.store().name.clone())
+            .collect();
+        store_label(&names, letter)
+    }
+
+    /// The compose this panel asks for, with the settings at `settings`.
+    fn job(&self, settings: Option<PathBuf>) -> Job {
+        Job {
+            ontology: self.ontology.clone(),
+            plan: self.plan.clone(),
+            settings,
         }
     }
 }
 
 /// What a compose or recompose reads, with the reviewed matches in its plan.
 #[derive(Clone)]
-pub(super) struct Job {
-    ontology: String,
-    plan: Plan,
+pub(in crate::shell) struct Job {
+    pub(in crate::shell) ontology: String,
+    pub(in crate::shell) plan: Plan,
+    /// The settings store, for the stores' saved mappings.
+    settings: Option<PathBuf>,
 }
 
 impl Job {
     /// Blocking. Read each source once, resolve the reviewed matches by name
     /// in that read, and compose. The source stores are only read.
-    fn run(&self, settings: Option<PathBuf>, cancel: &CancelToken) -> Result<Composed, String> {
-        compose::compose(&self.plan, settings.as_deref(), cancel).map_err(|e| e.to_string())
+    pub(in crate::shell) fn run(&self, cancel: &CancelToken) -> Result<Composed, ComposeError> {
+        compose::compose(&self.plan, self.settings.as_deref(), cancel)
     }
 
     /// The record that keeps the reviewed matches for Recompose.
@@ -151,10 +160,12 @@ impl Shell {
             cx.notify();
             return;
         };
-        let secrets = cx
-            .try_global::<AppSecrets>()
-            .cloned()
-            .unwrap_or_else(AppSecrets::memory);
+        let client = cx.try_global::<AppSecrets>().map(|secrets| {
+            Arc::new(ProviderClient::new(
+                ModelProvider::OpenAi,
+                secrets.secrets.clone(),
+            )) as Arc<dyn ModelClient>
+        });
         let plan = Plan {
             sources: fleet
                 .table
@@ -173,27 +184,31 @@ impl Shell {
             plan,
             preview: None,
             semantic: Semantic::NotReviewed,
-            accepted: Vec::new(),
             threshold: cx.new(|cx| TextInput::new(cx).text_value(THRESHOLD)),
-            client: Arc::new(ProviderClient::new(ModelProvider::OpenAi, secrets.secrets)),
+            client,
             busy: None,
             job: 0,
             cancel: CancelToken::new(),
             notice: None,
         })));
-        // Matches reviewed for this ontology name before are reused.
+        // Matches reviewed for this ontology name before are reused, with
+        // any accepted while they were read.
         if let Some(store) = self.persist.store.clone() {
             let read = cx.background_spawn(async move { store.composition(&ontology) });
             cx.spawn(async move |this, cx| {
                 let saved = read.await;
                 this.update(cx, |shell, cx| {
-                    if let Some(panel) = shell.fleet.compose_panel()
-                        && let Ok(Some(saved)) = saved
-                        && saved.ontology_name == panel.ontology
-                    {
-                        panel.accepted = saved.matches;
-                        cx.notify();
-                    }
+                    shell.change_compose(cx, |panel| match saved {
+                        Ok(Some(saved)) if saved.ontology_name == panel.ontology => {
+                            let meanwhile =
+                                std::mem::replace(&mut panel.plan.matches, saved.matches);
+                            panel.accept(meanwhile);
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            panel.notice = Some(format!("Saved matches could not be read. {e}"));
+                        }
+                    });
                 })
                 .ok();
             })
@@ -202,21 +217,33 @@ impl Shell {
         self.preview_compose(cx);
     }
 
-    /// Runs `work` off the UI thread for the open Compose panel, then
-    /// `finish` with its result, unless the panel closed meanwhile.
-    fn compose_job<T: Send + 'static>(
+    /// Changes the open Compose panel, if any, and redraws.
+    fn change_compose(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Panel)) {
+        if let Some(panel) = self.fleet.compose_panel() {
+            change(panel);
+        }
+        cx.notify();
+    }
+
+    /// Starts the work `start` takes from the open Compose panel, off the UI
+    /// thread. When it ends, unless the panel closed meanwhile, an error is
+    /// the panel's notice and a value goes to `finish` with the panel. A
+    /// composed graph `finish` hands back opens in the panel's place, and its
+    /// reviewed matches are saved.
+    fn compose_job<T: Send + 'static, E: Display + Send + 'static>(
         &mut self,
         label: &'static str,
-        work: impl FnOnce(&CancelToken) -> T + Send + 'static,
-        finish: impl FnOnce(&mut Shell, T, &mut Context<Shell>) + 'static,
+        start: impl FnOnce(&mut Panel) -> Option<Box<dyn FnOnce(&CancelToken) -> Result<T, E> + Send>>,
+        finish: impl FnOnce(&mut Panel, T) -> Option<Composed> + 'static,
         cx: &mut Context<Self>,
     ) {
-        let Some(panel) = self.fleet.compose_panel() else {
+        let settings = self.fleet.sources.settings_path.clone();
+        let Some(panel) = self.fleet.compose_panel().filter(|p| p.busy.is_none()) else {
             return;
         };
-        if panel.busy.is_some() {
+        let Some(work) = start(panel) else {
             return;
-        }
+        };
         panel.job += 1;
         let job = panel.job;
         panel.cancel = CancelToken::new();
@@ -231,7 +258,19 @@ impl Shell {
                     return;
                 };
                 panel.busy = None;
-                finish(shell, result, cx);
+                let composed = match result {
+                    Ok(value) => finish(panel, value),
+                    Err(e) => {
+                        panel.notice = Some(e.to_string());
+                        None
+                    }
+                };
+                if let Some(composed) = composed {
+                    let job = panel.job(settings);
+                    shell.fleet.tool = None;
+                    let id = shell.open_composed(composed, job.clone(), None, cx);
+                    shell.save_matches(id, job, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -241,59 +280,40 @@ impl Shell {
     }
 
     fn preview_compose(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.fleet.compose_panel() else {
-            return;
-        };
-        let plan = panel.plan.clone();
         let settings = self.fleet.sources.settings_path.clone();
         self.compose_job(
             "Reading each database…",
-            move |cancel| {
-                compose::preview(&plan, settings.as_deref(), cancel).map_err(|e| e.to_string())
+            |panel| {
+                let plan = panel.plan.clone();
+                Some(Box::new(move |cancel| {
+                    compose::preview(&plan, settings.as_deref(), cancel)
+                }))
             },
-            |shell, result, _| {
-                if let Some(panel) = shell.fleet.compose_panel() {
-                    panel.preview = Some(result);
-                    panel.semantic = Semantic::NotReviewed;
-                }
+            |panel, stores| {
+                panel.preview = Some(stores);
+                panel.semantic = Semantic::NotReviewed;
+                None
             },
             cx,
         );
     }
 
-    fn toggle_compose_label(&mut self, store: usize, label: String, cx: &mut Context<Self>) {
-        if let Some(source) = self
-            .fleet
-            .compose_panel()
-            .and_then(|p| p.plan.sources.get_mut(store))
-            && !source.labels.remove(&label)
-        {
-            source.labels.insert(label);
-        }
-        cx.notify();
-    }
-
     /// Reads the candidates and shows what matching would send. Sends nothing.
     fn disclose_matches(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.fleet.compose_panel() else {
-            return;
-        };
-        let plan = panel.plan.clone();
         let settings = self.fleet.sources.settings_path.clone();
         self.compose_job(
             "Reading match candidates…",
-            move |cancel| {
-                let stores = compose::candidates(&plan, settings.as_deref(), cancel)
-                    .map_err(|e| e.to_string())?;
-                compose::disclose(stores, MODELS[0])
+            |panel| {
+                let plan = panel.plan.clone();
+                Some(Box::new(move |cancel| {
+                    let stores = compose::candidates(&plan, settings.as_deref(), cancel)
+                        .map_err(|e| e.to_string())?;
+                    compose::disclose(stores, MODELS[0])
+                }))
             },
-            |shell, result, _| {
-                if let Some(panel) = shell.fleet.compose_panel() {
-                    match result {
-                        Ok(disclosure) => panel.semantic = Semantic::Disclosed(disclosure),
-                        Err(e) => panel.notice = Some(e),
-                    }
-                }
+            |panel, disclosure| {
+                panel.semantic = Semantic::Disclosed(disclosure);
+                None
             },
             cx,
         );
@@ -301,93 +321,96 @@ impl Shell {
 
     /// The user approved the disclosure: embed exactly its texts.
     fn send_for_matches(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.fleet.compose_panel() else {
-            return;
-        };
-        let Semantic::Disclosed(disclosure) =
-            std::mem::replace(&mut panel.semantic, Semantic::NotReviewed)
-        else {
-            return;
-        };
-        let client = panel.client.clone();
-        let approval = disclosure.approve();
         self.compose_job(
             "Asking for suggestions…",
-            move |cancel| approval.suggest(client.as_ref(), cancel),
-            |shell, result, _| {
-                if let Some(panel) = shell.fleet.compose_panel() {
-                    match result {
-                        Ok(list) => panel.semantic = Semantic::Suggested(list),
-                        Err(e) => panel.notice = Some(e),
-                    }
-                }
+            |panel| {
+                let client = panel.client.clone()?;
+                let Semantic::Disclosed(disclosure) =
+                    std::mem::replace(&mut panel.semantic, Semantic::NotReviewed)
+                else {
+                    return None;
+                };
+                let approval = disclosure.approve();
+                Some(Box::new(move |cancel| {
+                    approval.suggest(client.as_ref(), cancel)
+                }))
+            },
+            |panel, list| {
+                panel.semantic = Semantic::Suggested(list);
+                None
             },
             cx,
         );
-    }
-
-    pub(super) fn accept_match(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(panel) = self.fleet.compose_panel()
-            && let Semantic::Suggested(list) = &panel.semantic
-            && let Some(suggestion) = list.get(index).cloned()
-        {
-            panel.accept([suggestion]);
-        }
-        cx.notify();
-    }
-
-    fn accept_above(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.fleet.compose_panel() else {
-            return;
-        };
-        let Semantic::Suggested(list) = &panel.semantic else {
-            return;
-        };
-        match panel.threshold.read(cx).text().trim().parse::<f64>() {
-            Ok(threshold) if (-1. ..=1.).contains(&threshold) => {
-                let chosen = compose::accept_above(list, threshold);
-                panel.accept(chosen);
-                panel.notice = None;
-            }
-            _ => panel.notice = Some("Enter a threshold between -1 and 1, such as 0.85.".into()),
-        }
-        cx.notify();
     }
 
     fn run_compose(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.fleet.compose_panel() else {
-            return;
-        };
-        let job = Job {
-            ontology: panel.ontology.clone(),
-            plan: Plan {
-                matches: panel.accepted.clone(),
-                ..panel.plan.clone()
-            },
-        };
         let settings = self.fleet.sources.settings_path.clone();
-        let store = self.persist.store.clone();
-        let work = job.clone();
         self.compose_job(
             "Composing…",
-            move |cancel| {
-                let composed = work.run(settings, cancel)?;
-                save_matches(store.as_ref(), &work);
-                Ok::<_, String>(composed)
+            |panel| {
+                let job = panel.job(settings);
+                Some(Box::new(move |cancel| job.run(cancel)))
             },
-            move |shell, result, cx| match result {
-                Ok(composed) => {
-                    shell.fleet.tool = None;
-                    shell.open_composed(composed, job, None, cx);
-                }
-                Err(e) => {
-                    if let Some(panel) = shell.fleet.compose_panel() {
-                        panel.notice = Some(e);
-                    }
-                }
-            },
+            |_, composed| Some(composed),
             cx,
         );
+    }
+
+    /// Keeps the reviewed matches of composed database `id` for its ontology
+    /// name, off the UI thread; a failure shows in its bar.
+    fn save_matches(&mut self, id: DatabaseId, job: Job, cx: &mut Context<Self>) {
+        let Some(store) = self.persist.store.clone() else {
+            return;
+        };
+        let saved = cx.background_spawn(async move { store.save_composition(&job.composition()) });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = saved.await {
+                this.update(cx, |shell, cx| {
+                    shell.composed_notice(id, format!("Reviewed matches were not saved. {e}"), cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn accept_match(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.change_compose(cx, |panel| {
+            if let Semantic::Suggested(list) = &panel.semantic
+                && let Some(suggestion) = list.get(index)
+            {
+                let accepted = suggestion.accepted();
+                panel.accept([accepted]);
+            }
+        });
+    }
+
+    fn accept_above(&mut self, cx: &mut Context<Self>) {
+        let Some(threshold) = self
+            .fleet
+            .compose_panel()
+            .map(|p| p.threshold.read(cx).text().trim().parse::<f64>())
+        else {
+            return;
+        };
+        self.change_compose(cx, |panel| {
+            let Semantic::Suggested(list) = &panel.semantic else {
+                return;
+            };
+            match threshold {
+                Ok(threshold) if (-1. ..=1.).contains(&threshold) => {
+                    let chosen: Vec<_> = compose::accept_above(list, threshold)
+                        .into_iter()
+                        .map(|s| s.accepted())
+                        .collect();
+                    panel.accept(chosen);
+                    panel.notice = None;
+                }
+                _ => {
+                    panel.notice = Some("Enter a threshold between -1 and 1, such as 0.85.".into())
+                }
+            }
+        });
     }
 
     /// Opens a composition of the worked example, which owns its sources.
@@ -400,33 +423,22 @@ impl Shell {
         let job = Job {
             ontology: "Agent Memory".into(),
             plan: example.plan.clone(),
+            settings: None,
         };
         self.open_composed(composed, job, Some(Arc::new(example)), cx)
     }
 
     fn close_compose(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = self.fleet.compose_panel() {
-            panel.cancel.cancel();
-        }
+        self.change_compose(cx, |panel| panel.cancel.cancel());
         self.fleet.tool = None;
-        cx.notify();
-    }
-}
-
-/// Blocking. Keep the reviewed matches for this ontology name.
-fn save_matches(store: Option<&SettingsStore>, job: &Job) {
-    if let Some(store) = store
-        && store.save_composition(&job.composition()).is_err()
-    {
-        crate::log_file::notice("compose: reviewed matches not saved");
     }
 }
 
 impl Panel {
-    pub(super) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+    pub(super) fn render(&self, _: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let busy = self.busy.is_some();
-        let ready = matches!(self.preview, Some(Ok(_)));
+        let ready = self.preview.is_some();
         let head = row()
             .child(HEADING.text("Compose"))
             .child(self.ontology.clone())
@@ -454,14 +466,9 @@ impl Panel {
                 d.child(
                     row()
                         .child(SMALL.apply(div()).text_color(theme.muted).child(label))
-                        .child(Button::new("compose-stop", "Stop").on_click(cx.listener(
-                            |s, _, _, cx| {
-                                if let Some(p) = s.fleet.compose_panel() {
-                                    p.cancel.cancel();
-                                }
-                                cx.notify();
-                            },
-                        ))),
+                        .child(Button::new("compose-stop", "Stop").on_click(
+                            cx.listener(|s, _, _, cx| s.change_compose(cx, |p| p.cancel.cancel())),
+                        )),
                 )
             })
             .when_some(self.notice.clone(), |d, notice| {
@@ -480,16 +487,8 @@ impl Panel {
     fn stores(&self, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let mut list = column().child(SectionCaption::new("Databases").rule());
-        let Some(preview) = &self.preview else {
+        let Some(stores) = &self.preview else {
             return list.into_any_element();
-        };
-        let stores = match preview {
-            Ok(stores) => stores,
-            Err(e) => {
-                return list
-                    .child(div().text_color(theme.warn).child(e.clone()))
-                    .into_any_element();
-            }
         };
         for (i, store) in stores.iter().enumerate() {
             let survey = store.survey();
@@ -506,7 +505,7 @@ impl Panel {
                 .debug_selector(move || format!("compose-store-{i}"))
                 .child(
                     row()
-                        .child(HEADING.text(format!("{} · {}", source.letter, source.name)))
+                        .child(HEADING.text(source_label(i, &source.name)))
                         .child(Pill::new(("compose-version", i), version))
                         .child(SMALL.apply(div()).text_color(theme.muted).child(nodes)),
                 )
@@ -554,7 +553,13 @@ impl Panel {
                                 PillTone::Neutral
                             })
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.toggle_compose_label(i, label.clone(), cx)
+                                let label = label.clone();
+                                s.change_compose(cx, |p| {
+                                    let labels = &mut p.plan.sources[i].labels;
+                                    if !labels.remove(&label) {
+                                        labels.insert(label);
+                                    }
+                                })
                             }))
                     }),
             )
@@ -569,14 +574,24 @@ impl Panel {
     fn semantic(&self, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let busy = self.busy.is_some();
-        let ready = matches!(self.preview, Some(Ok(_)));
+        let ready = self.preview.is_some();
         let mut section = column()
             .debug_selector(|| "compose-semantic".into())
             .child(SectionCaption::new("Semantic matches").rule())
             .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
                 "Keys and names match on this device. {} reviewed matches will be merged.",
-                self.accepted.len()
+                self.plan.matches.len()
             )));
+        if self.client.is_none() {
+            return section
+                .child(
+                    div()
+                        .debug_selector(|| "compose-no-secrets".into())
+                        .text_color(theme.warn)
+                        .child("Semantic matches need the system's secret store, which is not available."),
+                )
+                .into_any_element();
+        }
         match &self.semantic {
             Semantic::NotReviewed => {
                 section = section.child(
@@ -602,7 +617,7 @@ impl Panel {
                     .children(disclosure.texts.iter().map(|t| {
                         SMALL.text(format!(
                             "{} · {} · {}",
-                            self.store_name(&t.letter),
+                            self.store_label(&t.letter),
                             t.label,
                             t.text
                         ))
@@ -621,10 +636,7 @@ impl Panel {
                             )
                             .child(Button::new("compose-withdraw", "Cancel").on_click(
                                 cx.listener(|s, _, _, cx| {
-                                    if let Some(p) = s.fleet.compose_panel() {
-                                        p.semantic = Semantic::NotReviewed;
-                                    }
-                                    cx.notify();
+                                    s.change_compose(cx, |p| p.semantic = Semantic::NotReviewed)
                                 }),
                             )),
                     );
@@ -653,9 +665,9 @@ impl Panel {
                             .child(SMALL.text(format!(
                                 "{} · {} “{}” ↔ {} “{}” · score {:.2}",
                                 s.label,
-                                self.store_name(&s.left.letter),
+                                self.store_label(&s.left.letter),
                                 s.left.text,
-                                self.store_name(&s.right.letter),
+                                self.store_label(&s.right.letter),
                                 s.right.text,
                                 s.score
                             )))

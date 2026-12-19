@@ -1,10 +1,12 @@
 //! Fleet → Compose on the worked example's three temporary stores
 //! (docs/design/graph-composition).
 use super::*;
-use crate::shell::home::compose::{Panel, mode_label};
+use crate::services::AppSecrets;
+use crate::shell::composed::HeaderMode;
+use crate::shell::home::compose::Panel;
 use relatitor_core::fleet::compose::{Example, compose};
 use relatitor_core::fleet::context::{OntologyName, State};
-use relatitor_core::model::{Embedding, RecordedClient, RecordedReply, Usage};
+use relatitor_core::model::{Embedding, ModelClient, ModelError, Prompt, Usage};
 use relatitor_core::query::{QueryOutput, RunKind};
 use relatitor_core::result::Value;
 use relatitor_core::session::{CancelToken, Params};
@@ -39,6 +41,7 @@ fn named(example: &Example, names: [&str; 3]) -> Snapshot {
 
 fn check_all(shell: &Entity<Shell>, cx: &mut VisualTestContext, snapshot: Snapshot) {
     shell.update(cx, |s, cx| {
+        cx.set_global(AppSecrets::memory());
         s.fleet.replace(snapshot, cx);
         s.fleet.table.clear_selection();
         for i in 0..s.fleet.table.entries().len() {
@@ -101,6 +104,27 @@ fn compose_is_disabled_for_a_mixed_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn without_the_secret_store_compose_says_semantic_matches_cannot_be_sent(cx: &mut TestAppContext) {
+    let example = Example::create().unwrap();
+    let (shell, cx) = window(ThemeChoice::Dark, None, cx);
+    check_all(&shell, cx, named(&example, ["Agent Memory"; 3]));
+    shell.update(cx, |_, cx| {
+        cx.remove_global::<AppSecrets>();
+    });
+    click(cx, "fleet-compose", false);
+    wait(&shell, cx, "the preview", |s| {
+        panel(s).is_some_and(|p| p.preview.is_some() && p.busy.is_none())
+    });
+    assert!(shell.read_with(cx, |s, _| panel(s).unwrap().client.is_none()));
+    assert!(cx.debug_bounds("compose-no-secrets").is_some());
+    assert!(cx.debug_bounds("compose-review").is_none());
+    assert!(
+        cx.debug_bounds("compose-run").is_some(),
+        "composing needs no key"
+    );
+}
+
+#[gpui::test]
 fn a_composed_graph_opens_as_a_database_and_answers_a_query(cx: &mut TestAppContext) {
     let example = Example::create().unwrap();
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
@@ -112,7 +136,7 @@ fn a_composed_graph_opens_as_a_database_and_answers_a_query(cx: &mut TestAppCont
             panel(s).is_some_and(|p| p.preview.is_some() && p.busy.is_none())
         });
         shell.read_with(cx, |s, _| {
-            let Some(Ok(stores)) = &panel(s).unwrap().preview else {
+            let Some(stores) = &panel(s).unwrap().preview else {
                 panic!("the preview failed");
             };
             let versions: Vec<_> = stores
@@ -137,12 +161,13 @@ fn a_composed_graph_opens_as_a_database_and_answers_a_query(cx: &mut TestAppCont
         click(cx, "compose-run", false);
         wait(&shell, cx, "the composed database", |s| {
             s.workspace().active().is_some_and(|db| {
-                db.state() == &OpenState::Open && s.composed.contains_key(&db.id())
+                db.state() == &OpenState::Open && s.composed.get(db.id()).is_some()
             })
         });
         let id = shell.read_with(cx, |s, _| {
             assert!(s.fleet.tool.is_none());
-            assert_eq!(mode_label(s).as_deref(), Some("Composed · 3 stores"));
+            assert_eq!(HeaderMode::of(s), HeaderMode::Composed { stores: 3 });
+            assert_eq!(HeaderMode::of(s).label(), "Composed · 3 stores");
             assert!(s.recents().is_empty(), "a composed graph is not a recent");
             s.workspace().active_id().unwrap()
         });
@@ -195,7 +220,7 @@ fn a_composed_graph_opens_as_a_database_and_answers_a_query(cx: &mut TestAppCont
 
         // The inspector lists the decision's sources and both statuses.
         shell.update(cx, |s, cx| {
-            show_selection(s, id, Some(Selected::Node(decision.to_string())), cx)
+            show_selection(s, id, Some(Selected::Node(decision.to_string().into())), cx)
         });
         for _ in 0..200 {
             if cx.debug_bounds("inspector-sources").is_some() {
@@ -227,18 +252,41 @@ fn the_compose_demo_opens_its_three_stores(cx: &mut TestAppContext) {
             .is_some_and(|db| db.state() == &OpenState::Open)
     });
     assert_eq!(
-        shell.read_with(cx, |s, _| mode_label(s)),
-        Some("Composed · 3 stores".to_owned())
+        shell.read_with(cx, |s, _| HeaderMode::of(s).label()),
+        "Composed · 3 stores"
     );
     shell.update(cx, |s, cx| s.close_database(id, cx));
     wait(&shell, cx, "the temporary store goes", |_| !path.exists());
 }
 
-fn embedding(vector: &[f32]) -> RecordedReply {
-    RecordedReply::Embedding(Embedding {
-        vector: vector.to_vec(),
-        usage: Usage::default(),
-    })
+/// Embeds Ada to one vector and anyone else to another, whatever order the
+/// requests arrive in, and counts them.
+#[derive(Default)]
+struct ByName {
+    sent: std::sync::atomic::AtomicUsize,
+}
+
+impl ModelClient for ByName {
+    fn stream(
+        &self,
+        _: &Prompt,
+        _: &CancelToken,
+        _: &mut dyn FnMut(&str),
+    ) -> Result<Usage, ModelError> {
+        Err(ModelError::InvalidResponse)
+    }
+
+    fn embed(&self, _: &str, text: &str, _: &CancelToken) -> Result<Embedding, ModelError> {
+        self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Embedding {
+            vector: if text == "Ada" {
+                vec![1., 0.]
+            } else {
+                vec![0., 1.]
+            },
+            usage: Usage::default(),
+        })
+    }
 }
 
 #[gpui::test]
@@ -251,14 +299,10 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
         panel(s).is_some_and(|p| p.preview.is_some() && p.busy.is_none())
     });
     // Ada in A, B and C, and Bob in C: four names to embed.
-    let client = Arc::new(RecordedClient::new([
-        embedding(&[1., 0.]),
-        embedding(&[1., 0.]),
-        embedding(&[1., 0.]),
-        embedding(&[0., 1.]),
-    ]));
+    let client = Arc::new(ByName::default());
+    let sent = |client: &ByName| client.sent.load(std::sync::atomic::Ordering::SeqCst);
     shell.update(cx, |s, _| {
-        s.fleet.compose_panel().unwrap().client = client.clone()
+        s.fleet.compose_panel().unwrap().client = Some(client.clone())
     });
 
     click(cx, "compose-review", false);
@@ -266,18 +310,15 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
         panel(s).is_some_and(|p| p.busy.is_none())
     });
     assert!(cx.debug_bounds("compose-disclosure").is_some());
-    assert!(
-        client.take_requests().is_empty(),
-        "nothing is sent before Send"
-    );
+    assert!(sent(&client) == 0, "nothing is sent before Send");
 
     click(cx, "compose-send", false);
     wait(&shell, cx, "the suggestions", |s| {
         panel(s).is_some_and(|p| p.busy.is_none())
     });
-    assert_eq!(client.take_requests().len(), 4);
+    assert_eq!(sent(&client), 4);
     assert!(cx.debug_bounds("compose-suggestion-0").is_some());
-    let accepted = |s: &Shell| panel(s).unwrap().accepted.len();
+    let accepted = |s: &Shell| panel(s).unwrap().plan.matches.len();
     shell.update(cx, |s, cx| s.accept_match(0, cx));
     assert_eq!(shell.read_with(cx, |s, _| accepted(s)), 1);
     // Every Ada pair scores 1 and Ada with Bob 0: the threshold takes three.
@@ -288,7 +329,7 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
     wait(&shell, cx, "the composed database", |s| {
         s.workspace()
             .active()
-            .is_some_and(|db| db.state() == &OpenState::Open && s.composed.contains_key(&db.id()))
+            .is_some_and(|db| db.state() == &OpenState::Open && s.composed.get(db.id()).is_some())
     });
     let first = shell.read_with(cx, |s, _| s.workspace().active_id().unwrap());
 
@@ -322,21 +363,21 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
     db.checkpoint().unwrap();
     drop(db);
     wait(&shell, cx, "the stale banner", |s| {
-        s.composed.get(&first).is_some_and(|o| o.is_stale())
+        s.composed.get(first).is_some_and(|o| o.is_stale())
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("compose-stale").is_some());
     click(cx, "compose-recompose", false);
     wait(&shell, cx, "the recomposed database", |s| {
         s.workspace().active().is_some_and(|db| {
-            db.id() != first && db.state() == &OpenState::Open && s.composed.contains_key(&db.id())
+            db.id() != first && db.state() == &OpenState::Open && s.composed.get(db.id()).is_some()
         })
     });
     shell.read_with(cx, |s, _| {
         assert!(s.workspace().get(first).is_none());
         let id = s.workspace().active_id().unwrap();
-        assert_eq!(s.composed[&id].accepted().len(), 3);
-        assert!(!s.composed[&id].is_stale());
+        assert_eq!(s.composed.get(id).unwrap().accepted().len(), 3);
+        assert!(!s.composed.get(id).unwrap().is_stale());
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("compose-missing").is_some());

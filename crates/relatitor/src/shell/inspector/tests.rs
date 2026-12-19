@@ -273,7 +273,12 @@ fn every_node_renders(fixture: &str, cx: &mut TestAppContext) -> Option<usize> {
     assert!(!all.is_empty());
     let mut identical = 0;
     for node in &all {
-        select(&shell, id, Some(Selected::Node(node.id.to_string())), cx);
+        select(
+            &shell,
+            id,
+            Some(Selected::Node(node.id.to_string().into())),
+            cx,
+        );
         read(&shell, id, cx);
         let Details::Node(read) = details(&shell, id, cx) else {
             panic!("node {} reads as a node", node.id);
@@ -352,7 +357,7 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
     // The table's chip: through `select_result_element`.
     let key = person.id.to_string();
     shell.update(cx, |s, cx| {
-        s.select_result_element(id, Some(Selected::Node(key.clone())), cx)
+        s.select_result_element(id, Some(Selected::Node(key.as_str().into())), cx)
     });
     cx.run_until_parked();
     // The result holds the node: it shows at once, before the read ends.
@@ -436,7 +441,7 @@ fn a_table_chip_and_a_graph_selection_fill_the_same_inspector(cx: &mut TestAppCo
     click("inspector-end".into(), cx);
     assert_eq!(
         shell.read_with(cx, |s, _| s.route.selection().cloned()),
-        Some(Selected::Node(rel.end.to_string()))
+        Some(Selected::Node(rel.end.to_string().into()))
     );
 }
 
@@ -471,7 +476,7 @@ fn a_box_of_three_nodes_shows_a_count_and_a_list(cx: &mut TestAppContext) {
     let selected = shell.read_with(cx, |s, _| s.route.selected_elements().clone());
     assert_eq!(
         selected,
-        SelectedElements::one(Selected::Node(three[1].clone()))
+        SelectedElements::one(Selected::Node(three[1].as_str().into()))
     );
     read(&shell, id, cx);
     assert!(matches!(details(&shell, id, cx), Details::Node(_)));
@@ -518,7 +523,12 @@ fn a_node_with_500_relationships_reads_a_page_per_click(cx: &mut TestAppContext)
         .find(|n| n.labels == ["Hub"])
         .expect("the hub");
     shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
-    select(&shell, id, Some(Selected::Node(hub.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(hub.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     let groups = shell.read_with(cx, |s, _| s.inspector.get(id).unwrap().groups().to_vec());
     assert_eq!(groups[0].group.count, 500);
@@ -562,7 +572,10 @@ fn a_node_with_500_relationships_reads_a_page_per_click(cx: &mut TestAppContext)
             db.graph(DatabaseTab::Query).unwrap().clone(),
         )
     });
-    assert_eq!(selected, Some(Selected::Node(first.node.id.to_string())));
+    assert_eq!(
+        selected,
+        Some(Selected::Node(first.node.id.to_string().into()))
+    );
     assert!(graph.node(&first.node.id.to_string()).is_some());
     assert!(graph.node(&hub.id.to_string()).is_some());
     assert!(
@@ -817,7 +830,12 @@ fn the_inspector_expands_a_node_and_a_group(cx: &mut TestAppContext) {
         .find(|n| n.labels == ["Hub"])
         .expect("the hub");
     shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
-    select(&shell, id, Some(Selected::Node(hub.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(hub.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     assert!(drawn("inspector-expand".into(), cx));
     assert!(drawn("inspector-group-expand-0".into(), cx));
@@ -916,7 +934,12 @@ fn a_failed_page_shows_why_and_show_more_tries_again(cx: &mut TestAppContext) {
         .find(|n| n.labels == ["Hub"])
         .expect("the hub");
     shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Query, cx));
-    select(&shell, id, Some(Selected::Node(hub.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(hub.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     let loaded = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, _| {
@@ -1151,7 +1174,12 @@ fn long_values_use_the_full_inspector_width_and_copy_without_expanding(cx: &mut 
     let (shell, cx) = open_shell(cx);
     let id = open(&shell, &path, cx);
     let book = nodes(&shell, id, cx).pop().unwrap();
-    select(&shell, id, Some(Selected::Node(book.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(book.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     redraw(&shell, cx);
     let panel = cx.debug_bounds("right-panel").unwrap();
@@ -1192,7 +1220,12 @@ fn copying_a_value_copies_the_text_it_did_before(cx: &mut TestAppContext) {
     let (shell, cx) = open_shell(cx);
     let id = open(&shell, &path, cx);
     let thing = nodes(&shell, id, cx).first().expect("the node").clone();
-    select(&shell, id, Some(Selected::Node(thing.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(thing.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     redraw(&shell, cx);
 
@@ -1306,7 +1339,12 @@ fn open_in_query_loads_a_node_with_its_id_as_a_parameter(cx: &mut TestAppContext
         .into_iter()
         .max_by_key(|n| n.id)
         .expect("a node");
-    select(&shell, id, Some(Selected::Node(node.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(node.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     redraw(&shell, cx);
     assert!(drawn("inspector-copy-cypher".into(), cx));
@@ -1446,7 +1484,7 @@ fn many_rows_reads_the_explore_graph(cx: &mut TestAppContext) {
         "City has a colour slot, not the neutral"
     );
     for (row, (node, caption)) in rows.iter().zip(&three) {
-        assert_eq!(row.selected, Selected::Node(node.clone()));
+        assert_eq!(row.selected, Selected::Node(node.as_str().into()));
         assert_eq!(row.label, Some(("City".to_owned(), slot)));
         assert_eq!(&row.text, caption);
         assert_ne!(row.text, format!("#{node}"));
@@ -1699,7 +1737,12 @@ fn the_schema_link_actions_work_from_the_shell_root(cx: &mut TestAppContext) {
         .into_iter()
         .find(|n| n.labels.iter().any(|l| l == "Person"))
         .expect("a Person");
-    select(&shell, id, Some(Selected::Node(person.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(person.id.to_string().into())),
+        cx,
+    );
     focus_root(cx);
     cx.dispatch_action(super::ShowOnSchemaGraph);
     cx.run_until_parked();

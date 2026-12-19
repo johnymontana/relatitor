@@ -316,7 +316,7 @@ fn typed_places_are_drawn_and_a_click_selects(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(
         selection(&shell, id, cx),
-        Some(Selected::Node(found[2].id.clone()))
+        Some(Selected::Node(found[2].id.as_str().into()))
     );
     settle(&shell, cx, "the selection ring", |s, cx| {
         s.map_view(id).is_some_and(|map| {
@@ -354,7 +354,10 @@ fn typed_places_are_drawn_and_a_click_selects(cx: &mut TestAppContext) {
             .expect("a Place node")
     });
     assert_eq!(highlighted, found[2].id);
-    assert_eq!(selection(&shell, id, cx), Some(Selected::Node(highlighted)));
+    assert_eq!(
+        selection(&shell, id, cx),
+        Some(Selected::Node(highlighted.into()))
+    );
 }
 
 /// The `lens` fixture: Gridtown's Cartesian point is named as not on the map;
@@ -398,7 +401,7 @@ fn lens_cities_fade_outside_the_filter(cx: &mut TestAppContext) {
     });
     assert_eq!(
         selection(&shell, id, cx),
-        Some(Selected::Node(found[lisbon].id.clone()))
+        Some(Selected::Node(found[lisbon].id.as_str().into()))
     );
 }
 

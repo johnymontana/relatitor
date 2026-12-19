@@ -108,8 +108,8 @@ impl Shell {
             error: None,
         };
         let selected = match clicked {
-            bridge::Target::Node { id } => Selected::Node(id),
-            bridge::Target::Relationship { id } => Selected::Relationship(id),
+            bridge::Target::Node { id } => Selected::Node(id.into()),
+            bridge::Target::Relationship { id } => Selected::Relationship(id.into()),
         };
         self.inspect_graph_selection(cx);
         graph::show_selection(self, id, Some(selected), cx);
@@ -151,10 +151,10 @@ impl Shell {
                 .graph(DatabaseTab::Query)
                 .is_some_and(|model| match (target, showing) {
                     (Target::Node(n), Some(Selected::Node(id))) => {
-                        *id == canvas::graph_id(n) && model.node(id).is_some()
+                        *id == canvas::graph_id(n).into() && model.node(id).is_some()
                     }
                     (Target::Relationship(r), Some(Selected::Relationship(id))) => {
-                        *id == canvas::graph_id(r) && model.relationship(id).is_some()
+                        *id == canvas::graph_id(r).into() && model.relationship(id).is_some()
                     }
                     _ => false,
                 })

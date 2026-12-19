@@ -84,7 +84,7 @@ fn copy_cypher_writes_the_integer_id_in() {
         Some("MATCH (n) WHERE id(n) = -3 RETURN n LIMIT 1")
     );
     assert_eq!(
-        cypher_to_copy(&Selected::Relationship(i64::MAX.to_string())).as_deref(),
+        cypher_to_copy(&Selected::Relationship(i64::MAX.to_string().into())).as_deref(),
         Some("MATCH ()-[r]->() WHERE id(r) = 9223372036854775807 RETURN r LIMIT 1")
     );
     // An id that is not an integer gives nothing to copy.
@@ -422,5 +422,8 @@ fn open_in_query_loads_a_constant_with_the_id_a_parameter() {
         None
     );
     assert_eq!(query_to_open(&Selected::Node("n1".into())), None);
-    assert_eq!(query_to_open(&Selected::Relationship(String::new())), None);
+    assert_eq!(
+        query_to_open(&Selected::Relationship(String::new().into())),
+        None
+    );
 }

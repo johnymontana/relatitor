@@ -344,7 +344,7 @@ impl Shell {
 }
 
 impl Panel {
-    pub(super) fn render(&self, cx: &mut Context<Shell>) -> AnyElement {
+    pub(super) fn render(&self, _: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         let busy = matches!(
             self.state,
             State::Selecting | State::Previewing | State::Running(..)

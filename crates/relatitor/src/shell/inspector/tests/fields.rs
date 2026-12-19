@@ -31,7 +31,7 @@ fn edit_typed(theme: ThemeChoice, cx: &mut TestAppContext) {
         .into_iter()
         .find(|n| n.labels.iter().any(|l| l == "Event"))
         .unwrap();
-    let selection = Some(Selected::Node(event.id.to_string()));
+    let selection = Some(Selected::Node(event.id.to_string().into()));
     select(&shell, id, selection.clone(), cx);
     read(&shell, id, cx);
     assert!(!drawn("inspector-fields".into(), cx));
@@ -47,7 +47,7 @@ fn edit_typed(theme: ThemeChoice, cx: &mut TestAppContext) {
     shell.read_with(cx, |s, _| {
         assert_eq!(
             s.workspace().get(id).unwrap().selection(),
-            Some(&Selected::Node(event.id.to_string()))
+            Some(&Selected::Node(event.id.to_string().into()))
         );
         assert_eq!(s.edits.stage(id).unwrap().len(), 0);
     });
@@ -141,7 +141,7 @@ fn edit_typed(theme: ThemeChoice, cx: &mut TestAppContext) {
     select(
         &shell,
         id,
-        Some(Selected::Relationship(rel.id.to_string())),
+        Some(Selected::Relationship(rel.id.to_string().into())),
         cx,
     );
     read(&shell, id, cx);
@@ -187,7 +187,12 @@ fn native_and_list_vectors_stay_read_only(cx: &mut TestAppContext) {
         .into_iter()
         .find(|node| !identical_notes(&node.properties).is_empty())
         .unwrap();
-    select(&shell, id, Some(Selected::Node(node.id.to_string())), cx);
+    select(
+        &shell,
+        id,
+        Some(Selected::Node(node.id.to_string().into())),
+        cx,
+    );
     read(&shell, id, cx);
     assert!(drawn("inspector-edit-name".into(), cx));
     assert!(drawn("inspector-identical".into(), cx));

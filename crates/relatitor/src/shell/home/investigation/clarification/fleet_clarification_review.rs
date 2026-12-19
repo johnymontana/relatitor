@@ -663,17 +663,17 @@ fn remap_review_and_inspect_with_a_missing_source(cx: &mut TestAppContext) {
             (
                 "clarification-inspect-note",
                 "inspector-node",
-                Selected::Node(note.to_string()),
+                Selected::Node(note.to_string().into()),
             ),
             (
                 "clarification-inspect-link",
                 "inspector-relationship",
-                Selected::Relationship(link.to_string()),
+                Selected::Relationship(link.to_string().into()),
             ),
             (
                 "clarification-inspect-task",
                 "inspector-node",
-                Selected::Node(task.to_string()),
+                Selected::Node(task.to_string().into()),
             ),
         ] {
             d.click(button);

@@ -758,7 +758,7 @@ impl Shell {
         nodes.push(node.clone());
         self.add_to_query_graph(id, &nodes, relationships, cx);
         if let Some(db) = self.route.workspace_mut().get_mut(id) {
-            db.select(Some(Selected::Node(node.id.to_string())));
+            db.select(Some(Selected::Node(node.id.to_string().into())));
         }
         cx.notify();
     }

@@ -238,20 +238,22 @@ fn resolve(shell: &Shell, id: DatabaseId, select: &StartSelect) -> Result<Select
     };
     Ok(match select {
         StartSelect::Node(at) => Selected::Node(
-            graph()?
+            (graph()?
                 .nodes()
                 .get(*at)
                 .ok_or("the Query graph has fewer nodes")?
                 .id
-                .clone(),
+                .clone())
+            .into(),
         ),
         StartSelect::Relationship(at) => Selected::Relationship(
-            graph()?
+            (graph()?
                 .relationships()
                 .get(*at)
                 .ok_or("the Query graph has fewer relationships")?
                 .id
-                .clone(),
+                .clone())
+            .into(),
         ),
         StartSelect::Label(label) => Selected::Label(label.clone()),
         StartSelect::Type(rel_type) => Selected::RelationshipType(rel_type.clone()),

@@ -204,7 +204,7 @@ fn node_chip(context: &CellContext, shown: usize, column: usize, node: &Node) ->
         context,
         shown,
         column,
-        Selected::Node(node.id.to_string()),
+        Selected::Node(node.id.to_string().into()),
         chip(tag, caption(&node.properties, node.id), theme),
     )
 }
@@ -235,7 +235,7 @@ fn relationship_chip(
         context,
         shown,
         column,
-        Selected::Relationship(rel.id.to_string()),
+        Selected::Relationship(rel.id.to_string().into()),
         chip(tag, caption, theme),
     )
 }

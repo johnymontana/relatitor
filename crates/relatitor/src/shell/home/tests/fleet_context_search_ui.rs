@@ -259,7 +259,7 @@ fn grouped_search_review_paths_and_comparison(cx: &mut TestAppContext) {
         demo.wait();
         let (source, expected) = demo.read(|tab| {
             let (source, record) = tab.citation_record().unwrap();
-            (source, Selected::Node(record.node.id.to_string()))
+            (source, Selected::Node(record.node.id.to_string().into()))
         });
         demo.shell.read_with(demo.ui, |s, _| {
             assert_eq!(s.route.scope(), Scope::Database);

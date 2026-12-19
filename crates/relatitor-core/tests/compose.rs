@@ -503,10 +503,10 @@ fn the_example_composes_with_provenance_and_a_store_filter() {
             ]
         )]
     );
-    let (nodes, _) = compose::not_from(&graph, "B");
-    assert_eq!(
-        graph.nodes.len() - nodes.len(),
-        4,
-        "Ada, 2.4 and two sources"
-    );
+    let from_b = graph
+        .nodes
+        .iter()
+        .filter(|n| compose::contributed_by(&n.properties, "B"))
+        .count();
+    assert_eq!(from_b, 4, "Ada, 2.4 and two sources");
 }

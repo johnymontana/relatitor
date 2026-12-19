@@ -260,7 +260,7 @@ impl Demo<'_> {
             assert_eq!(s.route.tab(), DatabaseTab::Explore);
             assert_eq!(
                 s.route.selection(),
-                Some(&Selected::Node(record.node.id.to_string()))
+                Some(&Selected::Node(record.node.id.to_string().into()))
             );
             assert_eq!(
                 s.workspace().active().unwrap().database().path(),
@@ -327,7 +327,10 @@ fn commit_and_read_after_source_deletion(cx: &mut TestAppContext) {
         d.click("clarification-inspect-note");
         d.wait("inspector-node");
         d.shell.read_with(d.ui, |s, _| {
-            assert_eq!(s.route.selection(), Some(&Selected::Node(note.to_string())));
+            assert_eq!(
+                s.route.selection(),
+                Some(&Selected::Node(note.to_string().into()))
+            );
         });
     }
 }

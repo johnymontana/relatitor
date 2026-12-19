@@ -66,7 +66,8 @@ fn inspect_and_verify_without_rerunning_or_losing_the_editor(cx: &mut TestAppCon
                 panic!("Person 00")
             };
             let person = node.id;
-            s.route.select(Some(Selected::Node(person.to_string())));
+            s.route
+                .select(Some(Selected::Node(person.to_string().into())));
             person
         });
         wait_for_read(&shell, cx, |s| selected_vector_node(s, id).is_some());

@@ -13,7 +13,8 @@ mod tests;
 mod write;
 
 pub use crate::graph::provenance::{
-    CONFLICTS, Provenance, ProvenanceError, RESERVED, SOURCES, STATUS, Status, provenance,
+    CONFLICTS, Provenance, ProvenanceError, RESERVED, SOURCES, STATUS, Status, contributed_by,
+    provenance,
 };
 pub use example::Example;
 pub use merge::{LabelQuorum, NAME_PROPERTY, NodeRef};
@@ -37,7 +38,7 @@ use super::{
 use crate::engine::{Engine, EngineSession, RelateEngine};
 use crate::ontology::{self, Document, DocumentMetadata, Problem};
 use crate::operate::clone::{CloneError, ClonePlan, CloneReport, run_clone};
-use crate::result::{self, Map, Value};
+use crate::result::Value;
 use crate::session::{CancelToken, Location, Params, RunOptions, Session, SessionError};
 use crate::settings::StoreIdentity;
 use merge::{Rules, Store, StoreData, StoreNode, StoreRel};
@@ -156,29 +157,6 @@ pub fn shared_ontology(rows: &[Row]) -> Option<&str> {
     let name = first.context.group_name()?;
     (RANGE.contains(&rows.len()) && rest.iter().all(|r| r.context.group_name() == Some(name)))
         .then_some(name)
-}
-
-/// The node and relationship ids of `graph` that store `letter` did not
-/// contribute, for a canvas that shows one store's contribution.
-pub fn not_from(graph: &result::Graph, letter: &str) -> (Vec<String>, Vec<String>) {
-    // An element whose provenance cannot be read stays in view.
-    let outside = |props: &Map| {
-        provenance(props).is_some_and(|p| p.is_ok_and(|p| !p.sources.iter().any(|s| s == letter)))
-    };
-    (
-        graph
-            .nodes
-            .iter()
-            .filter(|n| outside(&n.properties))
-            .map(|n| n.id.to_string())
-            .collect(),
-        graph
-            .relationships
-            .iter()
-            .filter(|r| outside(&r.properties))
-            .map(|r| r.id.to_string())
-            .collect(),
-    )
 }
 
 /// The store a preview describes.
