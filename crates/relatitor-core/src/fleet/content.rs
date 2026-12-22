@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use super::{
     Row, Status,
     compare::RANGE,
-    read::{Event, Reads},
+    read::{Event, Reads, Source},
 };
 use crate::catalog;
 use crate::cypher::quote_name;
@@ -143,7 +143,7 @@ pub struct Report {
 /// Frozen source identity and review decision travel together to the worker.
 pub struct Reviewed {
     name: String,
-    path: PathBuf,
+    source: Source,
     mapping: Result<Mapping, SessionError>,
     locked: bool,
 }
@@ -162,7 +162,7 @@ impl super::compare::Comparison {
             .iter()
             .zip(mappings)
             .map(|(column, mapping)| Reviewed {
-                path: column.path.clone(),
+                source: column.source(),
                 name: column.name.clone(),
                 mapping: mapping.and_then(|m| {
                     column
@@ -197,7 +197,7 @@ pub fn compare(
         .zip(mappings)
         .map(|(row, mapping)| Reviewed {
             name: row.name(),
-            path: row.path.clone(),
+            source: Source::from(row),
             mapping,
             locked: row.status == Status::WriterActive,
         })
@@ -282,10 +282,10 @@ pub fn compare_reviewed(
                     .map_err(|issue| issue.message())?;
                 if target.locked {
                     Some(Outcome::failed(SessionError::Locked {
-                        path: target.path.clone(),
+                        path: target.source.path.clone(),
                     }))
                 } else {
-                    selected.push((i, target.path.as_path()));
+                    selected.push((i, target.source.clone()));
                     mappings.insert(i, mapping.clone());
                     None
                 }
@@ -343,7 +343,7 @@ fn finish_reads(
             });
             Column {
                 name: target.name,
-                path: target.path,
+                path: target.source.path,
                 queries: result.queries,
                 schema: result.schema,
                 facts: result.facts,

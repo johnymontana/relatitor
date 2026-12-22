@@ -268,6 +268,11 @@ pub struct Context {
 }
 
 impl Context {
+    /// File observed by discovery. A checkpoint may advance on the same file.
+    pub(super) fn file_id(&self) -> Option<FileId> {
+        self.file_id
+    }
+
     /// A replacement at the same canonical path starts with fresh preferences.
     pub(crate) fn same_file(&self, other: &Self) -> bool {
         self.file_id == other.file_id

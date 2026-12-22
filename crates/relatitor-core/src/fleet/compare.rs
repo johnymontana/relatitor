@@ -11,10 +11,11 @@ use std::sync::mpsc::TryRecvError;
 
 use super::{
     Row,
-    read::{Event, Reads},
+    read::{Event, Reads, Source},
 };
 use crate::catalog::{Catalog, ComparedCatalog, load_for_comparison};
 use crate::session::SessionError;
+use crate::store::FileId;
 
 pub const RANGE: RangeInclusive<usize> = 2..=8;
 
@@ -52,11 +53,19 @@ pub struct Column {
     pub name: String,
     pub path: PathBuf,
     pub state: State,
+    file_id: Option<FileId>,
     preview: Option<Catalog>,
     pub(super) retried: bool,
 }
 
 impl Column {
+    pub(super) fn source(&self) -> Source {
+        Source {
+            path: self.path.clone(),
+            file_id: self.file_id,
+        }
+    }
+
     pub fn catalog(&self) -> Option<&Catalog> {
         match &self.state {
             State::Ready(data) => Some(&data.0),
@@ -96,6 +105,7 @@ impl Comparison {
             .iter()
             .map(|target| Column {
                 path: target.path.clone(),
+                file_id: target.context.file_id(),
                 name: target.name(),
                 state: State::Waiting,
                 preview: target.catalog().cloned().map(Catalog::from),
@@ -119,13 +129,13 @@ impl Comparison {
         &self.columns
     }
 
-    /// Retry one frozen path. The worker checks the current writer lease
+    /// Retry the originally selected file. The worker checks the current writer lease
     /// even if discovery still shows the writer that prompted this retry.
     pub fn retry(&mut self, i: usize, target: &Row, settings: Option<&Path>) -> Result<(), String> {
         if self.busy() || self.columns.get(i).is_none_or(|c| c.path != target.path) {
             return Err("Wait for this comparison to finish and retry the same database.".into());
         }
-        self.reads = Reads::fresh([(i, self.columns[i].path.as_path())], settings, |_, s| {
+        self.reads = Reads::fresh([(i, self.columns[i].source())], settings, |_, s| {
             load_for_comparison(s)
         })
         .map_err(|e| format!("Could not retry the schema read. {e}"))?;
@@ -192,6 +202,7 @@ mod tests {
         let mut column = Column {
             name: "Coding".into(),
             path: path.clone(),
+            file_id: None,
             state: State::Waiting,
             preview: Some(
                 ColdCatalog {
