@@ -117,6 +117,15 @@ impl Origin {
         self.observed
     }
 
+    /// Match the captured handle to the row that supplies a handoff's
+    /// attribution. This runs on selection and performs no filesystem I/O.
+    pub(super) fn matches_row(&self, row: &super::Row) -> bool {
+        self.path() == row.path
+            && self.file.as_ref().is_some_and(|handle| {
+                Some(crate::store::handle_id(handle)) == row.context.file_id()
+            })
+    }
+
     /// Check even when the old session has gone away and there is no
     /// current reader. Never search for or adopt a moved copy.
     pub fn check_path(&self) -> Result<(), Issue> {

@@ -119,6 +119,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.toggle_target` | Toggle the focused database or all matching members of its group (#667) | Space in the Fleet table |
 | `fleet.activate_entry` | Preview the focused database or toggle a group’s expansion (#667) | Enter in the Fleet table |
 | `fleet.search_contexts` | Preview selected contexts and paths for search | none |
+| `fleet.review_handoff` | Review selected citations, optional fields and exact excerpts before copying a local handoff | none |
 | `fleet.stop_search` | Stop Fleet search and keep completed results | none |
 | `fleet.use_selection` | Use the selected source passage as the local clarification excerpt (#678) | none |
 | `fleet.restore_source` | Restore the starting excerpt for this source property (#678) | none |

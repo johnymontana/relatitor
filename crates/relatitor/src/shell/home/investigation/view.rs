@@ -84,6 +84,11 @@ impl Investigation {
                 return body.child(form.render(&shell, cx)).into_any_element();
             }
             Page::Compare => return body.child(self.comparison(&shell)).into_any_element(),
+            Page::Handoff => {
+                return body
+                    .child(self.handoff.render(&shell, cx))
+                    .into_any_element();
+            }
             Page::Results => {}
         }
         let bar = row()
@@ -111,6 +116,9 @@ impl Investigation {
                     false,
                     Shell::stop_search,
                 ))
+            })
+            .when(!self.handoff.draft.items().is_empty(), |d| {
+                d.child(self.handoff.review_button(&shell))
             })
             .when(!self.selected.is_empty(), |d| {
                 d.child(control(

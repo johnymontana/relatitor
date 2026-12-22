@@ -41,7 +41,8 @@ impl Investigation {
             .flex_none()
             .child(back(shell))
             .child(HEADING.text("Compare records"))
-            .child(comparison_status("fleet-record-count", summary));
+            .child(comparison_status("fleet-record-count", summary))
+            .child(self.handoff.review_button(shell));
         // Keep the two choices beside the action, outside the scrolling records.
         let mut roles = row().flex_none().debug_selector(|| "fleet-roles".into());
         for (name, pick) in [("Citation", self.citation), ("Task", self.task)] {
@@ -121,7 +122,8 @@ impl Investigation {
                         .aria_label(field)
                         .w(px(88.))
                         .flex_none()
-                        .p_2()
+                        .px_2()
+                        .py_1()
                         .text_color(cx.theme().muted)
                         .child(field),
                 )
@@ -195,7 +197,8 @@ impl Investigation {
                     .aria_label(value.clone())
                     .min_w_0()
                     .flex_1()
-                    .p_2()
+                    .px_2()
+                    .py_1()
                     .child(value)
                     .into_any_element()]);
             }
@@ -238,6 +241,17 @@ impl Investigation {
         let cited = self.citation == Some(pick);
         let task = self.task == Some(pick);
         let buttons = row()
+            .gap_1()
+            .child(view::button(
+                shell,
+                format!("fleet-handoff-add-{i}"),
+                |id| {
+                    Button::new(id, "Add to handoff")
+                        .aria_label(format!("Add to handoff · {} · {route}", hit.context))
+                        .disabled(!bound || self.busy() || self.stale)
+                },
+                move |s, _, cx| s.add_to_handoff(pick, cx),
+            ))
             .child(control(
                 shell,
                 format!("fleet-origin-details-{i}"),

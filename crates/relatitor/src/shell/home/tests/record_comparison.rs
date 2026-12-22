@@ -42,7 +42,7 @@ fn evidence_routes_compare_one_decision_and_cite_the_selected_origin(cx: &mut Te
         demo.click("fleet-origin-details-0");
         assert!(demo.ui.debug_bounds("fleet-origin-passage-0").is_some());
         assert!(demo.ui.debug_bounds("fleet-origin-passage-1").is_none());
-        press("tab tab tab tab space", demo.ui);
+        press("tab tab tab tab tab space", demo.ui);
         assert!(demo.ui.debug_bounds("fleet-origin-passage-0").is_some());
         assert!(demo.ui.debug_bounds("fleet-origin-passage-1").is_some());
         press("tab tab enter", demo.ui);
@@ -51,13 +51,13 @@ fn evidence_routes_compare_one_decision_and_cite_the_selected_origin(cx: &mut Te
             Some(direct)
         );
         // A citation disables both same-store task buttons.
-        press("shift-tab shift-tab shift-tab enter", demo.ui);
+        press("shift-tab shift-tab shift-tab shift-tab enter", demo.ui);
         assert_eq!(
             demo.read(Investigation::citation_route).as_deref(),
             Some(mapped)
         );
         press("shift-tab shift-tab space", demo.ui);
-        press("tab tab tab space", demo.ui);
+        press("tab tab tab tab space", demo.ui);
         assert!(demo.ui.debug_bounds("fleet-origin-passage-0").is_none());
         assert!(demo.ui.debug_bounds("fleet-origin-passage-1").is_none());
 
@@ -146,7 +146,9 @@ fn record_roles_keep_both_references_and_the_selected_route(cx: &mut TestAppCont
         assert!(focused_label(demo.ui).starts_with("Clear citation · Docs · Mapped source"));
         let route = demo.read(Investigation::citation_route).unwrap();
         assert!(route.contains("M-8") && route.contains("D-17"));
-        press("tab tab tab tab tab tab tab space", demo.ui);
+        press("tab tab tab tab tab", demo.ui);
+        assert!(focused_label(demo.ui).starts_with("Add to handoff · "));
+        press("tab tab tab tab space", demo.ui);
         assert!(
             focused_label(demo.ui).ends_with("T-42"),
             "{}",
@@ -154,14 +156,14 @@ fn record_roles_keep_both_references_and_the_selected_route(cx: &mut TestAppCont
         );
         let selected = tree(demo.ui);
         assert!(selected.contains(citation) && selected.contains(task));
-        press("tab tab tab enter", demo.ui);
+        press("tab tab tab tab enter", demo.ui);
         let changed = tree(demo.ui);
         assert!(changed.contains(alternative) && !changed.contains(task));
         assert_eq!(
             demo.read(Investigation::citation_route).as_ref(),
             Some(&route)
         );
-        press("shift-tab shift-tab shift-tab enter", demo.ui);
+        press("shift-tab shift-tab shift-tab shift-tab enter", demo.ui);
         demo.click("fleet-origin-details-0");
         for width in [620., 1280.] {
             demo.ui.simulate_resize(size(px(width), px(800.)));
