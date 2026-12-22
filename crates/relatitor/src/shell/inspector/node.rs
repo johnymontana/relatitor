@@ -77,8 +77,9 @@ pub fn render(
         .child(KeyValueRow::new("element id", node.id.to_string()).mono())
         .child(actions(db, node, cx))
         .children(super::sources::render(
-            &shell.composed.store_names(id),
-            &node.properties,
+            shell,
+            id,
+            super::sources::Element::Node(node),
             &theme,
         ))
         .children(similar::render(shell, id, node, &theme, cx))

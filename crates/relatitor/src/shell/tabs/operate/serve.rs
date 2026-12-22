@@ -453,6 +453,11 @@ fn ready_to_start(
     }
     let plan = panel.plan(cx)?;
     if plan.mode == ServeMode::ReadWrite
+        && let Some(reason) = shell.composed.write_restriction(id)
+    {
+        return Err(reason.into());
+    }
+    if plan.mode == ServeMode::ReadWrite
         && shell
             .workspace()
             .get(id)
@@ -1075,9 +1080,13 @@ pub fn panel(shell: &Shell, id: DatabaseId, cx: &mut Context<Shell>) -> AnyEleme
         },
     );
 
+    let mut write = Segment::new(ServeMode::ReadWrite.label()).icon(Icon::Edit);
+    if let Some(reason) = shell.composed.write_restriction(id) {
+        write = write.disabled(true).help(reason);
+    }
     let modes = SegmentedControl::new("serve-mode")
         .option(Segment::new(ServeMode::ReadOnly.label()).icon(Icon::Lock))
-        .option(Segment::new(ServeMode::ReadWrite.label()).icon(Icon::Edit))
+        .option(write)
         .selected(match panel.mode {
             ServeMode::ReadOnly => 0,
             ServeMode::ReadWrite => 1,

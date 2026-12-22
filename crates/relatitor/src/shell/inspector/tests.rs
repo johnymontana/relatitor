@@ -7,6 +7,7 @@
 //! test with a message. The store with a node of 500 relationships is built
 //! here, with the embedded engine.
 
+mod composed;
 mod fields;
 mod live;
 

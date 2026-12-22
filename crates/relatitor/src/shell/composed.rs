@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
-use relatitor_core::fleet::compose::{Composed, Example, SourceStore, Staleness};
+use relatitor_core::fleet::compose::{Composed, Example, LabelQuorum, SourceStore, Staleness};
 use relatitor_core::fleet::context::{source_label, source_letters};
 use relatitor_core::shell::{DatabaseId, DatabaseRef, Mode, Route};
 
@@ -22,6 +22,7 @@ use crate::theme::ActiveTheme;
 use crate::typography::SMALL;
 use crate::ui::button::Button;
 use crate::ui::pill::{Pill, PillTone};
+use crate::ui::virtual_list::{VirtualList, VirtualListState};
 
 /// How often an open composed graph checks its sources' checkpoints.
 const STALE_CHECK: Duration = Duration::from_secs(3);
@@ -35,6 +36,14 @@ pub(in crate::shell) struct ComposedGraphs {
 impl ComposedGraphs {
     pub(in crate::shell) fn get(&self, id: DatabaseId) -> Option<&Opened> {
         self.by_database.get(&id)
+    }
+
+    /// Only the live temporary result is protected. A saved copy may also
+    /// contain provenance properties and is an ordinary independent store.
+    pub(in crate::shell) fn write_restriction(&self, id: DatabaseId) -> Option<&'static str> {
+        self.by_database.contains_key(&id).then_some(
+            "This temporary composed graph is read-only. Choose Save as .rl and open the copy to make changes.",
+        )
     }
 
     /// Forgets database `id`'s composed graph and hands it back, to be
@@ -70,6 +79,7 @@ pub(in crate::shell) fn store_label(names: &[String], letter: &str) -> String {
 pub(in crate::shell) struct Opened {
     composed: Arc<Composed>,
     job: Job,
+    coverage: Option<VirtualListState>,
     staleness: Staleness,
     busy: bool,
     notice: Option<String>,
@@ -78,6 +88,11 @@ pub(in crate::shell) struct Opened {
 }
 
 impl Opened {
+    /// Match explanations and disputed targets belong to this snapshot.
+    pub(in crate::shell) fn graph(&self) -> &Composed {
+        &self.composed
+    }
+
     /// The stores composed, excluded ones left out, with their position.
     fn composed_stores(&self) -> impl Iterator<Item = (usize, &SourceStore)> {
         self.composed
@@ -88,6 +103,66 @@ impl Opened {
             .map(|(i, s)| (i, s.store()))
     }
 
+    fn agreement_button(&self, id: DatabaseId, cx: &mut Context<Shell>) -> AnyElement {
+        let count = self.composed_stores().count();
+        let threshold = self.job.plan.quorum.unwrap_or(count).min(count);
+        let label = if count < 2 {
+            "Agreement · Single source".into()
+        } else {
+            format!("Agreement · {threshold} of {count}")
+        };
+        let (action, icon) = if self.coverage.is_some() {
+            ("Hide", Icon::ChevronDown)
+        } else {
+            ("Show", Icon::ChevronRight)
+        };
+        div()
+            .debug_selector(|| "compose-agreement-details".into())
+            .child(
+                Button::new("compose-agreement-details", label.clone())
+                    .icon(icon)
+                    .aria_label(format!("{label} · {action} counts by label and type"))
+                    .on_click(cx.listener(move |shell, _, _, cx| {
+                        if let Some(opened) = shell.composed.by_database.get_mut(&id) {
+                            opened.coverage = opened
+                                .coverage
+                                .is_none()
+                                .then(|| VirtualListState::measured(opened.composed.quorum.len()));
+                            cx.notify();
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Use the same holder counts that classified this snapshot, including
+    /// while the source files have changed and the graph is marked stale.
+    fn coverage_list(&self, list: &VirtualListState) -> AnyElement {
+        if list.count() == 0 {
+            return SMALL.text("No labels or relationship types in this graph.");
+        }
+        let graph = self.composed.clone();
+        div()
+            .debug_selector(|| "compose-coverage".into())
+            .flex_none()
+            .h(px(22. * list.count().min(6) as f32))
+            .child(VirtualList::new(
+                "compose-coverage",
+                list,
+                move |i, _, _| {
+                    let text = coverage_text(&graph.quorum[i]);
+                    SMALL
+                        .apply(div())
+                        .min_h(px(22.))
+                        .role(gpui::Role::Label)
+                        .aria_label(text.clone())
+                        .child(text)
+                        .into_any_element()
+                },
+            ))
+            .into_any_element()
+    }
+
     #[cfg(test)]
     pub(in crate::shell) fn is_stale(&self) -> bool {
         self.staleness == Staleness::Changed
@@ -96,6 +171,25 @@ impl Opened {
     #[cfg(test)]
     pub(in crate::shell) fn accepted(&self) -> &[relatitor_core::fleet::compose::AcceptedMatch] {
         &self.job.plan.matches
+    }
+}
+
+fn coverage_text(row: &LabelQuorum) -> String {
+    let kind = if row.relationship {
+        "Relationship type"
+    } else {
+        "Node label"
+    };
+    if row.stores == 1 {
+        format!(
+            "{kind} · 1 of 1 stores with {} · Single source, added",
+            row.name
+        )
+    } else {
+        format!(
+            "{kind} · Require {} of {} stores with {}",
+            row.required, row.stores, row.name
+        )
     }
 }
 
@@ -151,6 +245,7 @@ impl Shell {
             Opened {
                 composed: Arc::new(composed),
                 job,
+                coverage: None,
                 staleness: Staleness::Unchanged,
                 busy: false,
                 notice: None,
@@ -379,6 +474,7 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
                     .gap(px(6.))
                     .child(SMALL.text(format!("Composed from {}", stores.join(", "))))
                     .child(div().flex_1())
+                    .child(opened.agreement_button(id, cx))
                     .child(
                         div().debug_selector(|| "compose-save".into()).child(
                             Button::new("compose-save", "Save as .rl…")
@@ -387,6 +483,9 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
                         ),
                     ),
             )
+            .when_some(opened.coverage.as_ref(), |d, list| {
+                d.child(opened.coverage_list(list))
+            })
             .when(!excluded.is_empty(), |d| {
                 d.child(warning(
                     "compose-excluded",

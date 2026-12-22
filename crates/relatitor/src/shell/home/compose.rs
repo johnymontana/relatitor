@@ -31,6 +31,7 @@ use crate::typography::{HEADING, SMALL};
 use crate::ui::button::{Button, ButtonKind};
 use crate::ui::pill::{Pill, PillTone};
 use crate::ui::section_caption::SectionCaption;
+use crate::ui::segmented::{Segment, SegmentedControl};
 use crate::ui::text_input::TextInput;
 
 actions!(fleet, [Compose]);
@@ -64,25 +65,73 @@ pub(super) struct Panel {
     /// saved for this ontology name and those accepted here.
     pub(super) plan: Plan,
     pub(super) preview: Option<Vec<StorePreview>>,
+    /// An old survey can still offer label choices while awaiting a new preview.
+    preview_current: bool,
+    /// Saving replaces all approvals for this ontology. Never overwrite an
+    /// unreadable set with only the approvals made in this panel.
+    match_load_error: Option<String>,
     semantic: Semantic,
     threshold: Entity<TextInput>,
     /// None without the system's secret store: nothing can be sent.
     pub(super) client: Option<Arc<dyn ModelClient>>,
     pub(super) busy: Option<&'static str>,
+    /// Job numbers start over when a new panel opens, even for the same stores.
+    lifetime: Arc<()>,
     job: u64,
     cancel: CancelToken,
     notice: Option<String>,
 }
 
 impl Panel {
+    /// A reply is valid for one request in one opening of Compose.
+    pub(super) fn current_job(&self) -> impl Fn(&Panel) -> bool + use<> {
+        let lifetime = self.lifetime.clone();
+        let number = self.job;
+        move |panel| Arc::ptr_eq(&panel.lifetime, &lifetime) && panel.job == number
+    }
+
+    fn participating(&self) -> usize {
+        self.preview
+            .iter()
+            .flatten()
+            .filter(|store| store.exclusion().is_none())
+            .count()
+    }
+
+    fn ready(&self) -> bool {
+        self.preview_current && self.participating() > 0
+    }
+
+    fn invalidate_preview(&mut self) {
+        self.preview_current = false;
+        self.semantic = Semantic::NotReviewed;
+        self.notice = None;
+    }
+
+    fn toggle_label(&mut self, index: usize, label: String) {
+        let labels = &mut self.plan.sources[index].labels;
+        if !labels.remove(&label) {
+            labels.insert(label);
+        }
+        self.invalidate_preview();
+    }
+
     fn is_accepted(&self, suggestion: &Suggestion) -> bool {
         self.plan.matches.contains(&suggestion.accepted())
     }
 
-    /// Adds each match not accepted yet.
+    /// An explicit approval supersedes the same pair on replaced files.
+    /// Automatic reuse above still requires exact file identities.
     fn accept(&mut self, matches: impl IntoIterator<Item = AcceptedMatch>) {
         for candidate in matches {
-            if !self.plan.matches.contains(&candidate) {
+            if let Some(old) = self
+                .plan
+                .matches
+                .iter_mut()
+                .find(|m| m.same_pair(&candidate))
+            {
+                *old = candidate;
+            } else {
                 self.plan.matches.push(candidate);
             }
         }
@@ -180,49 +229,29 @@ impl Shell {
         };
         fleet.notice = None;
         fleet.tool = Some(Tool::Compose(Box::new(Panel {
-            ontology: ontology.clone(),
+            ontology,
             plan,
             preview: None,
+            preview_current: false,
+            match_load_error: None,
             semantic: Semantic::NotReviewed,
             threshold: cx.new(|cx| TextInput::new(cx).text_value(THRESHOLD)),
             client,
             busy: None,
+            lifetime: Arc::new(()),
             job: 0,
             cancel: CancelToken::new(),
             notice: None,
         })));
-        // Matches reviewed for this ontology name before are reused, with
-        // any accepted while they were read.
-        if let Some(store) = self.persist.store.clone() {
-            let read = cx.background_spawn(async move { store.composition(&ontology) });
-            cx.spawn(async move |this, cx| {
-                let saved = read.await;
-                this.update(cx, |shell, cx| {
-                    shell.change_compose(cx, |panel| match saved {
-                        Ok(Some(saved)) if saved.ontology_name == panel.ontology => {
-                            let meanwhile =
-                                std::mem::replace(&mut panel.plan.matches, saved.matches);
-                            panel.accept(meanwhile);
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            panel.notice = Some(format!("Saved matches could not be read. {e}"));
-                        }
-                    });
-                })
-                .ok();
-            })
-            .detach();
-        }
         self.preview_compose(cx);
     }
 
-    /// Changes the open Compose panel, if any, and redraws.
+    /// Keep a running job's scope and reviewed matches frozen.
     fn change_compose(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Panel)) {
-        if let Some(panel) = self.fleet.compose_panel() {
+        if let Some(panel) = self.fleet.compose_panel().filter(|p| p.busy.is_none()) {
             change(panel);
+            cx.notify();
         }
-        cx.notify();
     }
 
     /// Starts the work `start` takes from the open Compose panel, off the UI
@@ -234,10 +263,9 @@ impl Shell {
         &mut self,
         label: &'static str,
         start: impl FnOnce(&mut Panel) -> Option<Box<dyn FnOnce(&CancelToken) -> Result<T, E> + Send>>,
-        finish: impl FnOnce(&mut Panel, T) -> Option<Composed> + 'static,
+        finish: impl FnOnce(&mut Panel, T) -> Option<(Composed, Job)> + 'static,
         cx: &mut Context<Self>,
     ) {
-        let settings = self.fleet.sources.settings_path.clone();
         let Some(panel) = self.fleet.compose_panel().filter(|p| p.busy.is_none()) else {
             return;
         };
@@ -245,7 +273,7 @@ impl Shell {
             return;
         };
         panel.job += 1;
-        let job = panel.job;
+        let current = panel.current_job();
         panel.cancel = CancelToken::new();
         panel.busy = Some(label);
         panel.notice = None;
@@ -254,10 +282,15 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |shell, cx| {
-                let Some(panel) = shell.fleet.compose_panel().filter(|p| p.job == job) else {
+                let Some(panel) = shell.fleet.compose_panel().filter(|p| current(p)) else {
                     return;
                 };
                 panel.busy = None;
+                if panel.cancel.is_cancelled() {
+                    panel.notice = Some("Stopped.".into());
+                    cx.notify();
+                    return;
+                }
                 let composed = match result {
                     Ok(value) => finish(panel, value),
                     Err(e) => {
@@ -265,11 +298,15 @@ impl Shell {
                         None
                     }
                 };
-                if let Some(composed) = composed {
-                    let job = panel.job(settings);
+                if let Some((composed, job)) = composed {
+                    let can_save = panel.match_load_error.is_none();
                     shell.fleet.tool = None;
                     let id = shell.open_composed(composed, job.clone(), None, cx);
-                    shell.save_matches(id, job, cx);
+                    if can_save {
+                        shell.save_matches(id, job, cx);
+                    } else {
+                        shell.composed_notice(id, "Reviewed matches are available only in this tab. The saved matches could not be read.".into(), cx);
+                    }
                 }
                 cx.notify();
             })
@@ -281,17 +318,41 @@ impl Shell {
 
     fn preview_compose(&mut self, cx: &mut Context<Self>) {
         let settings = self.fleet.sources.settings_path.clone();
+        let saved = self.persist.store.clone();
         self.compose_job(
             "Reading each database…",
             |panel| {
+                panel.invalidate_preview();
                 let plan = panel.plan.clone();
+                // Read saved matches with the first preview so a late settings
+                // reply cannot change a reviewed plan or a newly opened panel.
+                let saved = saved.filter(|_| panel.preview.is_none());
+                let ontology = panel.ontology.clone();
                 Some(Box::new(move |cancel| {
-                    compose::preview(&plan, settings.as_deref(), cancel)
+                    let stores = compose::preview(&plan, settings.as_deref(), cancel)?;
+                    let matches = saved.map(|store| store.composition(&ontology));
+                    Ok::<_, ComposeError>((stores, matches))
                 }))
             },
-            |panel, stores| {
+            |panel, (stores, matches)| {
                 panel.preview = Some(stores);
-                panel.semantic = Semantic::NotReviewed;
+                panel.preview_current = true;
+                if panel
+                    .plan
+                    .quorum
+                    .is_some_and(|q| q >= panel.participating())
+                {
+                    panel.plan.quorum = None;
+                }
+                match matches {
+                    Some(Ok(Some(saved))) if saved.ontology_name == panel.ontology => {
+                        panel.plan.matches = saved.matches;
+                    }
+                    Some(Err(e)) => {
+                        panel.match_load_error = Some(format!("Saved matches could not be read. New approvals will stay in this tab. {e}"));
+                    }
+                    _ => {}
+                }
                 None
             },
             cx,
@@ -304,6 +365,9 @@ impl Shell {
         self.compose_job(
             "Reading match candidates…",
             |panel| {
+                if !panel.ready() || panel.participating() < 2 {
+                    return None;
+                }
                 let plan = panel.plan.clone();
                 Some(Box::new(move |cancel| {
                     let stores = compose::candidates(&plan, settings.as_deref(), cancel)
@@ -324,6 +388,9 @@ impl Shell {
         self.compose_job(
             "Asking for suggestions…",
             |panel| {
+                if !panel.ready() || panel.participating() < 2 {
+                    return None;
+                }
                 let client = panel.client.clone()?;
                 let Semantic::Disclosed(disclosure) =
                     std::mem::replace(&mut panel.semantic, Semantic::NotReviewed)
@@ -348,8 +415,13 @@ impl Shell {
         self.compose_job(
             "Composing…",
             |panel| {
+                if !panel.ready() {
+                    return None;
+                }
                 let job = panel.job(settings);
-                Some(Box::new(move |cancel| job.run(cancel)))
+                Some(Box::new(move |cancel| {
+                    job.run(cancel).map(|graph| (graph, job))
+                }))
             },
             |_, composed| Some(composed),
             cx,
@@ -428,8 +500,15 @@ impl Shell {
         self.open_composed(composed, job, Some(Arc::new(example)), cx)
     }
 
+    fn stop_compose(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.fleet.compose_panel() {
+            panel.cancel.cancel();
+            cx.notify();
+        }
+    }
+
     fn close_compose(&mut self, cx: &mut Context<Self>) {
-        self.change_compose(cx, |panel| panel.cancel.cancel());
+        self.stop_compose(cx);
         self.fleet.tool = None;
     }
 }
@@ -438,11 +517,18 @@ impl Panel {
     pub(super) fn render(&self, _: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let busy = self.busy.is_some();
-        let ready = self.preview.is_some();
+        let ready = self.ready();
         let head = row()
             .child(HEADING.text("Compose"))
             .child(self.ontology.clone())
             .child(div().flex_1())
+            .child(
+                div().debug_selector(|| "compose-repreview".into()).child(
+                    Button::new("compose-repreview", "Preview again")
+                        .disabled(busy)
+                        .on_click(cx.listener(|s, _, _, cx| s.preview_compose(cx))),
+                ),
+            )
             .child(
                 div().debug_selector(|| "compose-run".into()).child(
                     Button::new("compose-run", "Compose")
@@ -452,8 +538,10 @@ impl Panel {
                 ),
             )
             .child(
-                Button::new("compose-close", "Close")
-                    .on_click(cx.listener(|s, _, _, cx| s.close_compose(cx))),
+                div().debug_selector(|| "compose-close".into()).child(
+                    Button::new("compose-close", "Close")
+                        .on_click(cx.listener(|s, _, _, cx| s.close_compose(cx))),
+                ),
             );
         column()
             .id("compose-panel")
@@ -467,7 +555,7 @@ impl Panel {
                     row()
                         .child(SMALL.apply(div()).text_color(theme.muted).child(label))
                         .child(Button::new("compose-stop", "Stop").on_click(
-                            cx.listener(|s, _, _, cx| s.change_compose(cx, |p| p.cancel.cancel())),
+                            cx.listener(|s, _, _, cx| s.stop_compose(cx)),
                         )),
                 )
             })
@@ -479,9 +567,74 @@ impl Panel {
                         .child(notice),
                 )
             })
+            .when_some(self.match_load_error.clone(), |d, warning| {
+                d.child(div().text_color(theme.warn).child(warning))
+            })
+            .when(self.preview_current, |d| d.child(self.quorum(cx)))
+            .when(!busy && !self.preview_current && self.preview.is_some(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "compose-needs-preview".into())
+                        .role(gpui::Role::Status)
+                        .text_color(theme.warn)
+                        .child("Showing the previous survey. Choose Preview again to check the current labels."),
+                )
+            })
             .child(self.stores(cx))
             .child(self.semantic(cx))
             .into_any_element()
+    }
+
+    /// Agreement counts stores. Semantic similarity has its own score control.
+    fn quorum(&self, cx: &mut Context<Shell>) -> AnyElement {
+        let count = self.participating();
+        let heading = format!("{count} of {} stores included", self.plan.sources.len());
+        let mut line = row()
+            .debug_selector(|| "compose-agreement".into())
+            .child(HEADING.text("Agreement"))
+            .child(SMALL.text(heading));
+        if count < 2 {
+            return line
+                .child(if count == 0 {
+                    "No store can be composed."
+                } else {
+                    "One store alone can only contribute additions."
+                })
+                .into_any_element();
+        }
+        let mut choices = SegmentedControl::new("compose-quorum")
+            .wrap()
+            .selected(self.plan.quorum.unwrap_or(count) - 2);
+        for required in 2..=count {
+            let label = if required == count {
+                format!("All {count}")
+            } else {
+                format!("{required} of {count}")
+            };
+            choices = choices.option(
+                Segment::new(label)
+                    .help(format!(
+                        "Require agreement from {required} stores where available"
+                    ))
+                    .disabled(self.busy.is_some()),
+            );
+        }
+        line = line.child(
+            choices.on_select(cx.listener(move |shell, index: &usize, _, cx| {
+                shell.change_compose(cx, |panel| {
+                    let required = *index + 2;
+                    if panel.ready() && panel.participating() == count && required <= count {
+                        panel.plan.quorum = (required < count).then_some(required);
+                    }
+                });
+            })),
+        );
+        line.child(
+            SMALL.apply(div()).text_color(cx.theme().muted).child(
+                "Only stores with each label or type count. A single source is an addition.",
+            ),
+        )
+        .into_any_element()
     }
 
     fn stores(&self, cx: &mut Context<Shell>) -> AnyElement {
@@ -523,8 +676,16 @@ impl Panel {
                         .child(exclusion.reason()),
                 );
             }
-            if matches!(store.exclusion(), Some(Exclusion::OverCap { .. })) {
+            if matches!(store.exclusion(), Some(Exclusion::OverCap { .. }))
+                || (store.exclusion().is_none() && !self.plan.sources[i].labels.is_empty())
+            {
                 entry = entry.child(self.label_picker(i, store, cx));
+                if survey.is_some_and(|s| s.labels_cut) {
+                    entry = entry.child(SMALL.text(format!(
+                        "Only the first {} labels are shown.",
+                        compose::MAX_LABELS
+                    )));
+                }
             }
             list = list.child(entry);
         }
@@ -546,27 +707,26 @@ impl Panel {
                     .map(|(j, label)| {
                         let on = chosen.contains(label);
                         let label = label.clone();
-                        Pill::new(("compose-label", i * 1000 + j), label.clone())
-                            .tone(if on {
-                                PillTone::Accent
-                            } else {
-                                PillTone::Neutral
-                            })
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                let label = label.clone();
-                                s.change_compose(cx, |p| {
-                                    let labels = &mut p.plan.sources[i].labels;
-                                    if !labels.remove(&label) {
-                                        labels.insert(label);
-                                    }
+                        div()
+                            .debug_selector(move || format!("compose-label-{i}-{j}"))
+                            .child(
+                                Pill::new(
+                                    ("compose-label", i * compose::MAX_LABELS + j),
+                                    label.clone(),
+                                )
+                                .disabled(self.busy.is_some())
+                                .tone(if on {
+                                    PillTone::Accent
+                                } else {
+                                    PillTone::Neutral
                                 })
-                            }))
+                                .on_click(cx.listener(
+                                    move |s, _, _, cx| {
+                                        s.change_compose(cx, |p| p.toggle_label(i, label.clone()))
+                                    },
+                                )),
+                            )
                     }),
-            )
-            .child(
-                Button::new(("compose-repreview", i), "Preview again")
-                    .disabled(self.busy.is_some() || chosen.is_empty())
-                    .on_click(cx.listener(|s, _, _, cx| s.preview_compose(cx))),
             )
             .into_any_element()
     }
@@ -574,12 +734,12 @@ impl Panel {
     fn semantic(&self, cx: &mut Context<Shell>) -> AnyElement {
         let theme = cx.theme().clone();
         let busy = self.busy.is_some();
-        let ready = self.preview.is_some();
+        let ready = self.ready() && self.participating() >= 2;
         let mut section = column()
             .debug_selector(|| "compose-semantic".into())
             .child(SectionCaption::new("Semantic matches").rule())
             .child(SMALL.apply(div()).text_color(theme.muted).child(format!(
-                "Keys and names match on this device. {} reviewed matches will be merged.",
+                "Keys and names match on this device. {} reviewed matches will be checked.",
                 self.plan.matches.len()
             )));
         if self.client.is_none() {
@@ -634,11 +794,13 @@ impl Panel {
                                         ),
                                 ),
                             )
-                            .child(Button::new("compose-withdraw", "Cancel").on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    s.change_compose(cx, |p| p.semantic = Semantic::NotReviewed)
-                                }),
-                            )),
+                            .child(
+                                Button::new("compose-withdraw", "Cancel")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.change_compose(cx, |p| p.semantic = Semantic::NotReviewed)
+                                    })),
+                            ),
                     );
             }
             Semantic::Suggested(list) => {
@@ -646,14 +808,21 @@ impl Panel {
                     .child(
                         row()
                             .child(SMALL.text("Accept all at or above"))
-                            .child(div().w(px(80.)).child(self.threshold.clone()))
+                            .when(!busy, |d| {
+                                d.child(div().w(px(80.)).child(self.threshold.clone()))
+                            })
+                            .when(busy, |d| {
+                                d.child(SMALL.text(self.threshold.read(cx).text().to_owned()))
+                            })
                             .child(
                                 div()
                                     .debug_selector(|| "compose-accept-above".into())
                                     .child(
-                                        Button::new("compose-accept-above", "Accept all").on_click(
-                                            cx.listener(|s, _, _, cx| s.accept_above(cx)),
-                                        ),
+                                        Button::new("compose-accept-above", "Accept all")
+                                            .disabled(busy)
+                                            .on_click(
+                                                cx.listener(|s, _, _, cx| s.accept_above(cx)),
+                                            ),
                                     ),
                             ),
                     )
@@ -676,7 +845,7 @@ impl Panel {
                                     ("compose-accept", i),
                                     if accepted { "Accepted" } else { "Accept" },
                                 )
-                                .disabled(accepted)
+                                .disabled(busy || accepted)
                                 .on_click(cx.listener(move |s, _, _, cx| s.accept_match(i, cx))),
                             )
                     }));

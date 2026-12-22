@@ -89,8 +89,9 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                 .child(super::node::open_in_query_button(cx)),
         )
         .children(super::sources::render(
-            &shell.composed.store_names(id),
-            &rel.properties,
+            shell,
+            id,
+            super::sources::Element::Relationship(rel),
             &theme,
         ))
         .child(

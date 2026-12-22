@@ -1,5 +1,8 @@
 //! Fleet → Compose on the worked example's three temporary stores
 //! (docs/design/graph-composition).
+mod agreement;
+mod read_only;
+
 use super::*;
 use crate::services::AppSecrets;
 use crate::shell::composed::HeaderMode;
@@ -290,15 +293,95 @@ impl ModelClient for ByName {
 }
 
 #[gpui::test]
+fn a_fresh_approval_replaces_the_same_pair_on_an_old_file(cx: &mut TestAppContext) {
+    use relatitor_core::fleet::Registry;
+    use relatitor_core::fleet::compose::{AcceptedMatch, MatchEnd};
+    use relatitor_core::settings::Composition;
+
+    let mut example = Example::create().unwrap();
+    let pair = |example: &Example| AcceptedMatch {
+        label: "Person".into(),
+        left: MatchEnd::reviewed(&example.plan.sources[0].row, "Ada"),
+        right: MatchEnd::reviewed(&example.plan.sources[1].row, "Ada"),
+    };
+    let old = pair(&example);
+    let planner = old.left.path.clone();
+    let settings = SettingsStore::at(planner.with_file_name("settings"));
+    settings
+        .save_composition(&Composition {
+            ontology_name: "Agent Memory".into(),
+            matches: vec![old.clone()],
+        })
+        .unwrap();
+
+    // Replace the planner with a different file carrying the same words.
+    let other = Example::create().unwrap();
+    fs::rename(&planner, planner.with_file_name("old-planner")).unwrap();
+    fs::rename(&other.plan.sources[0].row.path, &planner).unwrap();
+    example.plan.sources[0].row = Registry::default()
+        .scan(&Sources {
+            recents: vec![planner],
+            ..Default::default()
+        })
+        .rows
+        .pop()
+        .unwrap();
+    let fresh = pair(&example);
+    assert_ne!(fresh, old);
+    let (shell, cx) = window(ThemeChoice::Dark, Some(settings.clone()), cx);
+    wait(&shell, cx, "Fleet settings", |s| s.fleet.ready);
+    check_all(&shell, cx, named(&example, ["Agent Memory"; 3]));
+    click(cx, "fleet-compose", false);
+    wait(&shell, cx, "the preview and saved matches", |s| {
+        panel(s).is_some_and(|p| p.preview.is_some() && p.busy.is_none())
+    });
+    shell.update(cx, |s, _| {
+        let panel = s.fleet.compose_panel().unwrap();
+        assert_eq!(panel.plan.matches.as_slice(), std::slice::from_ref(&old));
+        panel.client = Some(Arc::new(ByName::default()));
+    });
+    click(cx, "compose-review", false);
+    wait(&shell, cx, "the disclosure", |s| {
+        panel(s).unwrap().busy.is_none()
+    });
+    click(cx, "compose-send", false);
+    wait(&shell, cx, "the fresh suggestions", |s| {
+        panel(s).unwrap().busy.is_none()
+    });
+    assert!(shell.read_with(cx, |s, _| panel(s).unwrap().plan.matches.contains(&old)));
+    click(cx, "compose-accept-above", false);
+    shell.read_with(cx, |s, _| {
+        let matches = &panel(s).unwrap().plan.matches;
+        assert!(matches.contains(&fresh));
+        assert!(!matches.contains(&old));
+        assert_eq!(matches.len(), 3);
+    });
+    click(cx, "compose-run", false);
+    wait(&shell, cx, "the saved replacement approval", |s| {
+        s.workspace()
+            .active()
+            .is_some_and(|db| db.state() == &OpenState::Open)
+            && settings
+                .composition("Agent Memory")
+                .ok()
+                .flatten()
+                .is_some_and(|c| c.matches.contains(&fresh) && !c.matches.contains(&old))
+    });
+    assert!(cx.debug_bounds("compose-missing").is_none());
+}
+
+#[gpui::test]
 fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut TestAppContext) {
     let example = Example::create().unwrap();
     let (shell, cx) = window(ThemeChoice::Light, None, cx);
+    cx.simulate_accessibility_activation();
     check_all(&shell, cx, named(&example, ["Agent Memory"; 3]));
     click(cx, "fleet-compose", false);
     wait(&shell, cx, "the preview", |s| {
         panel(s).is_some_and(|p| p.preview.is_some() && p.busy.is_none())
     });
     // Ada in A, B and C, and Bob in C: four names to embed.
+    click(cx, "compose-quorum-0", false);
     let client = Arc::new(ByName::default());
     let sent = |client: &ByName| client.sent.load(std::sync::atomic::Ordering::SeqCst);
     shell.update(cx, |s, _| {
@@ -319,6 +402,13 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
     assert_eq!(sent(&client), 4);
     assert!(cx.debug_bounds("compose-suggestion-0").is_some());
     let accepted = |s: &Shell| panel(s).unwrap().plan.matches.len();
+    // A callback already queued when a job starts cannot revise its matches.
+    shell.update(cx, |s, cx| {
+        s.fleet.compose_panel().unwrap().busy = Some("Composing…");
+        s.accept_match(0, cx);
+        assert_eq!(accepted(s), 0);
+        s.fleet.compose_panel().unwrap().busy = None;
+    });
     shell.update(cx, |s, cx| s.accept_match(0, cx));
     assert_eq!(shell.read_with(cx, |s, _| accepted(s)), 1);
     // Every Ada pair scores 1 and Ada with Bob 0: the threshold takes three.
@@ -381,4 +471,9 @@ fn semantic_review_discloses_first_and_recompose_keeps_the_matches(cx: &mut Test
     });
     cx.run_until_parked();
     assert!(cx.debug_bounds("compose-missing").is_some());
+    assert!(
+        fleet_accessibility::tree(cx)
+            .to_string()
+            .contains("Agreement · 2 of 3")
+    );
 }

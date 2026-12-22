@@ -37,6 +37,7 @@ pub(in crate::shell::tabs::ontology) fn button(
 pub(in crate::shell::tabs::ontology) fn render(
     panel: &Panel,
     id: DatabaseId,
+    write_restriction: Option<&str>,
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -130,7 +131,9 @@ pub(in crate::shell::tabs::ontology) fn render(
             };
             let confirm = if panel.proposal.is_some() { "Save ontology only" } else if *restoring { "Confirm restore" } else { "Confirm save" };
             let unchanged = review.changes().is_empty();
-            let warning = if unchanged {
+            let warning = if let Some(reason) = write_restriction {
+                reason
+            } else if unchanged {
                 "The stored model would be unchanged. Relate normalizes YAML and omits comments."
             } else if panel.proposal.is_some() {
                 "Graph constraints stay unchanged. Relate normalizes YAML and omits comments. Review the clarification separately in Fleet."
@@ -144,7 +147,7 @@ pub(in crate::shell::tabs::ontology) fn render(
                     .child(back("Cancel"))
                     .child(div().debug_selector(|| "ontology-confirm".into())
                         .child(Button::new("ontology-confirm", confirm)
-                            .kind(ButtonKind::Primary).disabled(unchanged)
+                            .kind(ButtonKind::Primary).disabled(unchanged || write_restriction.is_some())
                             .on_click(cx.listener(move |shell, _, _, cx| shell.confirm_ontology(id, cx))))))
                 .when_some(panel.proposal.as_ref(), |body, proposal| {
                     body.child(div().px_3().pt_2().debug_selector(|| "clarification-types".into())

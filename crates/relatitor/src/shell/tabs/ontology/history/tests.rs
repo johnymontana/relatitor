@@ -547,3 +547,55 @@ fn first_save_dark(cx: &mut TestAppContext) {
 fn first_save_light(cx: &mut TestAppContext) {
     first_save(ThemeChoice::Light, cx);
 }
+
+#[gpui::test]
+fn temporary_composition_allows_ontology_review_but_refuses_confirmation(cx: &mut TestAppContext) {
+    use relatitor_core::{fleet::compose, session::CancelToken};
+
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.clone();
+        let example = compose::Example::create().unwrap();
+        let graph = compose::compose(&example.plan, None, &CancelToken::new()).unwrap();
+        let settings = SettingsStore::at(graph.path().parent().unwrap());
+        let (shell, cx) = window(choice, &settings, &mut app);
+        let id = shell.update(cx, |s, cx| {
+            let id = s.open_example(example, graph, cx);
+            s.select_tab(TAB, cx);
+            id
+        });
+        wait(&shell, cx, id, "ontology-empty");
+        shell.update(cx, |s, cx| {
+            let yaml = include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/src/ontology.yaml"
+            ));
+            s.open_ontology_panel(
+                id,
+                None,
+                move || compare(None, Document::parse(yaml), false),
+                cx,
+            );
+        });
+        wait(&shell, cx, id, "ontology-review");
+        click(cx, "ontology-confirm");
+        assert!(cx.debug_bounds("ontology-review").is_some());
+
+        // A direct action must leave the reader and its original document in place.
+        let document = shell.update(cx, |s, cx| {
+            s.confirm_ontology(id, cx);
+            assert!(matches!(
+                s.ontology.0.get(&id),
+                Some(Slot::Panel(Panel { page: Page::Error(reason), .. }))
+                    if reason.contains("read-only")
+            ));
+            assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
+            ontology::get(
+                s.workspace().get(id).unwrap().session().unwrap(),
+                RunOptions::background(),
+            )
+        });
+        assert_eq!(document.wait().unwrap(), None);
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+        cx.run_until_parked();
+    }
+}

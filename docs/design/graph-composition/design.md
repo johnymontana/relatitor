@@ -27,7 +27,7 @@ Fleet can group stores by ontology name, compare their contents and run one stat
 | v1 is bounded, and every limit is stated in words: at most 8 stores (as in Compare) and a node cap per store, set during planning by measurement. A store over the cap is composed only for the labels the user chooses | Agent memories can be large. A silent cut would make "agreed" and "added" wrong | Always choosing labels up front, or no cap |
 | Ask works on the composed graph in v1. Its context explains the reserved properties, so "what do all the agents agree about X?" can plan Cypher on `rt_status` | Asking in plain language is the easiest way to explore what memories share. The ADR-0033 rules apply to the composed graph as one database | Leaving Ask out of v1 |
 | A label's quorum counts only the stores that hold at least one node with that label. The view says, for example, "agreed by 2 of 2 stores with Decision" | A memory that never recorded a kind of thing hasn't disagreed about it. Silence must not look like a contradiction | Counting every selected store, so one store with no decisions keeps every decision out of the base |
-| Semantic matching embeds each candidate node's `name` with one approved OpenAI model. It first shows what will leave the device. Accepted matches are kept by label, store path and name, and found again in the same read that composes | Vectors from different models can't be compared. One model gives every fleet semantic matches. Under ADR-0028 and ADR-0033, approval comes before anything is sent | Stored vectors only, which gives a mixed fleet no semantic matches |
+| Semantic matching embeds each candidate node's `name` with one approved OpenAI model. It first shows what will leave the device. Accepted matches are kept by label, store path, file identity and name, and found again in the same read that composes. A replacement file requires fresh approval | Vectors from different models can't be compared. One model gives every fleet semantic matches. Under ADR-0028 and ADR-0033, approval comes before anything is sent | Stored vectors only, which gives a mixed fleet no semantic matches |
 | Reserved properties use the `rt_` prefix. If a source store already uses one of these names, composing stops for that store and names the clash | Plain names such as `_status` are likely to appear in agent data. Failing loudly beats renaming the source's data without saying so | Keeping `_` names and renaming the source's clashing property |
 | A new style mode colours the canvas by status (agreed, added, contradicted), each with an icon or word as ADR-0016 requires. This is the default on a composed graph. Label colours are one click away, and a store filter shows what a single store contributed | Overlap and conflict are what this view is for, so they show at a glance | Colouring by source store, or label colours with status only in the inspector |
 
@@ -45,12 +45,30 @@ Three agents keep memories that name their ontology "Agent Memory": the planner 
 |---|---|---|---|---|
 | `Person {id: 7, name: "Ada"}` | yes | yes | yes | **agreed**, `rt_sources = [A, B, C]` |
 | `Release {version: "2.4"}` | yes | yes | yes | **agreed** |
-| `Concept "export API"` / `"legacy download endpoint"` | "export API" | "legacy download endpoint" | — | semantic suggestion scored 0.86. Once I accept it: one node, **added by A, B** |
+| `Concept "export API"` / `"legacy download endpoint"` | "export API" | "legacy download endpoint" | other concepts only | semantic suggestion scored 0.86. Once I accept it, the two names share one node, **added by A, B** |
 | `Decision D-17`, `status` | `"approved"` | — | `"superseded"` | **contradicted**. `rt_conflicts.status` holds both values with their stores |
 | `Task T-42 -ASSIGNED_TO-> Person` (`max_count: 1`) | → Ada | — | → Bob | both relationships kept, both **contradicted** |
 | `Source` nodes | — | 12 | — | **added by B**. Quorum counts 1 of 1 stores with `Source` |
 
-The tab opens as `Composed · 3 stores`, coloured by status. The base is Ada, release 2.4 and everything else all three agree on. The researcher's sources and the shared export concept are additions. D-17 and T-42's assignee stand out as the two places where the agents disagree, which is exactly what I need to settle before the 2.4 release. `MATCH (n) WHERE n.rt_status = 'contradicted' RETURN n` lists them, and Ask answers "what do all agents agree about 2.4?" with Cypher on `rt_status`.
+The tab opens as `Composed · 3 stores`, coloured by status. All three agents agree on Ada and release 2.4. The researcher's sources and the shared export concept are additions. D-17 and the assignment for T-42 illustrate two different conflicts. To review both, run these queries separately.
+
+```cypher
+MATCH (n) WHERE n.rt_status = 'contradicted'
+RETURN n, n.rt_sources, n.rt_conflicts
+```
+
+```cypher
+MATCH (task)-[r:ASSIGNED_TO]->(person) WHERE r.rt_status = 'contradicted'
+RETURN task.id, person.name, r.rt_sources
+```
+
+The second query shows Ada and Bob with the sources for each assignment. The task itself has no conflicting property.
+
+### Reading agreement counts (GC9)
+
+The preview offers **All** and each lower count down to two among included stores. A store with an exclusion keeps its letter and reason and contributes no votes. A second path to the same file is excluded so one database cannot supply two votes. The open graph shows the threshold for that snapshot. Expand **Agreement** for counts by node label and relationship type. The first number is the threshold capped by the number of stores with that label or type. The second is the number of stores that hold it. For a node with several labels, the engine counts each store holding any of those labels once.
+
+One source alone cannot establish agreement, even at **1 of 1**. A conflict takes precedence over the threshold. The graph and its counts stay together until the user chooses **Recompose**, which applies the same choice to the new snapshot. See the [Compose controls](../screens.md#compose-stores).
 
 ## What exists
 
