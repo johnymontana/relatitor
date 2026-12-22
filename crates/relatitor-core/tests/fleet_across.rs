@@ -36,6 +36,49 @@ fn wait(run: &mut Across) {
 }
 
 #[test]
+fn replacement_fails_under_the_reviewed_name_but_same_directory_can_advance() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |name: &str, statement: &str| {
+        let path = dir.path().join(name);
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect().unwrap().query(statement).unwrap();
+        db.checkpoint().unwrap();
+    };
+    write("a", "CREATE (:Task)");
+    write("b", "CREATE (:Task)");
+    let mut targets = Registry::default()
+        .scan(&Sources {
+            watched_folders: vec![dir.path().into()],
+            ..Sources::default()
+        })
+        .rows;
+    targets[1].context.correction = Some("Coding agent".into());
+    write("a", "CREATE (:Task)");
+    std::fs::rename(dir.path().join("b"), dir.path().join("old")).unwrap();
+    write("b", "CREATE (:TestResult)");
+    let mut run = Across::start(
+        &targets,
+        None,
+        "MATCH (n:Task) RETURN count(n) AS tasks LIMIT 1",
+        Params::new(),
+        Guardrails::default(),
+    )
+    .unwrap();
+    wait(&mut run);
+    let stack = run.stack();
+    assert_eq!(stack.totals().shown, 1);
+    assert_eq!(stack.totals().failed, 1);
+    assert_eq!(
+        stack.cell(stack.entry(0, false).unwrap(), 1),
+        Some(&Value::Integer(2))
+    );
+    assert_eq!(stack.targets()[1].name(), "B · Coding agent");
+    assert!(matches!(stack.targets()[1].progress, Progress::Failed(_)));
+    assert_eq!(stack.entry(1, false), Some(Entry::Group(1)));
+    assert_eq!(stack.cell(Entry::Group(1), 1), None);
+}
+
+#[test]
 fn counts_across_four_stores_and_one_locked_status() {
     let Some(mut rows) = fixtures() else {
         return;

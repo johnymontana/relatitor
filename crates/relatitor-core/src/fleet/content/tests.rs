@@ -143,7 +143,10 @@ fn stopping_keeps_the_completed_pair_and_marks_only_pending_reads_cancelled() {
     let (tx, rx) = mpsc::channel();
     let targets = ["A", "B", "C"].map(|name| Reviewed {
         name: name.into(),
-        path: name.into(),
+        source: Source {
+            path: name.into(),
+            file_id: None,
+        },
         mapping: Ok(fields().0),
         locked: false,
     });
