@@ -240,8 +240,8 @@ impl Targets {
 /// scalar, list or path is never reinterpreted as an id for editing.
 pub fn row_selection<'a>(rows: impl IntoIterator<Item = &'a [Value]>) -> SelectedElements {
     SelectedElements::from_items(rows.into_iter().flatten().filter_map(|cell| match cell {
-        Value::Node(node) => Some(Selected::Node(node.id.to_string())),
-        Value::Relationship(rel) => Some(Selected::Relationship(rel.id.to_string())),
+        Value::Node(node) => Some(Selected::Node(node.id.to_string().into())),
+        Value::Relationship(rel) => Some(Selected::Relationship(rel.id.to_string().into())),
         _ => None,
     }))
 }

@@ -29,6 +29,7 @@ use crate::catalog::{
     self, ConstraintEntry, EntityKind, Owner, PropertyEntry, SchemaPattern, SchemaProperties,
 };
 use crate::engine::EngineSession;
+use crate::graph::provenance;
 use crate::result::{Column, ResultSet, Value};
 use crate::session::{CancelToken, Params, Pending, RunOptions, Session, SessionError};
 use crate::settings::AiDataSwitches;
@@ -281,6 +282,13 @@ fn metadata(
         properties = catalog::read_properties(&mut run)?;
         if source == ContextSource::Schema {
             check(cancel)?;
+            if let Some(note) = provenance::context_note(
+                owners(&properties)
+                    .flat_map(|(_, entries)| entries.iter().map(|p| p.name.as_str())),
+            ) && !output.push(Section::Graph, note, budget)
+            {
+                return Ok((output, properties, patterns));
+            }
             patterns = catalog::observed_patterns(engine, &options, cancel)?;
             for edge in &patterns {
                 if !output.push(

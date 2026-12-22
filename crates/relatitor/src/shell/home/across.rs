@@ -30,7 +30,6 @@ use relatitor_core::fleet::{
     table::Table,
 };
 use relatitor_core::result::{group_thousands, rows_words};
-use relatitor_core::settings::Guardrails;
 
 actions!(fleet, [RunAcross, StopAcross, GroupAcross]);
 
@@ -305,7 +304,8 @@ impl QueryTab {
         (item, detail)
     }
 
-    pub fn render(&self, limits: Guardrails, cx: &mut Context<Shell>) -> AnyElement {
+    pub fn render(&self, shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
+        let limits = shell.fleet.limits;
         let theme = cx.theme().clone();
         let n = self.checked.len();
         let scope = cx.entity().downgrade();

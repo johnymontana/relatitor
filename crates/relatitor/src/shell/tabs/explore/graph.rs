@@ -35,6 +35,7 @@ use relatitor_core::explore::graph::{
     sample_graph,
 };
 use relatitor_core::graph::result_view::{graph_of, mirror_all};
+use relatitor_core::graph::style::Colouring;
 use relatitor_core::inspect::parse_element_id;
 use relatitor_core::result::{self, group_thousands};
 use relatitor_core::session::RunOptions;
@@ -294,25 +295,14 @@ fn send_focus(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
 /// A sample ended: its model becomes the Explore tab's graph, or the lens
 /// keeps why it did not finish.
 fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
-    let Some(tab) = shell.explore.get_mut(id) else {
+    let Some(runner) = shell.explore.get(id).map(|tab| tab.graph.runner().clone()) else {
         return;
     };
-    let (state, sample) = tab
-        .graph
-        .runner
-        .update(cx, |r, _| (r.state().clone(), r.take_result()));
+    let (state, sample) = runner.update(cx, |r, _| (r.state().clone(), r.take_result()));
     let (RunState::Finished { .. }, Some(sample)) = (state, sample) else {
         cx.notify();
         return;
     };
-    let mut elements = sample.nodes.graph();
-    elements.relationships = sample.relationships.graph().relationships;
-    tab.graph.counts = Some(Counts {
-        nodes: sample.sampled(),
-        relationships: elements.relationships.len(),
-        total: sample.total,
-    });
-    tab.graph.added = sample.added;
     let Some(db) = shell.route.workspace().get(id) else {
         return;
     };
@@ -320,8 +310,23 @@ fn done(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         PreferencesState::Loaded(prefs) => Some(prefs.as_ref().clone()),
         _ => None,
     };
-    let model = graph_of(&elements, prefs.as_ref()).model;
+    let elements = result::Graph::from_values(
+        sample
+            .nodes
+            .rows
+            .iter()
+            .chain(&sample.relationships.rows)
+            .flatten(),
+    );
+    let colouring = Colouring::Auto.resolve(db.is_composed());
+    let model = graph_of(&elements, prefs.as_ref(), colouring).model;
     if let Some(tab) = shell.explore.get_mut(id) {
+        tab.graph.counts = Some(Counts {
+            nodes: sample.sampled(),
+            relationships: elements.relationships.len(),
+            total: sample.total,
+        });
+        tab.graph.added = sample.added;
         tab.graph.coloured_for = prefs.map(|p| p.label_colours);
         tab.graph.elements = Some(elements);
         // A focus not sent was for the sample this one replaces.
@@ -352,7 +357,8 @@ fn restyle(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
     let Some(elements) = lens.elements.as_ref() else {
         return;
     };
-    let styled = graph_of(elements, Some(prefs)).model;
+    let colouring = Colouring::Auto.resolve(db.is_composed());
+    let styled = graph_of(elements, Some(prefs), colouring).model;
     let colours = prefs.label_colours.clone();
     if let Some(tab) = shell.explore.get_mut(id) {
         tab.graph.coloured_for = Some(colours);
@@ -555,7 +561,7 @@ impl Shell {
             // Brought into view once the sample holds it (issue #436).
             tab.graph.focus = Some(node.to_owned());
         }
-        self.select_result_element(id, Some(Selected::Node(node.to_owned())), cx);
+        self.select_result_element(id, Some(Selected::Node(node.to_owned().into())), cx);
         cx.notify();
     }
 

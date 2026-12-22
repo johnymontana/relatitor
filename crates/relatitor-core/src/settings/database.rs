@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fleet::compose::AcceptedMatch;
 use crate::fleet::{
     context::{Context, State},
     evidence::Mapping,
@@ -141,6 +142,26 @@ impl FleetPreferences {
             }
             FleetEdit::Mapping(mapping) => self.mapping = mapping,
         }
+    }
+}
+
+/// The reviewed semantic matches of one ontology-name group, kept for
+/// Recompose (docs/design/graph-composition). Matches are found again by
+/// source path and file identity, label and compared text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composition {
+    /// Case-sensitive, as Fleet groups it.
+    pub ontology_name: String,
+    pub matches: Vec<AcceptedMatch>,
+}
+
+impl Composition {
+    /// 16 hex digits of FNV-1a over the name, the hash of [`StoreIdentity::key`].
+    pub fn key(ontology_name: &str) -> String {
+        let mut hash = Fnv1a::new();
+        hash.write(ontology_name.as_bytes());
+        hash.write(&[0]);
+        format!("{:016x}", hash.0)
     }
 }
 

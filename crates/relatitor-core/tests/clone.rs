@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use relatitor_core::engine::RelateEngine;
 use relatitor_core::operate::clone::{
     CloneError, ClonePlan, StoreCounts, TargetCheck, TargetForm, check_target, count_store,
-    is_bundle_path, offered_targets, run_clone,
+    offered_targets, run_clone,
 };
-use relatitor_core::session::{Location, Session, SessionError, SnapshotFormat};
+use relatitor_core::session::{Location, Session, SessionError, SnapshotFormat, is_bundle_path};
 use support::builder::FIXTURES;
 
 /// Every file under `root` (or `root` itself, for a file) by its path inside

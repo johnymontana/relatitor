@@ -51,6 +51,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+mod status;
+pub use status::{Colouring, StatusChip, apply_status, status_legend};
+
 use super::model::{DEFAULT_NODE_SIZE, GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS};
 use super::result_view::{CAPTION_MAX_CHARS, LegendChip, legend, truncate_caption};
 use crate::catalog::{Catalog, PropertyEntry, base_types};
@@ -557,6 +560,15 @@ pub enum Legend {
         other: usize,
         labels: Vec<LegendChip>,
     },
+    /// A composed graph coloured by `rt_status`: a chip per status, how
+    /// many nodes have no status or one that cannot be read (drawn in the
+    /// neutral), and a chip per label in view, so that a label can be hidden
+    /// and shown again.
+    Status {
+        statuses: Vec<StatusChip>,
+        unknown: usize,
+        labels: Vec<LegendChip>,
+    },
 }
 
 impl Default for Legend {
@@ -579,6 +591,8 @@ impl Legend {
         let mut chips = legend(model);
         match self {
             Legend::Labels(labels) => *labels = chips,
+            // Pending nodes have no status yet: they count under their label.
+            Legend::Status { labels, .. } => status::count_labels(labels, &model.nodes()[appended]),
             Legend::Groups {
                 label,
                 labels,
@@ -616,6 +630,11 @@ impl Legend {
     pub fn len(&self) -> usize {
         match self {
             Self::Labels(chips) => chips.len(),
+            Self::Status {
+                statuses,
+                unknown,
+                labels,
+            } => statuses.len() + usize::from(*unknown > 0) + labels.len(),
             Self::Groups {
                 groups,
                 other,

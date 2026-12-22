@@ -16,9 +16,13 @@ use super::database::{
     MAX_ONTOLOGY_VERSIONS, OntologyVersion, PropertyRef, RelationshipStyle, RememberedRowLimit,
     SavedParameter, SavedQuery, StoreIdentity, TimeGrain,
 };
+use super::writer::Replace;
 use crate::result::Value;
 use crate::session::{Namespace, Params, RunOptions, Session, SessionError};
 use crate::shell::{PanelState, Rect, ShellLayout, WindowPlacement};
+
+mod composition;
+pub(super) use composition::read_composition;
 
 /// One statement and its parameters.
 pub(super) type Statement = (String, Params);
@@ -428,18 +432,31 @@ pub(super) fn read_tags(
         .collect())
 }
 
-pub(super) fn tag_statements(id: &StoreIdentity, tags: &[String]) -> Vec<Statement> {
-    let mut statements = merge_database(id);
-    let value = if tags.is_empty() {
-        Value::Null
-    } else {
-        Value::List(tags.iter().cloned().map(Value::String).collect())
-    };
-    statements.push(statement(
-        SET_TAGS,
-        [("key", Value::String(id.key())), ("tags", value)],
-    ));
-    statements
+/// One store's Fleet tags, replaced whole. Empty clears them.
+#[derive(Debug)]
+pub(super) struct Tags {
+    pub id: StoreIdentity,
+    pub names: Vec<String>,
+}
+
+impl Replace for Tags {
+    fn key(&self) -> String {
+        format!("tags:{}", self.id.key())
+    }
+
+    fn statements(&self) -> Vec<Statement> {
+        let mut statements = merge_database(&self.id);
+        let value = if self.names.is_empty() {
+            Value::Null
+        } else {
+            Value::List(self.names.iter().cloned().map(Value::String).collect())
+        };
+        statements.push(statement(
+            SET_TAGS,
+            [("key", Value::String(self.id.key())), ("tags", value)],
+        ));
+        statements
+    }
 }
 
 // One read for the whole list, or just the edited keys under the writer lease.

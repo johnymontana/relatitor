@@ -244,7 +244,7 @@ const ITEM: &str = "MATCH (i:Item) WHERE i.id = $n RETURN id(i) LIMIT 1";
 fn select_node(shell: &Entity<Shell>, id: DatabaseId, node: i64, cx: &mut VisualTestContext) {
     shell.update(cx, |s, cx| {
         if let Some(db) = s.route.workspace_mut().get_mut(id) {
-            db.select(Some(Selected::Node(node.to_string())));
+            db.select(Some(Selected::Node(node.to_string().into())));
         }
         cx.notify();
     });

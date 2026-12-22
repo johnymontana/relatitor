@@ -353,14 +353,13 @@ mod tests {
     /// only paths, counts, timings, a variable name and the settings store's
     /// notices, never a secret, statement text or parameter values. A new caller
     /// is added here after the same review.
-    const REVIEWED_CALLERS: [&str; 13] = [
+    const REVIEWED_CALLERS: [&str; 12] = [
         "device_zone.rs",
         "finder.rs",
         "services.rs",
         "settings_dir.rs",
         "shell/inspector/state.rs",
         "shell/inspector/state/neighbours.rs",
-        "shell/mod.rs",
         "shell/open.rs",
         "shell/preferences.rs",
         "shell/tabs/query/history/mod.rs",

@@ -1,10 +1,7 @@
 //! A relationship in the inspector: its type, its start and end nodes as
 //! chips (a click selects the node), and its properties.
 
-use std::rc::Rc;
-
 use gpui::{AnyElement, Context, Div, div, prelude::*, px};
-use relatitor_core::inspect::RelationshipDetails;
 use relatitor_core::result;
 use relatitor_core::shell::OpenDatabase;
 
@@ -51,19 +48,10 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                 "inspector-start",
                 db,
                 &d.start,
-                d.clone(),
                 &theme,
                 cx,
             ))
-            .child(end_row(
-                "end",
-                "inspector-end",
-                db,
-                &d.end,
-                d.clone(),
-                &theme,
-                cx,
-            )),
+            .child(end_row("end", "inspector-end", db, &d.end, &theme, cx)),
         None => note("Reading its ends…", &theme),
     };
     div()
@@ -100,6 +88,12 @@ pub fn render(shell: &Shell, db: &OpenDatabase, cx: &mut Context<Shell>) -> AnyE
                 )
                 .child(super::node::open_in_query_button(cx)),
         )
+        .children(super::sources::render(
+            shell,
+            id,
+            super::sources::Element::Relationship(rel),
+            &theme,
+        ))
         .child(
             super::fields::render(shell, db, state, cx).unwrap_or_else(|| {
                 super::node::properties(
@@ -123,7 +117,6 @@ fn end_row(
     selector: &'static str,
     db: &OpenDatabase,
     node: &result::Node,
-    details: Rc<RelationshipDetails>,
     theme: &Theme,
     cx: &mut Context<Shell>,
 ) -> Div {
@@ -162,6 +155,13 @@ fn end_row(
                     .child(caption(node)),
             )
             .on_click(cx.listener(move |shell, _, _, cx| {
+                // The relationship the inspector shows when clicked.
+                let Some(Details::Relationship(details)) =
+                    shell.inspector.get(id).map(|state| state.details())
+                else {
+                    return;
+                };
+                let details = details.clone();
                 let (go, other) = if which == "start" {
                     (&details.start, &details.end)
                 } else {

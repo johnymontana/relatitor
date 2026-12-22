@@ -32,7 +32,7 @@ fn last_result_survives_a_failed_run_in_graph_and_table(cx: &mut TestAppContext)
             let tab = s.query.get(id).unwrap();
             assert!(tab.result_stamp.ends_with("25 rows"));
             (
-                Selected::Node(node.id.clone()),
+                Selected::Node(node.id.as_str().into()),
                 tab.result_stamp.clone(),
                 tab.views.table.table.clone().unwrap(),
             )

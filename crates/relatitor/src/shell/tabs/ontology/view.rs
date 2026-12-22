@@ -28,7 +28,9 @@ pub fn render(shell: &Shell, _window: &mut Window, cx: &mut Context<Shell>) -> A
     };
     let studio = match shell.ontology.0.get(&id) {
         Some(Slot::Ready(studio)) => studio,
-        Some(Slot::Panel(panel)) => return history::render(panel, id, cx),
+        Some(Slot::Panel(panel)) => {
+            return history::render(panel, id, shell.composed.write_restriction(id), cx);
+        }
         Some(Slot::Failed(error)) => {
             return placeholder(
                 EmptyState::new(Icon::Warning, "Could not load the ontology")

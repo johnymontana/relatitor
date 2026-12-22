@@ -72,7 +72,7 @@ use crate::ui::empty_state::EmptyState;
 use crate::ui::search_field::SearchField;
 use crate::ui::text_input::{InputEvent, TextInput};
 
-pub(in crate::shell) use explore::add_to_view;
+pub(in crate::shell) use explore::{add_to_view, refresh};
 pub(in crate::shell) use tools::graph_tools;
 
 actions!(
@@ -174,6 +174,10 @@ impl GraphView {
         &self.exploration
     }
 
+    pub(in crate::shell) fn exploration_mut(&mut self) -> &mut Exploration {
+        &mut self.exploration
+    }
+
     /// What the notice under the tools says, if anything.
     #[cfg_attr(not(test), allow(dead_code))] // Read by the tests.
     pub fn notice(&self) -> Option<&str> {
@@ -240,7 +244,12 @@ pub fn on_result(shell: &mut Shell, id: DatabaseId, cx: &mut Context<Shell>) {
         model,
         captions,
         legend,
-    } = explored_graph(&base, exploration, loaded(db.preferences()));
+    } = explored_graph(
+        &base,
+        exploration,
+        loaded(db.preferences()),
+        db.is_composed(),
+    );
     let full_counts = (model.nodes().len(), model.relationships().len());
     let model = visible(&model, exploration);
     let search = view.search.clone();

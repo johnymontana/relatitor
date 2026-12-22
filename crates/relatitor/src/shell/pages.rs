@@ -19,6 +19,7 @@ use crate::ui::switch::Switch;
 use crate::ui::tab_bar::{Tab, TabBar, TabBarKind};
 use crate::ui::tooltip::Tooltip;
 
+use super::composed::HeaderMode;
 use super::{Shell, Side};
 
 /// The icon of a tab's empty state.
@@ -113,8 +114,10 @@ fn database_header(
         // snapshot and following live.
         .when(!nothing_open, |this| {
             let mode = route.mode();
-            let pill = Pill::new("mode", mode.label()).icon(mode_icon).tone(tone);
-            let pill = if super::open::can_follow_live(route) {
+            // A composed graph is a temporary snapshot of several stores.
+            let header = HeaderMode::of(shell);
+            let pill = Pill::new("mode", header.label()).icon(mode_icon).tone(tone);
+            let pill = if header.can_follow_live(route) {
                 div()
                     .id("mode-toggle")
                     .debug_selector(|| "mode-toggle".into())
@@ -212,6 +215,7 @@ pub fn database(
         .flex_col()
         .size_full()
         .child(header)
+        .children(super::composed::bar(shell, cx))
         .children(super::edit::idle_offer(shell, cx))
         .children(super::edit::validation::bar(shell, cx))
         .children(super::edit::review::panel(shell, cx))

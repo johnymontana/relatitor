@@ -183,6 +183,10 @@ impl Shell {
             return;
         }
         let id = db.id();
+        if let Some(reason) = self.composed.write_restriction(id) {
+            self.edit_warning(id, reason, cx);
+            return;
+        }
         if db.mode() == Mode::Remote {
             self.edit_warning(
                 id,
@@ -369,6 +373,9 @@ fn vault_help(id: DatabaseId, open: bool, cx: &mut Context<Shell>) -> gpui::Div 
 
 pub(super) fn control(shell: &Shell, cx: &mut Context<Shell>) -> Option<gpui::Div> {
     let db = shell.route.workspace().active()?;
+    if shell.composed.write_restriction(db.id()).is_some() {
+        return None;
+    }
     if db.mode() == Mode::Remote {
         let id = db.id();
         return Some(

@@ -16,11 +16,14 @@ use super::{Shell, tabs, tabs::query::views};
 pub(super) struct AppliedStyle {
     colours: LabelColours,
     graph: GraphStyle,
+    /// Whether the catalog said the database is composed, which decides
+    /// the colouring.
+    composed: bool,
 }
 
 impl AppliedStyle {
-    fn matches(&self, colours: &LabelColours, graph: &GraphStyle) -> bool {
-        self.colours == *colours && self.graph == *graph
+    fn matches(&self, colours: &LabelColours, graph: &GraphStyle, composed: bool) -> bool {
+        self.colours == *colours && self.graph == *graph && self.composed == composed
     }
 }
 
@@ -43,17 +46,19 @@ pub(super) fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         ),
     };
     let colours = assigned.as_ref().unwrap_or(&prefs.label_colours);
+    let composed = db.is_composed();
     let refresh = shell.query.get_mut(id).is_some_and(|tab| {
         if tab
             .applied_style
             .as_ref()
-            .is_some_and(|style| style.matches(colours, &prefs.graph_style))
+            .is_some_and(|style| style.matches(colours, &prefs.graph_style, composed))
         {
             return false;
         }
         tab.applied_style = Some(AppliedStyle {
             colours: colours.clone(),
             graph: prefs.graph_style.clone(),
+            composed,
         });
         true
     });

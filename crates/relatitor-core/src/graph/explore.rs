@@ -8,7 +8,8 @@
 //! ([`visible`]). A restyle, a reload of the page or the same result again
 //! therefore never loses an added node or brings back a removed one by
 //! accident. A different result starts a new exploration that keeps only the
-//! hidden labels ([`Exploration::for_new_result`], issue #281). [`changes`] gives the smallest set of additions and removals that
+//! hidden labels, the colouring and a composed graph's store
+//! ([`Exploration::for_new_result`], issue #281). [`changes`] gives the smallest set of additions and removals that
 //! takes the graph showing to the graph wanted, so the nodes in both keep
 //! their places and their selection.
 //!
@@ -25,8 +26,9 @@ use super::bridge::Target;
 use super::model::{
     GraphModel, GraphNode, GraphRelationship, LABEL_SLOTS, NodePosition, Point, Selection,
 };
+use super::provenance::contributed_by;
 use super::result_view::{LegendChip, ResultGraph, graph_of};
-use super::style::Legend;
+use super::style::{Colouring, Legend};
 use crate::result::{self, group_thousands};
 use crate::settings::DatabasePreferences;
 
@@ -64,8 +66,8 @@ impl Direction {
 }
 
 /// What the user changed in the Query graph since the last result. See the
-/// module documentation. A different result keeps only the hidden labels
-/// ([`Exploration::for_new_result`]).
+/// module documentation. A different result keeps only the hidden labels,
+/// the colouring and the store ([`Exploration::for_new_result`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Exploration {
     /// Nodes and relationships added by expansions and from the inspector,
@@ -77,6 +79,12 @@ pub struct Exploration {
     /// Where nodes were dropped, by id. A node hidden and shown again, or
     /// added again after a restyle, comes back there.
     pins: HashMap<String, Point>,
+    /// How the graph is coloured; resolved for the database when drawn.
+    /// Kept for the session only, never saved.
+    colouring: Colouring,
+    /// The store letter whose contribution a composed graph shows, or every
+    /// store. Kept for the session only, never saved.
+    store: Option<String>,
 }
 
 impl Exploration {
@@ -141,6 +149,24 @@ impl Exploration {
         self.hidden_labels.remove(label)
     }
 
+    pub fn colouring(&self) -> Colouring {
+        self.colouring
+    }
+
+    pub fn set_status_colouring(&mut self, colouring: Colouring) {
+        self.colouring = colouring;
+    }
+
+    pub fn store(&self) -> Option<&str> {
+        self.store.as_deref()
+    }
+
+    /// Shows only what the store with `letter` contributed, or every store
+    /// with None.
+    pub fn set_store(&mut self, letter: Option<String>) {
+        self.store = letter;
+    }
+
     pub fn is_hidden(&self, label: &str) -> bool {
         self.hidden_labels.contains(label)
     }
@@ -187,6 +213,8 @@ impl Exploration {
     pub fn for_new_result(&self) -> Exploration {
         Exploration {
             hidden_labels: self.hidden_labels.clone(),
+            colouring: self.colouring,
+            store: self.store.clone(),
             ..Self::default()
         }
     }
@@ -204,7 +232,7 @@ pub fn keep_hidden_chips(
     prefs: Option<&DatabasePreferences>,
 ) {
     let (chips, coloured) = match legend {
-        Legend::Labels(chips) => (chips, None),
+        Legend::Labels(chips) | Legend::Status { labels: chips, .. } => (chips, None),
         Legend::Groups { label, labels, .. } | Legend::Amounts { label, labels, .. } => {
             (labels, Some(label.as_str()))
         }
@@ -243,6 +271,8 @@ pub fn merged(base: &result::Graph, exploration: &Exploration) -> result::Graph 
 
 /// Include removed elements while counting pending edits. Their visibility
 /// cannot change the stage, including edges whose endpoints were removed.
+/// A composed graph showing one store leaves out what that store did not
+/// contribute.
 fn expanded(base: &result::Graph, exploration: &Exploration) -> result::Graph {
     let mut nodes = Vec::with_capacity(base.nodes.len() + exploration.added.nodes.len());
     let mut seen = HashSet::new();
@@ -262,6 +292,10 @@ fn expanded(base: &result::Graph, exploration: &Exploration) -> result::Graph {
             relationships.push(rel.clone());
         }
     }
+    if let Some(letter) = &exploration.store {
+        nodes.retain(|n| contributed_by(&n.properties, letter));
+        relationships.retain(|r| contributed_by(&r.properties, letter));
+    }
     result::Graph {
         nodes,
         relationships,
@@ -274,14 +308,16 @@ fn expanded(base: &result::Graph, exploration: &Exploration) -> result::Graph {
 /// applied. The legend counts every label, hidden ones too, so a hidden
 /// label keeps its chip. View removals are excluded from this count source;
 /// a hidden label the graph holds none of has a chip
-/// with no nodes ([`keep_hidden_chips`]).
+/// with no nodes ([`keep_hidden_chips`]). `composed` is whether the
+/// database is composed, which resolves the exploration's colouring.
 pub fn explored_graph(
     base: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
+    composed: bool,
 ) -> ResultGraph {
     let count_source = merged(base, exploration);
-    let mut graph = draw(&count_source, exploration, prefs);
+    let mut graph = draw(&count_source, exploration, prefs, composed);
     keep_hidden_chips(&mut graph.legend, &exploration.hidden_labels, prefs);
     graph
 }
@@ -293,17 +329,20 @@ pub(crate) fn before_visibility(
     base: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
+    composed: bool,
 ) -> ResultGraph {
     let count_source = expanded(base, exploration);
-    draw(&count_source, exploration, prefs)
+    draw(&count_source, exploration, prefs, composed)
 }
 
 fn draw(
     elements: &result::Graph,
     exploration: &Exploration,
     prefs: Option<&DatabasePreferences>,
+    composed: bool,
 ) -> ResultGraph {
-    let mut graph = graph_of(elements, prefs);
+    let colouring = exploration.colouring.resolve(composed);
+    let mut graph = graph_of(elements, prefs, colouring);
     if !exploration.pins.is_empty() {
         let pinned: Vec<GraphNode> = graph
             .model

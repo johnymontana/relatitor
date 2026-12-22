@@ -22,15 +22,13 @@
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, anchored, deferred, div, point, prelude::*, px,
 };
-use relatitor_core::edit::{
-    ElementId, Target as EditTarget,
-    canvas::{parse_id, pending_properties},
-};
+use relatitor_core::edit::{ElementId, Target as EditTarget, canvas::pending_properties};
 use relatitor_core::graph::bridge::{Layout, Target};
 use relatitor_core::graph::explore::{
     VIEW_NODE_LIMIT, changes, expand_warning_above, explored_graph, hover_tip, visible,
 };
 use relatitor_core::graph::result_view::ResultGraph;
+use relatitor_core::graph::style::Colouring;
 use relatitor_core::graph::{GraphModel, NodePosition, Point};
 use relatitor_core::inspect::expand::{ExpandRequest, Expansion, load_expansion};
 use relatitor_core::inspect::parse_element_id;
@@ -80,11 +78,9 @@ pub const NOTHING_NEW_TEXT: &str = "Every neighbour is already in view.";
 fn target_graph(shell: &Shell, id: DatabaseId) -> Option<(ResultGraph, String)> {
     let view = &shell.query.get(id)?.views.graph;
     let base = view.base.as_ref()?;
-    let prefs = shell
-        .route
-        .workspace()
-        .get(id)
-        .and_then(|db| loaded(db.preferences()));
+    let db = shell.route.workspace().get(id);
+    let prefs = db.and_then(|db| loaded(db.preferences()));
+    let composed = db.is_some_and(|db| db.is_composed());
     if let Some(stage) = shell.edits.stage(id).filter(|stage| !stage.is_empty())
         && let Some(canvas) = shell.edits.canvas(id)
     {
@@ -92,12 +88,13 @@ fn target_graph(shell: &Shell, id: DatabaseId) -> Option<(ResultGraph, String)> 
             base,
             &view.exploration,
             prefs,
+            composed,
             stage,
             &canvas.positions,
         ));
     }
     Some((
-        explored_graph(base, &view.exploration, prefs),
+        explored_graph(base, &view.exploration, prefs, composed),
         String::new(),
     ))
 }
@@ -125,11 +122,11 @@ pub(in crate::shell) fn refresh(
     if let Some(db) = shell.route.workspace_mut().get_mut(id) {
         let gone = |item: &Selected| {
             let target = match item {
-                Selected::Node(key) => parse_id(key).map(EditTarget::Node),
-                Selected::Relationship(key) => parse_id(key).map(EditTarget::Relationship),
+                Selected::Node(key) => key.id().map(EditTarget::Node),
+                Selected::Relationship(key) => key.id().map(EditTarget::Relationship),
                 _ => return false,
             };
-            let Ok(
+            let Some(
                 target @ (EditTarget::Node(ElementId::Temporary(_))
                 | EditTarget::Relationship(ElementId::Temporary(_))),
             ) = target
@@ -497,6 +494,20 @@ impl Shell {
             exploration.hide_label(label);
         }
         tab.views.graph.hover = None;
+        refresh(self, id, cx);
+    }
+
+    /// Colours database `id`'s Query graph by status or by label, for this
+    /// session only.
+    pub(in crate::shell) fn set_status_colouring(
+        &mut self,
+        id: DatabaseId,
+        colouring: Colouring,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tab) = self.query.get_mut(id) {
+            tab.views.graph.exploration.set_status_colouring(colouring);
+        }
         refresh(self, id, cx);
     }
 

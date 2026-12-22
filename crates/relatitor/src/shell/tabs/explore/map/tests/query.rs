@@ -275,7 +275,7 @@ fn top_places_keep_duplicate_names_separate_and_ignore_a_missing_place(cx: &mut 
             cx.run_until_parked();
             assert_eq!(
                 selection(&shell, id, cx),
-                Some(Selected::Node(place.id.clone()))
+                Some(Selected::Node(place.id.as_str().into()))
             );
         }
         let before = selection(&shell, id, cx);

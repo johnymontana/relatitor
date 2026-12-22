@@ -12,14 +12,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use relatitor_core::fleet::compose::{AcceptedMatch, MatchEnd};
 use relatitor_core::query::saved::{new_saved_query, params_of};
 use relatitor_core::result::{Date, DateTime, LocalDateTime, LocalTime, Point, Time, Value};
 use relatitor_core::settings::{
-    AppSettings, ColourSlot, DEFAULT_TIMEOUT_SECS, DatabaseGuardrails, DatabasePreferences,
-    DocumentMapping, HistoryEntry, HistoryOutcome, Lens, MAX_HISTORY_PER_DATABASE, MemorySecrets,
-    ModelChoice, ModelProvider, PropertyRef, RememberedRowLimit, RootSource, SCHEMA_VERSION,
-    STORE_FILE, SavedParameter, SavedQuery, SecretKey, SecretValue, Secrets, SettingsError,
-    SettingsNotice, SettingsStore, StoreIdentity, ThemeChoice, TimeGrain, default_root,
+    AppSettings, ColourSlot, Composition, DEFAULT_TIMEOUT_SECS, DatabaseGuardrails,
+    DatabasePreferences, DocumentMapping, HistoryEntry, HistoryOutcome, Lens,
+    MAX_HISTORY_PER_DATABASE, MemorySecrets, ModelChoice, ModelProvider, PropertyRef,
+    RememberedRowLimit, RootSource, SCHEMA_VERSION, STORE_FILE, SavedParameter, SavedQuery,
+    SecretKey, SecretValue, Secrets, SettingsError, SettingsNotice, SettingsStore, StoreIdentity,
+    ThemeChoice, TimeGrain, default_root,
 };
 use relatitor_core::shell::{Rect, WindowPlacement};
 
@@ -1770,4 +1772,108 @@ fn a_saved_query_with_times_loads_with_the_time_kind() {
         ]
     );
     assert_eq!(params_from_rows(&rows), Ok(params));
+}
+
+#[test]
+fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    write_raw_store(
+        &path,
+        &[
+            "CREATE (:SettingsSchema {version: 13})",
+            "CREATE (:AppSettings {theme: 'light'})",
+        ],
+    );
+    let store = SettingsStore::at(dir.path());
+    assert_eq!(store.notice(), None);
+    assert_eq!(SCHEMA_VERSION, 14);
+    assert_eq!(store.composition("Agent Memory").unwrap(), None);
+
+    let end = |file: &str, text: &str| {
+        use relatitor_core::fleet::{Registry, Sources};
+        let path = dir.path().join(file);
+        write_raw_store(&path, &["CREATE (:Concept)"]);
+        let snapshot = Registry::default().scan(&Sources {
+            recents: vec![path],
+            ..Default::default()
+        });
+        MatchEnd::reviewed(&snapshot.rows[0], text)
+    };
+    let composition = Composition {
+        ontology_name: "Agent Memory".into(),
+        matches: vec![AcceptedMatch {
+            label: "Concept".into(),
+            left: end("planner", "export API"),
+            right: end("researcher", "legacy download endpoint"),
+        }],
+    };
+    store.save_composition(&composition).unwrap();
+    drop(store);
+
+    let again = SettingsStore::at(dir.path());
+    assert_eq!(
+        again.composition("Agent Memory").unwrap(),
+        Some(composition.clone())
+    );
+    assert_eq!(
+        again.composition("agent memory").unwrap(),
+        None,
+        "case-sensitive"
+    );
+    let mut fewer = composition.clone();
+    fewer.matches.clear();
+    again.save_composition(&fewer).unwrap();
+    assert_eq!(again.composition("Agent Memory").unwrap(), Some(fewer));
+    drop(again);
+
+    assert_eq!(
+        read_raw(&path, "MATCH (s:SettingsSchema) RETURN s.version"),
+        [[relate::Value::Int(14)]]
+    );
+    assert_eq!(
+        read_raw(&path, "MATCH (c:Composition) RETURN size(keys(c))"),
+        [[relate::Value::Int(2)]],
+        "only key and ontology_name"
+    );
+    let theme = read_raw(&path, "MATCH (a:AppSettings) RETURN a.theme");
+    assert_eq!(theme, [[relate::Value::String("light".into())]]);
+}
+
+#[test]
+fn a_malformed_accepted_match_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    let key = Composition::key("Agent Memory");
+    write_raw_store(
+        &path,
+        &[
+            &format!("CREATE (:SettingsSchema {{version: {SCHEMA_VERSION}}})"),
+            &format!(
+                "CREATE (:Composition {{key: '{key}', ontology_name: 'Agent Memory'}})\
+                 -[:HAS_ACCEPTED_MATCH]->(:AcceptedMatch {{label: 'Concept', left_path: '/a'}})"
+            ),
+        ],
+    );
+    let store = SettingsStore::at(dir.path());
+    assert!(matches!(
+        store.composition("Agent Memory"),
+        Err(SettingsError::Engine(_))
+    ));
+}
+
+#[test]
+fn saving_a_composition_when_saves_are_stopped_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(STORE_FILE);
+    write_raw_store(&path, &["CREATE (:SettingsSchema {version: 99})"]);
+    let store = SettingsStore::at(dir.path());
+    let composition = Composition {
+        ontology_name: "Agent Memory".into(),
+        matches: Vec::new(),
+    };
+    assert!(matches!(
+        store.save_composition(&composition),
+        Err(SettingsError::Unavailable(SettingsNotice::NewerApp { .. }))
+    ));
 }

@@ -287,7 +287,7 @@ fn copied_cypher_runs_as_pasted_under_safe_mode() {
         .unwrap();
     let owns = details.first_pages[1][0].relationship.id;
 
-    let node = inspect::cypher_to_copy(&Selected::Node(id.to_string())).unwrap();
+    let node = inspect::cypher_to_copy(&Selected::Node(id.to_string().into())).unwrap();
     let rows = session
         .run(&node, Params::new(), safe())
         .wait()
@@ -298,7 +298,7 @@ fn copied_cypher_runs_as_pasted_under_safe_mode() {
         other => panic!("not a node: {other:?}"),
     }
 
-    let rel = inspect::cypher_to_copy(&Selected::Relationship(owns.to_string())).unwrap();
+    let rel = inspect::cypher_to_copy(&Selected::Relationship(owns.to_string().into())).unwrap();
     let rows = session
         .run(&rel, Params::new(), safe())
         .wait()

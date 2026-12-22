@@ -244,6 +244,18 @@ Fleet actions (#82) freeze the selection and build a plan on a background thread
 
 For Copy ontology (#711), `ontology::Review` groups indices of semantic changes by kind during the original comparison. The Fleet panel keeps the chosen source path, the frozen destination letters and separate scroll positions for each document’s changes and YAML lines. Switching previews never changes the plan. Confirm lists the eligible paths and consumes the same reviewed entries as before.
 
+### Composition in Fleet
+
+Fleet → **Compose** (`fleet.compose`) combines two to eight checked stores of one cached ontology name into a temporary, read-only graph. [Proposed ADR-0057](adr/ADR/0057-composing-stores-explicit-provenance-tagged-identity.md) describes this operation alongside the stacked results in ADR-0039. The shell uses `shell/home/compose.rs` for review and `shell/composed.rs` for the open graph. The UI asks the core and builds no Cypher (ADR-0004).
+
+The common reader in `relatitor-core/src/fleet/compose.rs` checks each selected file before and after a snapshot read. It also verifies the stored ontology name. Two paths to the same file count once. An excluded store keeps its original letter and reason. It contributes no semantic candidates, graph elements or votes. A checkpoint or identity change invalidates the freshness check on an open tab.
+
+`compose/merge.rs` considers complete ontology keys, then normalised names, then semantic matches the user accepted. A group can contain at most one node from each store. Engine IDs have meaning only in their own snapshot. A source must hold a label or relationship type to count toward its quorum. At least two sources must support an agreement. A contradictory value or single-target relationship takes priority over agreement.
+
+`compose/write.rs` builds a temporary directory store with one graph surface (ADR-0047). Each element carries `rt_sources` and `rt_status` (`agreed`, `added` or `contradicted`). Conflicting properties are omitted and their values by source go in `rt_conflicts` as JSON text. Relate 1.6.0 refuses map properties. All disputed relationships remain in the graph. A source using a reserved property is excluded.
+
+`compose/semantic.rs` limits disclosure to candidate labels shared across stores. Approval covers the exact texts and model shown. Settings schema 14 stores each accepted pair under the ontology name with its label, paths, file identities and reviewed names (ADR-0051). Path-only records from an earlier draft require fresh approval. Recompose resolves both ends again and reports ambiguous or missing matches.
+
 ### Agent contexts in Fleet
 
 From empty Fleet, **Try the 2.4 example** (#682) starts `fleet::demo_workspace::DemoWorkspace` on a worker. The core builds three stores in an owned temporary directory from [synthetic sources](../fixtures/README.md#agent-context-in-fleet). Local `context_search::Run` results supply the decision and task references. Only staging takes an edit lease, through the ordinary clarification preview and stage checks. The guided panel in `shell/home/demo_workspace.rs` owns the stage separately from personal editors and has no commit action. Reset drops the panel and its directory. The example never enters the settings store or Fleet watcher.

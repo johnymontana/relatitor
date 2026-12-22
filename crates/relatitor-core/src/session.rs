@@ -58,7 +58,7 @@ pub use options::{
     DEFAULT_TIMEOUT, Explained, LimitChoices, Namespace, OpenConfig, OpenLimit, OpenLimits, Params,
     RunOptions, SessionKind,
 };
-pub use store::{Location, SnapshotFormat, Store, StoreForm};
+pub use store::{Location, SnapshotFormat, Store, StoreForm, is_bundle_path};
 
 use crate::engine::{Engine, EngineSession};
 use crate::result::ResultSet;
@@ -177,10 +177,12 @@ impl Session {
         Self::start(engine, store, config)
     }
 
-    /// Creates a single-file `.rl` store that does not exist yet and opens it
-    /// holding its writer lease. [`Session::open_writer`] describes the store
-    /// first, which fails for a missing file; the engine creates the file
-    /// when it opens it for writing. For the settings store only (ADR-0051).
+    /// Creates a store that does not exist yet and opens it holding its
+    /// writer lease: a single `.rl` file, or a directory for any other path.
+    /// [`Session::open_writer`] describes the store first, which fails for a
+    /// missing path; the engine creates it when it opens it for writing. For
+    /// a composed graph and new test stores. Fails when something is already
+    /// at `path`: see [`Session::open_or_create_writer`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn create_writer(
         engine: &dyn Engine,
@@ -188,11 +190,17 @@ impl Session {
         safe_mode: bool,
     ) -> Result<Self, SessionError> {
         if path.exists() {
-            return Self::open_writer(engine, &Location::path(path), safe_mode);
+            return Err(SessionError::Io {
+                message: format!("{} already exists.", path.display()),
+            });
         }
         let store = Store {
             location: Location::path(path),
-            form: StoreForm::Bundle,
+            form: if store::is_bundle_path(path) {
+                StoreForm::Bundle
+            } else {
+                StoreForm::Directory
+            },
             snapshot_format: None,
             format_version: None,
             bundle_version: None,
@@ -200,6 +208,21 @@ impl Session {
         };
         let config = OpenConfig::granted_writer().with_safe_mode(safe_mode);
         Self::start(engine, store, config)
+    }
+
+    /// The store at `path` with its writer lease, created when it is missing:
+    /// for the settings store (ADR-0051).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_or_create_writer(
+        engine: &dyn Engine,
+        path: &std::path::Path,
+        safe_mode: bool,
+    ) -> Result<Self, SessionError> {
+        if path.exists() {
+            Self::open_writer(engine, &Location::path(path), safe_mode)
+        } else {
+            Self::create_writer(engine, path, safe_mode)
+        }
     }
 
     fn open_any(

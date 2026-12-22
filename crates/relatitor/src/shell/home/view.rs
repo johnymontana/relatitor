@@ -67,12 +67,13 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         );
     let content = if let Some(tool) = &fleet.tool {
         match tool {
-            Tool::Demo(panel) => panel.render(&fleet.demo_focus, cx),
-            Tool::Review(review) => review.render(cx),
-            Tool::Investigation(search) => search.render(cx),
-            Tool::Maintenance(tab) => tab.render(cx),
+            Tool::Demo(panel) => panel.render(shell, cx),
+            Tool::Review(review) => review.render(shell, cx),
+            Tool::Investigation(search) => search.render(shell, cx),
+            Tool::Maintenance(tab) => tab.render(shell, cx),
             Tool::Compare(tab) => tab.render(shell, cx),
-            Tool::QueryAcross(tab) => tab.render(fleet.limits, cx),
+            Tool::QueryAcross(tab) => tab.render(shell, cx),
+            Tool::Compose(panel) => panel.render(shell, cx),
         }
     } else {
         let grid = div()
@@ -471,6 +472,13 @@ fn actions(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     .on_click(cx.listener(|shell, _, _, cx| {
                         shell.fleet.choose(Destination::QueryAcross, cx)
                     })),
+            ),
+        )
+        .child(
+            div().debug_selector(|| "fleet-compose".into()).child(
+                Button::new("fleet-compose", "Compose")
+                    .disabled(fleet.composable().is_none())
+                    .on_click(cx.listener(|s, _, _, cx| s.start_compose(cx))),
             ),
         )
         .child(

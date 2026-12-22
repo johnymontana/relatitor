@@ -241,8 +241,8 @@ impl Stage {
             }
             let id = result.id.to_string();
             let selected = match at {
-                Target::Node(_) => Selected::Node(id),
-                Target::Relationship(_) => Selected::Relationship(id),
+                Target::Node(_) => Selected::Node(id.into()),
+                Target::Relationship(_) => Selected::Relationship(id.into()),
             };
             let outcome = match at {
                 _ if deleted.contains(&at) => Outcome::Deleted,

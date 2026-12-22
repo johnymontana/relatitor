@@ -13,8 +13,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::app::AppSettings;
 use super::database::{
-    DatabaseGuardrails, DatabasePreferences, FleetEdit, FleetPreferences, HistoryEntry,
-    MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, OntologyVersion, SavedQuery, StoreIdentity,
+    Composition, DatabaseGuardrails, DatabasePreferences, FleetEdit, FleetPreferences,
+    HistoryEntry, MAX_HISTORY_PER_DATABASE, MAX_ONTOLOGY_VERSIONS, OntologyVersion, SavedQuery,
+    StoreIdentity,
 };
 use super::merge::{DatabaseChange, LibraryChange, LibraryConflict, LibraryMove, merge_database};
 use super::migrate::{self, MIGRATIONS, SCHEMA_VERSION};
@@ -298,7 +299,7 @@ impl Shared {
             message: format!("{}: {err}", self.root.display()),
         })?;
         let path = self.store_path();
-        self.retry_locked(|| Session::create_writer(self.engine.as_ref(), &path, false))
+        self.retry_locked(|| Session::open_or_create_writer(self.engine.as_ref(), &path, false))
     }
 }
 
@@ -634,6 +635,27 @@ impl SettingsStore {
         self.fleet_snapshot(|session| model::read_fleet(session, None))
     }
 
+    /// The saved composition of one ontology-name group, or `None`. Call off
+    /// the UI thread.
+    pub fn composition(&self, ontology_name: &str) -> Result<Option<Composition>, SettingsError> {
+        self.fleet_snapshot(|session| model::read_composition(session, ontology_name))
+    }
+
+    /// Replace the group's sources and accepted matches, and wait for the
+    /// settings transaction. Call off the UI thread.
+    pub fn save_composition(&self, composition: &Composition) -> Result<(), SettingsError> {
+        self.ensure_loaded();
+        {
+            let mut state = lock(&self.inner.shared.state);
+            if let Some(notice) = state.notice.as_ref().filter(|n| n.saves_disabled()) {
+                return Err(SettingsError::Unavailable(notice.clone()));
+            }
+            state.pending.replace(composition.clone());
+            self.queue(state);
+        }
+        self.flush()
+    }
+
     fn fleet_snapshot<T: Default>(
         &self,
         read: impl FnOnce(&Session) -> Result<T, SessionError>,
@@ -683,7 +705,10 @@ impl SettingsStore {
                 .filter(|s| !s.is_empty() && seen.insert(*s))
                 .map(str::to_owned)
                 .collect();
-            state.pending.tags.insert(id.key(), (id.clone(), names));
+            state.pending.replace(model::Tags {
+                id: id.clone(),
+                names,
+            });
             self.queue(state);
         }
     }

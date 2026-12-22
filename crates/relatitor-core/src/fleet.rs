@@ -5,6 +5,7 @@
 pub mod across;
 pub mod clarification;
 pub mod compare;
+pub mod compose;
 pub mod content;
 pub mod context;
 pub mod context_search;
@@ -33,6 +34,7 @@ use discover::{Discovery, Kind, Stamp, canonical};
 use writers::Writers;
 
 pub use discover::MAX_DEPTH;
+#[doc(hidden)]
 pub use watch::Watcher;
 
 /// Refresh these inputs after a settings edit. The scanner has no settings

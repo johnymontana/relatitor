@@ -24,7 +24,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::model::{GraphModel, LabelSlots, Selection};
-use super::style::{self, Legend};
+use super::style::{self, Colouring, Legend};
 use crate::result::{self, ResultSet, Value};
 use crate::settings::DatabasePreferences;
 use crate::shell::{Selected, SelectedElements};
@@ -123,12 +123,21 @@ pub struct ResultGraph {
 /// applied ([`style::apply_style`]): captions, sizes, widths and colour by a
 /// property. With none, as before the preferences are loaded or with no
 /// settings store, labels take slots by node count in this result.
+/// Coloured by label; [`graph_of`] takes the colouring.
 pub fn result_graph(rows: &ResultSet, prefs: Option<&DatabasePreferences>) -> ResultGraph {
-    graph_of(&rows.graph(), prefs)
+    graph_of(&rows.graph(), prefs, Colouring::Labels)
 }
 
 /// The graph of the elements in `graph`. See [`result_graph`].
-pub fn graph_of(graph: &result::Graph, prefs: Option<&DatabasePreferences>) -> ResultGraph {
+/// `colouring` is resolved for the database ([`Colouring::resolve`]): by
+/// status, or otherwise by label. It is never decided from what `graph`
+/// holds, so a result without the provenance properties still colours by
+/// status on a composed database.
+pub fn graph_of(
+    graph: &result::Graph,
+    prefs: Option<&DatabasePreferences>,
+    colouring: Colouring,
+) -> ResultGraph {
     let mut model = match prefs {
         Some(prefs) => {
             GraphModel::from_result_with(graph, LabelSlots::from_colours(&prefs.label_colours))
@@ -171,7 +180,13 @@ pub fn graph_of(graph: &result::Graph, prefs: Option<&DatabasePreferences>) -> R
             .expect("every node changed is in the model");
     }
     let colour_by = prefs.and_then(|p| style::apply_style(&mut model, graph, &p.graph_style));
-    let legend = style::legend_for(&model, colour_by.as_ref());
+    let legend = if colouring == Colouring::Status {
+        let labels = legend(&model);
+        let statuses = style::apply_status(&mut model, graph);
+        style::status_legend(labels, &statuses)
+    } else {
+        style::legend_for(&model, colour_by.as_ref())
+    };
     ResultGraph {
         model,
         captions,

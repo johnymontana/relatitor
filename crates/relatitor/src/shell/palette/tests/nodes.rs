@@ -163,7 +163,7 @@ fn typing_fast_arms_one_timer_and_the_fallback_shows_its_notice(cx: &mut TestApp
     let selection = shell.read_with(cx, |s, _| {
         s.workspace().get(id).and_then(|db| db.selection().cloned())
     });
-    assert_eq!(selection, Some(Selected::Node(node)));
+    assert_eq!(selection, Some(Selected::Node(node.into())));
     // It opens on the Explore tab's Graph lens, on the hit's label (#420).
     assert_eq!(
         shell.read_with(cx, |s, _| (

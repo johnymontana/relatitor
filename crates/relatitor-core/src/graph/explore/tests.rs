@@ -37,7 +37,7 @@ fn ids<T>(items: &[T], id: impl Fn(&T) -> &str) -> Vec<String> {
 }
 
 fn full(exploration: &Exploration) -> GraphModel {
-    explored_graph(&base(), exploration, None).model
+    explored_graph(&base(), exploration, None, false).model
 }
 
 #[test]
@@ -113,7 +113,10 @@ fn a_hidden_label_keeps_its_chip_and_a_round_trip_keeps_pins() {
         x: 7.,
         y: -2.,
     }]);
-    let shown = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    let shown = visible(
+        &explored_graph(&b, &exploration, None, false).model,
+        &exploration,
+    );
     assert_eq!(
         shown.node("4").unwrap().pinned,
         Some(Point { x: 7., y: -2. })
@@ -121,7 +124,7 @@ fn a_hidden_label_keeps_its_chip_and_a_round_trip_keeps_pins() {
 
     assert!(exploration.hide_label("City"));
     assert!(!exploration.hide_label("City"));
-    let graph = explored_graph(&b, &exploration, None);
+    let graph = explored_graph(&b, &exploration, None, false);
     let hidden = visible(&graph.model, &exploration);
     assert!(hidden.node("4").is_none());
     assert!(hidden.relationship("12").is_none());
@@ -138,7 +141,10 @@ fn a_hidden_label_keeps_its_chip_and_a_round_trip_keeps_pins() {
     assert!(change.add_nodes.is_empty());
 
     assert!(exploration.show_label("City"));
-    let back = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    let back = visible(
+        &explored_graph(&b, &exploration, None, false).model,
+        &exploration,
+    );
     assert_eq!(back, shown, "showing it again restores it, pin and all");
     let change = changes(&hidden, &back);
     assert_eq!(ids(&change.add_nodes, |n| &n.id), ["4"]);
@@ -154,10 +160,16 @@ fn a_node_with_two_labels_hides_only_when_both_are_hidden() {
     };
     let mut exploration = Exploration::new();
     exploration.hide_label("Person");
-    let shown = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    let shown = visible(
+        &explored_graph(&b, &exploration, None, false).model,
+        &exploration,
+    );
     assert_eq!(ids(shown.nodes(), |n| &n.id), ["1"]);
     exploration.hide_label("Author");
-    let shown = visible(&explored_graph(&b, &exploration, None).model, &exploration);
+    let shown = visible(
+        &explored_graph(&b, &exploration, None, false).model,
+        &exploration,
+    );
     assert!(shown.nodes().is_empty());
     // A node with no label is never hidden.
     assert!(!is_hidden_node(&[], &exploration));
@@ -251,7 +263,9 @@ fn a_new_result_keeps_only_the_hidden_labels() {
 fn chips_of(legend: &Legend) -> Vec<(String, u32, usize)> {
     let chips = match legend {
         Legend::Labels(chips) => chips,
-        Legend::Groups { labels, .. } | Legend::Amounts { labels, .. } => labels,
+        Legend::Groups { labels, .. }
+        | Legend::Amounts { labels, .. }
+        | Legend::Status { labels, .. } => labels,
     };
     chips
         .iter()
@@ -275,7 +289,7 @@ fn pending_counts_ignore_visibility_and_do_not_count_the_same_element_twice() {
         stage.push(Change::DeleteNode { id, detach: true });
     }
     let project = |view: &Exploration, stage: &Stage| {
-        projected_graph(&base, view, None, stage, &Default::default())
+        projected_graph(&base, view, None, false, stage, &Default::default())
     };
     let (full, pending) = project(&view, &stage);
     assert_eq!(view_counts(&full.model), (4, 4));
@@ -315,6 +329,7 @@ fn pending_counts_ignore_visibility_and_do_not_count_the_same_element_twice() {
         &result::Graph::default(),
         &view.for_new_result(),
         None,
+        false,
         &stage,
         &Default::default(),
     );
@@ -331,10 +346,10 @@ fn ordinary_and_pending_counts_share_render_removals() {
     view.remove(&Selection::of_nodes(["1"]));
     view.hide_label("Person");
 
-    let ordinary = explored_graph(&base, &view, None);
+    let ordinary = explored_graph(&base, &view, None, false);
     let mut stage = Stage::new();
     stage.create_node(vec!["Person".into()], Map::new());
-    let (pending, deltas) = projected_graph(&base, &view, None, &stage, &Default::default());
+    let (pending, deltas) = projected_graph(&base, &view, None, false, &stage, &Default::default());
 
     assert_eq!(view_counts(&ordinary.model), (2, 1));
     assert_eq!(chips_of(&ordinary.legend), [("Person".into(), 0, 2)]);
@@ -357,8 +372,14 @@ fn pending_counts_keep_property_groups_and_absent_hidden_labels() {
     let mut stage = Stage::new();
     stage.create_node(vec!["Person".into()], Map::new());
     stage.create_node(vec!["Company".into()], Map::new());
-    let (projected, pending) =
-        projected_graph(&base(), &view, Some(&prefs), &stage, &Default::default());
+    let (projected, pending) = projected_graph(
+        &base(),
+        &view,
+        Some(&prefs),
+        false,
+        &stage,
+        &Default::default(),
+    );
     assert_eq!(pending, "+1 Company · +1 Person");
     let Legend::Groups {
         groups,
@@ -396,7 +417,7 @@ fn a_hidden_label_with_no_nodes_keeps_a_chip_in_its_slot() {
     exploration.hide_label("Company");
     exploration.hide_label("Ghost");
     exploration.hide_label("Person");
-    let graph = explored_graph(&base(), &exploration, Some(&prefs));
+    let graph = explored_graph(&base(), &exploration, Some(&prefs), false);
     assert_eq!(
         chips_of(&graph.legend),
         [
@@ -409,7 +430,7 @@ fn a_hidden_label_with_no_nodes_keeps_a_chip_in_its_slot() {
     );
 
     // Nothing hidden: nothing added.
-    let plain = explored_graph(&base(), &Exploration::new(), Some(&prefs));
+    let plain = explored_graph(&base(), &Exploration::new(), Some(&prefs), false);
     assert_eq!(chips_of(&plain.legend), [("Person".to_owned(), 0, 3)]);
 
     // Twice is the same as once.
@@ -497,7 +518,7 @@ fn counts_and_tips_read_as_words() {
         view_counts_text(12_000, 0),
         "12,000 nodes · 0 relationships in view"
     );
-    let graph = explored_graph(&base(), &Exploration::new(), None);
+    let graph = explored_graph(&base(), &Exploration::new(), None, false);
     assert_eq!(view_counts(&graph.model), (3, 2));
     assert_eq!(
         hover_tip(
@@ -525,4 +546,58 @@ fn counts_and_tips_read_as_words() {
     );
     assert_eq!(Direction::of(true), Direction::Outgoing);
     assert_eq!(Direction::of(false), Direction::Incoming);
+}
+
+#[test]
+fn a_label_of_a_composed_graph_hides_and_shows_again() {
+    let mut task = node(4, &["Task"]);
+    task.properties
+        .insert("rt_status".into(), Value::String("agreed".into()));
+    let mut b = base();
+    b.nodes.push(task);
+    let mut exploration = Exploration::new();
+    assert!(exploration.hide_label("Task"));
+    // A label the graph holds none of keeps a chip so it can be shown again.
+    assert!(exploration.hide_label("City"));
+
+    let graph = explored_graph(&b, &exploration, None, true);
+    assert!(matches!(graph.legend, Legend::Status { .. }));
+    let labels: Vec<String> = chips_of(&graph.legend).into_iter().map(|c| c.0).collect();
+    assert_eq!(labels, ["Person", "Task", "City"]);
+    let shown = visible(&graph.model, &exploration);
+    assert!(shown.node("4").is_none(), "Task is hidden");
+
+    exploration.show_label("Task");
+    let graph = explored_graph(&b, &exploration, None, true);
+    assert!(visible(&graph.model, &exploration).node("4").is_some());
+}
+
+#[test]
+fn a_composed_graph_shows_one_store_and_a_new_result_keeps_it() {
+    let sources = |letters: &[&str]| {
+        Value::List(letters.iter().map(|l| Value::String((*l).into())).collect())
+    };
+    let mut b = base();
+    b.nodes[0]
+        .properties
+        .insert("rt_sources".into(), sources(&["A"]));
+    b.nodes[1]
+        .properties
+        .insert("rt_sources".into(), sources(&["A", "B"]));
+    // Node 3 carries no provenance: it stays in view.
+    b.relationships[0]
+        .properties
+        .insert("rt_sources".into(), sources(&["A"]));
+    let mut exploration = Exploration::new();
+    exploration.set_store(Some("B".into()));
+
+    let model = explored_graph(&b, &exploration, None, true).model;
+    let shown = visible(&model, &exploration);
+    assert_eq!(ids(shown.nodes(), |n| &n.id), ["2", "3"]);
+    assert_eq!(ids(shown.relationships(), |r| &r.id), ["11"]);
+    assert_eq!(exploration.for_new_result().store(), Some("B"));
+
+    exploration.set_store(None);
+    let model = explored_graph(&b, &exploration, None, true).model;
+    assert_eq!(visible(&model, &exploration).nodes().len(), 3);
 }

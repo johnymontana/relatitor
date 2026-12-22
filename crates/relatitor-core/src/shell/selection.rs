@@ -51,12 +51,12 @@ impl SelectedElements {
             selection
                 .nodes
                 .iter()
-                .map(|id| Selected::Node(id.clone()))
+                .map(|id| Selected::Node(id.as_str().into()))
                 .chain(
                     selection
                         .relationships
                         .iter()
-                        .map(|id| Selected::Relationship(id.clone())),
+                        .map(|id| Selected::Relationship(id.as_str().into())),
                 ),
         )
     }

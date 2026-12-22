@@ -26,9 +26,14 @@ fn trimmed(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-/// Label a source in captured target order. Query across can include more
-/// than 26 databases, so continue after Z with AA, AB, and so on.
-pub fn source_label(mut index: usize, name: &str) -> String {
+/// Label a source in captured target order.
+pub fn source_label(index: usize, name: &str) -> String {
+    format!("{} · {name}", source_letters(index))
+}
+
+/// A source's letters. Query across can include more than 26 databases, so
+/// continue after Z with AA, AB, and so on.
+pub fn source_letters(mut index: usize) -> String {
     let mut letters = String::new();
     loop {
         letters.insert(0, char::from(b'A' + (index % 26) as u8));
@@ -37,7 +42,7 @@ pub fn source_label(mut index: usize, name: &str) -> String {
         }
         index = index / 26 - 1;
     }
-    format!("{letters} · {name}")
+    letters
 }
 
 impl Row {

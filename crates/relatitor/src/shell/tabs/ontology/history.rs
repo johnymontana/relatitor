@@ -354,6 +354,11 @@ impl Shell {
         if review.changes().is_empty() {
             return;
         }
+        if let Some(reason) = self.composed.write_restriction(id) {
+            panel.page = Page::Error(reason.into());
+            cx.notify();
+            return;
+        }
         let review = Arc::clone(review);
         let Some(db) = self.route.workspace().get(id) else {
             return;

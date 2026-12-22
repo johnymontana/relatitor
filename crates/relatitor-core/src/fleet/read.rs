@@ -24,6 +24,12 @@ use crate::store::{FileId, Fingerprint, handle_id};
 
 const MAX_READERS: usize = 3;
 
+/// Test-only seam: every canonical path a Fleet read opened a snapshot of
+/// in this process, so a test can check that a store is read once.
+#[cfg(test)]
+pub(super) static OPENED: std::sync::Mutex<Vec<std::path::PathBuf>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Capture this from the reviewed row, never from a fresh lookup by path.
 #[derive(Clone, Debug)]
 pub(super) struct Source {
@@ -101,8 +107,17 @@ impl<T: Send + 'static> Reads<T> {
         settings: Option<&Path>,
         run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::reviewed_rows(rows.iter().enumerate(), settings, run)
+    }
+
+    /// Preserve the original index when the caller skips duplicate sources.
+    pub(super) fn reviewed_rows<'a>(
+        rows: impl IntoIterator<Item = (usize, &'a Row)>,
+        settings: Option<&Path>,
+        run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         Self::launch(
-            rows.iter().enumerate().map(selected),
+            rows.into_iter().map(selected),
             settings,
             |_, source| source.verify(),
             run,
@@ -269,12 +284,19 @@ fn read<T>(
         return Err(SessionError::Cancelled);
     }
     // A writer may have started while this store was in the queue.
-    if Writers::read()
+    let active = Writers::read()
         .active(&current, current.is_file())
-        .unwrap_or(false)
-    {
+        .map_err(|err| SessionError::Io {
+            message: format!("Could not check {} for a writer: {err}", current.display()),
+        })?;
+    if active {
         return Err(SessionError::Locked { path: current });
     }
+    #[cfg(test)]
+    OPENED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(current.clone());
     let session = Session::open_snapshot(&RelateEngine, &Location::Path(current))?;
     if cancel.is_cancelled() {
         return Err(SessionError::Cancelled);

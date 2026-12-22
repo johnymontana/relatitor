@@ -5,7 +5,7 @@ use crate::session::Location;
 
 fn selected(count: usize) -> Targets {
     Targets::from_selection(&SelectedElements::from_items(
-        (0..count).map(|id| Selected::Node(id.to_string())),
+        (0..count).map(|id| Selected::Node(id.to_string().into())),
     ))
     .unwrap()
 }
