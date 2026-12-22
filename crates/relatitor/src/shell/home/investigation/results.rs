@@ -40,7 +40,7 @@ impl Pick {
             .hits[self.hit]
     }
 
-    fn record(self, tab: &Investigation) -> &Record {
+    pub(super) fn record(self, tab: &Investigation) -> &Record {
         let trace = &self.hit(tab).trace;
         match self.position {
             Position::Match => &trace.hit,

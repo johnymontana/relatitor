@@ -5,6 +5,7 @@ pub(in crate::shell) mod fields;
 #[cfg(test)]
 #[path = "tests/fleet_context_search_ui.rs"]
 mod fleet_context_search_ui;
+mod handoff;
 mod inspect;
 mod results;
 mod view;
@@ -51,6 +52,7 @@ actions!(
         SearchContexts,
         SearchLocal,
         ReviewMeaning,
+        ReviewHandoff,
         StopSearch,
         Clarify
     ]
@@ -83,6 +85,12 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
         Fleet,
         read,
     ))?;
+    r.register(ActionEntry::new::<ReviewHandoff>(
+        "fleet.review_handoff",
+        "Review cited handoff…",
+        Fleet,
+        MapsTo::AppOnly,
+    ))?;
     r.register(ActionEntry::new::<StopSearch>(
         "fleet.stop_search",
         "Stop context search",
@@ -97,6 +105,7 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
         .on_action(cx.listener(|s, _: &fields::SearchFields, _, cx| s.search_selected_fields(cx)))
         .on_action(cx.listener(|s, _: &ReviewMeaning, _, cx| s.review_meaning(cx)))
         .on_action(cx.listener(|s, _: &Clarify, _, cx| s.start_clarification(cx)))
+        .on_action(cx.listener(|s, _: &ReviewHandoff, _, cx| s.review_handoff(cx)))
         .on_action(cx.listener(|s, _: &clarification::UseSelection, _, cx| s.use_selection(cx)))
         .on_action(cx.listener(|s, _: &clarification::RestoreSource, _, cx| s.restore_source(cx)))
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
@@ -128,6 +137,7 @@ enum Page {
     Mapping(Entity<setup::mapping::MappingSetup>),
     Meaning(Entity<setup::meaning::MeaningSetup>),
     Compare,
+    Handoff,
     Clarification(Box<clarification::Form>),
 }
 
@@ -148,6 +158,7 @@ pub(super) struct Investigation {
     expanded_coverage: Vec<usize>,
     inspect_focus: Option<(Pick, gpui::FocusHandle)>,
     selected: Vec<Pick>,
+    handoff: handoff::Handoff,
     expanded_origins: Vec<Pick>,
     citation: Option<Pick>,
     task: Option<Pick>,
@@ -232,6 +243,7 @@ impl Fleet {
                 inspect_focus: None,
                 list: VirtualListState::measured(0),
                 selected: vec![],
+                handoff: handoff::Handoff::default(),
                 expanded_origins: vec![],
                 citation: None,
                 task: None,
@@ -353,6 +365,7 @@ impl Investigation {
 
     pub(super) fn leave(&mut self) {
         self.fields = None;
+        self.handoff.stop();
         if self.busy() {
             self.stop();
         }
@@ -370,6 +383,7 @@ impl Investigation {
             }
         };
         self.selected.clear();
+        self.handoff = handoff::Handoff::default();
         self.expanded_origins.clear();
         self.citation = None;
         self.task = None;

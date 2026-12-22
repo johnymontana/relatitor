@@ -249,6 +249,16 @@ In the destination, Review names the cited note and task above both statements. 
 
 Constraints block Commit. An ontology warning override applies only to this revision. **Commit** writes the note and link together. **Discard** drops both. After a successful commit, inspect the note, task or link from the confirmation. The note retains the exact approved reference and excerpt if the original disappears. **Check again** verifies the original file and record against the local search. A replacement at the same path cannot stand in for the source. The confirmation reports a database write. It cannot tell you whether an agent read the note.
 
+### Copy a cited handoff
+
+In **Compare records**, choose **Add to handoff** on the exact occurrence of each record to share. For example, add the exporter task T-42 and the Docs decision D-17. Each entry starts with the context, label and stored ID. The shared context name uses your correction or the database name without its parent folders. If two sources would give a record the same citation, give the contexts distinct names first.
+
+Open **Review handoff**. Select the words “legacy download endpoint” in D-17 and choose **Use selection**. The source is read-only. **Clear passage** keeps just the citation and any fields you chose. Include project, release, status or date individually. Each passage can contain up to 512 characters. Check the **Clipboard preview** for any sensitive information in the selected text.
+
+Use Tab or Shift+Tab to reach **Move up**, **Move down** or **Remove**. Press Enter or Space to activate a button. Going back keeps the draft for this search. **Cancel handoff** discards it. Starting another search or closing the investigation also discards it.
+
+**Copy handoff** rechecks every cited record locally. If a source changed or became unavailable, the clipboard stays unchanged. Otherwise the clipboard receives exactly the preview. Nothing is sent to an agent or written to a database.
+
 ## H. Operate
 
 The rest of the CLI as panels. Each names the command it runs. ADR-0040.

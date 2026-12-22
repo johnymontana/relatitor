@@ -41,7 +41,8 @@ impl Investigation {
             .flex_none()
             .child(back(shell))
             .child(HEADING.text("Compare records"))
-            .child(comparison_status("fleet-record-count", summary));
+            .child(comparison_status("fleet-record-count", summary))
+            .child(self.handoff.review_button(shell));
         // Keep the two choices beside the action, outside the scrolling records.
         let mut roles = row().flex_none().debug_selector(|| "fleet-roles".into());
         for (name, pick) in [("Citation", self.citation), ("Task", self.task)] {
@@ -238,6 +239,13 @@ impl Investigation {
         let cited = self.citation == Some(pick);
         let task = self.task == Some(pick);
         let buttons = row()
+            .child(control(
+                shell,
+                format!("fleet-handoff-add-{i}"),
+                "Add to handoff",
+                !bound || self.busy() || self.stale,
+                move |s, cx| s.add_to_handoff(pick, cx),
+            ))
             .child(control(
                 shell,
                 format!("fleet-origin-details-{i}"),
