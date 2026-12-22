@@ -220,6 +220,51 @@ fn declared_property_constraint_types_on_empty_labels() {
 }
 
 #[test]
+fn replacement_cannot_inherit_a_reviewed_schema_or_content_mapping() {
+    use relatitor_core::fleet::content::{self, Mapping, Mode};
+    use relatitor_core::session::{CancelToken, SessionError};
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.rl", "b.rl", "c.rl"] {
+        make(&dir.path().join(name), &["CREATE (:Person {name:'Ada'})"]);
+    }
+    let targets = rows(dir.path());
+    let mut original = compare(&targets, None);
+    let mappings = vec![
+        Ok(Mapping {
+            label: "Person".into(),
+            name: "name".into(),
+            ..Default::default()
+        });
+        3
+    ];
+    let reviewed = original.reviewed(&targets, mappings).unwrap();
+    let path = &targets[1].path;
+    let moved = dir.path().join("original");
+    std::fs::rename(path, &moved).unwrap();
+    // Neither a matching path nor identical contents establish identity.
+    std::fs::copy(&moved, path).unwrap();
+    let current = compare(&targets, None);
+    assert!(matches!(
+        current.columns()[1].readable_catalog(),
+        Some(Err(SessionError::Unsupported { .. }))
+    ));
+    assert!(current.columns()[0].state.ready());
+    assert!(current.columns()[2].state.ready());
+
+    original.retry(1, &targets[1], None).unwrap();
+    finish(&mut original);
+    assert!(matches!(
+        original.columns()[1].state,
+        State::Failed(SessionError::Unsupported { .. })
+    ));
+    let report =
+        content::compare_reviewed(reviewed, Mode::Names, None, &CancelToken::new()).unwrap();
+    assert!(report.columns[1].facts.is_err());
+    assert!(report.matrix[0][1].is_none());
+    assert_eq!(report.matrix[0][2].unwrap().shared, 1);
+}
+
+#[test]
 fn retry_rechecks_the_lease_and_keeps_completed_peers() {
     use relatitor_core::fleet::content::{self, Mapping, Mode};
     use relatitor_core::session::{CancelToken, SessionError};
