@@ -353,7 +353,12 @@ impl Handoff {
                 .p_2()
                 .border_1()
                 .border_color(cx.theme().line)
-                .child(HEADING.text(item.heading().to_owned()))
+                .child(
+                    HEADING
+                        .apply(div())
+                        .truncate()
+                        .child(item.heading().to_owned()),
+                )
                 .child(
                     row()
                         .child(action(
@@ -409,7 +414,9 @@ impl Handoff {
                                 Change::Toggle(field),
                                 false,
                             ))
-                            .child(div().min_w_0().flex_1().child(value.to_owned())),
+                            // Keep all controls on a card reachable by keyboard.
+                            // The adjacent clipboard preview keeps the full field.
+                            .child(div().min_w_0().flex_1().truncate().child(value.to_owned())),
                     );
                 }
             }

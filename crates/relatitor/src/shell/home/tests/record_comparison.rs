@@ -147,7 +147,7 @@ fn record_roles_keep_both_references_and_the_selected_route(cx: &mut TestAppCont
         let route = demo.read(Investigation::citation_route).unwrap();
         assert!(route.contains("M-8") && route.contains("D-17"));
         press("tab tab tab tab tab", demo.ui);
-        assert!(focused_label(demo.ui).starts_with("Add to handoff"));
+        assert!(focused_label(demo.ui).starts_with("Add to handoff · "));
         press("tab tab tab tab space", demo.ui);
         assert!(
             focused_label(demo.ui).ends_with("T-42"),

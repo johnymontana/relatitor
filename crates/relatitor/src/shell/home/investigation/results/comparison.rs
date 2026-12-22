@@ -239,12 +239,15 @@ impl Investigation {
         let cited = self.citation == Some(pick);
         let task = self.task == Some(pick);
         let buttons = row()
-            .child(control(
+            .child(view::button(
                 shell,
                 format!("fleet-handoff-add-{i}"),
-                "Add to handoff",
-                !bound || self.busy() || self.stale,
-                move |s, cx| s.add_to_handoff(pick, cx),
+                |id| {
+                    Button::new(id, "Add to handoff")
+                        .aria_label(format!("Add to handoff · {} · {route}", hit.context))
+                        .disabled(!bound || self.busy() || self.stale)
+                },
+                move |s, _, cx| s.add_to_handoff(pick, cx),
             ))
             .child(control(
                 shell,
