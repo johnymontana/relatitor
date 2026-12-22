@@ -54,12 +54,12 @@ The tab opens as `Composed · 3 stores`, coloured by status. All three agents ag
 
 ```cypher
 MATCH (n) WHERE n.rt_status = 'contradicted'
-RETURN n, n.rt_sources, n.rt_conflicts
+RETURN n, n.rt_sources, n.rt_conflicts LIMIT 25
 ```
 
 ```cypher
 MATCH (task)-[r:ASSIGNED_TO]->(person) WHERE r.rt_status = 'contradicted'
-RETURN task.id, person.name, r.rt_sources
+RETURN task.id, person.name, r.rt_sources LIMIT 25
 ```
 
 The second query shows Ada and Bob with the sources for each assignment. The task itself has no conflicting property.

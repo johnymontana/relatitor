@@ -585,6 +585,7 @@ impl Panel {
                 d.child(
                     div()
                         .debug_selector(|| "compose-needs-preview".into())
+                        .id("compose-needs-preview")
                         .role(gpui::Role::Status)
                         .text_color(theme.warn)
                         .child("Showing the previous survey. Choose Preview again to check the current labels."),

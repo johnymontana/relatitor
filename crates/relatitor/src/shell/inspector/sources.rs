@@ -94,6 +94,7 @@ pub(super) fn render(
                         let pair = format!("{} ↔ {}", store(&matched.left), store(&matched.right));
                         div()
                             .debug_selector(move || format!("inspector-match-{i}"))
+                            .id(("inspector-match", i))
                             .role(Role::Label)
                             .aria_label(format!("{} · {pair}", matched.reason))
                             .flex()
@@ -148,6 +149,9 @@ fn alternatives(
                 };
                 div()
                     .debug_selector(move || format!("inspector-target-{group}-{index}"))
+                    .id(gpui::ElementId::Name(
+                        format!("inspector-target-{group}-{index}").into(),
+                    ))
                     .role(Role::Label)
                     .aria_label(format!("{} · {id} · {sources}", target.caption))
                     .flex()

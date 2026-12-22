@@ -69,7 +69,7 @@ fn two_paths_to_one_file_do_not_make_two_votes() {
         .open()
         .unwrap()
         .run(
-            "MATCH (n) RETURN n.rt_status, n.rt_sources",
+            "MATCH (n) RETURN n.rt_status, n.rt_sources LIMIT 3",
             Params::new(),
             RunOptions::background(),
         )

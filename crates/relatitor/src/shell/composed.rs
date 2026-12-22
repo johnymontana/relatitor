@@ -46,10 +46,12 @@ impl ComposedGraphs {
         )
     }
 
-    /// Forgets database `id`'s composed graph and hands it back, to be
-    /// dropped after the session that reads its temporary store.
-    pub(in crate::shell) fn drop_for(&mut self, id: DatabaseId) -> Option<Opened> {
-        self.by_database.remove(&id)
+    /// Release the coverage list on the UI thread. Only the temporary stores
+    /// need to outlive the background close of the session that reads them.
+    pub(in crate::shell) fn drop_for(&mut self, id: DatabaseId) -> impl Send + use<> {
+        self.by_database
+            .remove(&id)
+            .map(|o| (o.composed, o._example))
     }
 
     /// The names of database `id`'s stores in letter order; none for a
@@ -154,6 +156,7 @@ impl Opened {
                     SMALL
                         .apply(div())
                         .min_h(px(22.))
+                        .id(("compose-coverage-label", i))
                         .role(gpui::Role::Label)
                         .aria_label(text.clone())
                         .child(text)
