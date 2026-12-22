@@ -122,7 +122,8 @@ impl Investigation {
                         .aria_label(field)
                         .w(px(88.))
                         .flex_none()
-                        .p_2()
+                        .px_2()
+                        .py_1()
                         .text_color(cx.theme().muted)
                         .child(field),
                 )
@@ -196,7 +197,8 @@ impl Investigation {
                     .aria_label(value.clone())
                     .min_w_0()
                     .flex_1()
-                    .p_2()
+                    .px_2()
+                    .py_1()
                     .child(value)
                     .into_any_element()]);
             }
@@ -239,6 +241,7 @@ impl Investigation {
         let cited = self.citation == Some(pick);
         let task = self.task == Some(pick);
         let buttons = row()
+            .gap_1()
             .child(view::button(
                 shell,
                 format!("fleet-handoff-add-{i}"),

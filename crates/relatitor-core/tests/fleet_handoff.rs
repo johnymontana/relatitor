@@ -177,8 +177,16 @@ fn repeating_a_reference_is_allowed_but_two_different_keys_cannot_share_it() {
     drop(db);
     let row = listed(&path);
     let session = open(&path);
-    let first = node(&session, "MATCH (t:Task {title:'First'}) RETURN t", "Task");
-    let second = node(&session, "MATCH (t:Task {title:'Second'}) RETURN t", "Task");
+    let first = node(
+        &session,
+        "MATCH (t:Task {title:'First'}) RETURN t LIMIT 1",
+        "Task",
+    );
+    let second = node(
+        &session,
+        "MATCH (t:Task {title:'Second'}) RETURN t LIMIT 1",
+        "Task",
+    );
     let mut draft = Draft::default();
     draft.add(&row, first.clone(), Some("title")).unwrap();
     draft.add(&row, first, Some("title")).unwrap();
@@ -201,6 +209,8 @@ fn replacement_busy_settings_alias_and_cancellation_block_the_entire_copy() {
             .verified_text(Some(&settings), &CancelToken::new())
             .is_err()
     );
+    // A failure on Docs must release any concurrent reader on Coding before
+    // the check returns to its caller.
     let writer = relate::Database::open(stores.coding.to_str().unwrap()).unwrap();
     assert!(initial.verified_text(None, &CancelToken::new()).is_err());
     drop(writer);

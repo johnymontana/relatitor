@@ -380,7 +380,6 @@ impl Handoff {
                     .child(
                         div()
                             .debug_selector(move || format!("fleet-handoff-source-{i}"))
-                            .h(px(88.))
                             .child(source.input.clone()),
                     )
                     .child(

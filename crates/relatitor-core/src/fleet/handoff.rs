@@ -345,11 +345,21 @@ impl Draft {
         )
         .map_err(|_| "Could not start the handoff check.")?;
         let mut completed = 0;
+        let mut failure = None;
         while let Some(event) = reads.wait(cancel).map_err(|_| STOPPED)? {
             if let Event::Done(i, result) = event {
-                result.map_err(|_| rows[i].error())?;
+                // Stop the remaining checks on the first rejection. Drain
+                // the pool off the UI thread so a retry or an immediate
+                // writer cannot race a still-open reader on another source.
+                if result.is_err() && failure.is_none() {
+                    failure = Some(rows[i].error());
+                    reads.cancel();
+                }
                 completed += 1;
             }
+        }
+        if let Some(error) = failure {
+            return Err(error);
         }
         if completed != rows.len() {
             return Err(CHANGED.into());
