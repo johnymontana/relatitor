@@ -305,17 +305,20 @@ fn a_fresh_approval_replaces_the_same_pair_on_an_old_file(cx: &mut TestAppContex
         right: MatchEnd::reviewed(&example.plan.sources[1].row, "Ada"),
     };
     let old = pair(&example);
+    // Another project's reviews under the same ontology stay private and
+    // survive when the current project's approvals are saved.
+    let other = Example::create().unwrap();
+    let unrelated = pair(&other);
     let planner = old.left.path.clone();
     let settings = SettingsStore::at(planner.with_file_name("settings"));
     settings
         .save_composition(&Composition {
             ontology_name: "Agent Memory".into(),
-            matches: vec![old.clone()],
+            matches: vec![old.clone(), unrelated.clone()],
         })
         .unwrap();
 
     // Replace the planner with a different file carrying the same words.
-    let other = Example::create().unwrap();
     fs::rename(&planner, planner.with_file_name("old-planner")).unwrap();
     fs::rename(&other.plan.sources[0].row.path, &planner).unwrap();
     example.plan.sources[0].row = Registry::default()
@@ -365,7 +368,11 @@ fn a_fresh_approval_replaces_the_same_pair_on_an_old_file(cx: &mut TestAppContex
                 .composition("Agent Memory")
                 .ok()
                 .flatten()
-                .is_some_and(|c| c.matches.contains(&fresh) && !c.matches.contains(&old))
+                .is_some_and(|c| {
+                    c.matches.contains(&fresh)
+                        && !c.matches.contains(&old)
+                        && c.matches.contains(&unrelated)
+                })
     });
     assert!(cx.debug_bounds("compose-missing").is_none());
 }

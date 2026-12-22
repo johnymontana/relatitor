@@ -276,7 +276,8 @@ fn a_saved_match_requires_both_reviewed_files_after_fresh_selection() {
             matches,
             ..plan(&[&a, &b])
         };
-        let graph = compose::compose(&selected, Some(&store.store_path()), &CancelToken::new()).unwrap();
+        let graph =
+            compose::compose(&selected, Some(&store.store_path()), &CancelToken::new()).unwrap();
         let count = count_store(&RelateEngine, graph.path()).unwrap().nodes;
         if merged {
             assert!(graph.missing.is_empty());
@@ -293,7 +294,10 @@ fn a_saved_match_requires_both_reviewed_files_after_fresh_selection() {
     // as unresolved, even if both names still match perfectly.
     {
         let db = relate::Database::open(path.to_str().unwrap()).unwrap();
-        db.connect().unwrap().query("MATCH (m:AcceptedMatch) REMOVE m.left_file, m.right_file").unwrap();
+        db.connect()
+            .unwrap()
+            .query("MATCH (m:AcceptedMatch) REMOVE m.left_file, m.right_file")
+            .unwrap();
     }
     check(false);
 

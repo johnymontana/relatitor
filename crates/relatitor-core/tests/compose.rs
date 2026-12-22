@@ -154,8 +154,14 @@ fn the_design_worked_example() {
     let bob = node_id(&session, "MATCH (p:Person {id: 8}) RETURN id(p) LIMIT 2");
     let joins = composed.matches_for(ada);
     assert_eq!(joins.len(), 2);
-    assert_eq!((&*joins[0].left, &*joins[0].right), ("A", "B"));
-    assert_eq!((&*joins[1].left, &*joins[1].right), ("B", "C"));
+    assert_eq!(
+        (joins[0].left.as_str(), joins[0].right.as_str()),
+        ("A", "B")
+    );
+    assert_eq!(
+        (joins[1].left.as_str(), joins[1].right.as_str()),
+        ("B", "C")
+    );
     assert!(
         joins
             .iter()
@@ -321,14 +327,14 @@ fn parallel_relationship_names_and_typed_values_keep_every_conflict() {
         dir.path(),
         "a",
         "1.3.0",
-        "CREATE (p:Person {id: 1, score: 1}), (q:Person {id: 2}), \
+        "CREATE (p:Person {id: 1, score: 1, tags: ['a\", \"b']}), (q:Person {id: 2}), \
          (p)-[:KNOWS {name: 'peer'}]->(q), (p)-[:KNOWS {name: 'mentor'}]->(q)",
     );
     let b = store(
         dir.path(),
         "b",
         "1.2.0",
-        "CREATE (:Person {id: 1, score: '1'})",
+        "CREATE (:Person {id: 1, score: '1', tags: ['a', 'b']})",
     );
     let composed = compose(&plan(&[&a, &b]));
     let session = composed.open().unwrap();
@@ -348,7 +354,11 @@ fn parallel_relationship_names_and_typed_values_keep_every_conflict() {
     );
     assert_eq!(
         conflict("MATCH (p:Person {id: 1}) RETURN p.rt_status, p.score, p.rt_conflicts LIMIT 5"),
-        serde_json::json!({"score": {"A": "Integer(1)", "B": "String(\"1\")"}})
+        serde_json::json!({
+            "score": {"A": "Integer(1)", "B": "String(\"1\")"},
+            // A has one string containing quotes. B has two strings.
+            "tags": {"A": r#"List([String("a\", \"b")])"#, "B": r#"List([String("a"), String("b")])"#}
+        })
     );
 }
 
@@ -688,6 +698,11 @@ fn a_replacement_with_the_same_checkpoint_is_excluded_from_recompose() {
         rows(&session, "MATCH (p:Person) RETURN p.rt_sources LIMIT 5"),
         [[letters(&["A", "C"])]]
     );
+    let ada = node_id(&session, "MATCH (p:Person) RETURN id(p) LIMIT 2");
+    let [reason] = second.matches_for(ada) else {
+        panic!("only A and C contributed to this match")
+    };
+    assert_eq!((reason.left.as_str(), reason.right.as_str()), ("A", "C"));
 }
 
 #[test]
@@ -727,6 +742,14 @@ nodes:
     let conflict = rows(
         &session,
         "MATCH (t:Task {team:'A', ticket:1}) RETURN t.rt_sources, t.rt_status, t.rt_conflicts LIMIT 5",
+    );
+    let task = node_id(
+        &session,
+        "MATCH (t:Task {team:'A', ticket:1}) RETURN id(t) LIMIT 2",
+    );
+    assert_eq!(
+        composed.matches_for(task)[0].reason,
+        "Unique key · Task.team, Task.ticket"
     );
     assert_eq!(conflict[0][0], letters(&["A", "C"]));
     assert_eq!(conflict[0][1], text("contradicted"));

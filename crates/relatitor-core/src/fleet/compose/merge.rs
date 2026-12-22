@@ -609,9 +609,12 @@ fn provenance<'a>(
             props.insert(key.to_owned(), found[0].1.clone());
         } else {
             let mut by_store = BTreeMap::<&str, Vec<String>>::new();
-            let typed = found
-                .iter()
-                .any(|(_, v)| std::mem::discriminant(*v) != std::mem::discriminant(found[0].1));
+            // Table text leaves quotes and map keys unescaped. Distinct
+            // collections can therefore have the same display string.
+            let typed = matches!(found[0].1, Value::List(_) | Value::Map(_))
+                || found
+                    .iter()
+                    .any(|(_, v)| std::mem::discriminant(*v) != std::mem::discriminant(found[0].1));
             for (store, value) in found {
                 by_store.entry(letters[&store]).or_default().push(if typed {
                     canonical(value)

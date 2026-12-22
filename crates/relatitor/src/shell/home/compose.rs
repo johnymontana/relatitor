@@ -70,6 +70,9 @@ pub(super) struct Panel {
     /// Saving replaces all approvals for this ontology. Never overwrite an
     /// unreadable set with only the approvals made in this panel.
     match_load_error: Option<String>,
+    // Settings replace an ontology's complete list. Keep reviews for other
+    // files out of the current job, its counts and its missing-match banner.
+    other_matches: Vec<AcceptedMatch>,
     semantic: Semantic,
     threshold: Entity<TextInput>,
     /// None without the system's secret store: nothing can be sent.
@@ -234,6 +237,7 @@ impl Shell {
             preview: None,
             preview_current: false,
             match_load_error: None,
+            other_matches: Vec::new(),
             semantic: Semantic::NotReviewed,
             threshold: cx.new(|cx| TextInput::new(cx).text_value(THRESHOLD)),
             client,
@@ -299,11 +303,15 @@ impl Shell {
                     }
                 };
                 if let Some((composed, job)) = composed {
-                    let can_save = panel.match_load_error.is_none();
+                    let saved = panel.match_load_error.is_none().then(|| {
+                        let mut saved = job.composition();
+                        saved.matches.append(&mut panel.other_matches);
+                        saved
+                    });
                     shell.fleet.tool = None;
-                    let id = shell.open_composed(composed, job.clone(), None, cx);
-                    if can_save {
-                        shell.save_matches(id, job, cx);
+                    let id = shell.open_composed(composed, job, None, cx);
+                    if let Some(saved) = saved {
+                        shell.save_matches(id, saved, cx);
                     } else {
                         shell.composed_notice(id, "Reviewed matches are available only in this tab. The saved matches could not be read.".into(), cx);
                     }
@@ -346,7 +354,9 @@ impl Shell {
                 }
                 match matches {
                     Some(Ok(Some(saved))) if saved.ontology_name == panel.ontology => {
-                        panel.plan.matches = saved.matches;
+                        let selected = |path: &PathBuf| panel.plan.sources.iter().any(|s| s.row.path == *path);
+                        (panel.plan.matches, panel.other_matches) = saved.matches.into_iter()
+                            .partition(|m| selected(&m.left.path) && selected(&m.right.path));
                     }
                     Some(Err(e)) => {
                         panel.match_load_error = Some(format!("Saved matches could not be read. New approvals will stay in this tab. {e}"));
@@ -430,11 +440,11 @@ impl Shell {
 
     /// Keeps the reviewed matches of composed database `id` for its ontology
     /// name, off the UI thread; a failure shows in its bar.
-    fn save_matches(&mut self, id: DatabaseId, job: Job, cx: &mut Context<Self>) {
+    fn save_matches(&mut self, id: DatabaseId, record: Composition, cx: &mut Context<Self>) {
         let Some(store) = self.persist.store.clone() else {
             return;
         };
-        let saved = cx.background_spawn(async move { store.save_composition(&job.composition()) });
+        let saved = cx.background_spawn(async move { store.save_composition(&record) });
         cx.spawn(async move |this, cx| {
             if let Err(e) = saved.await {
                 this.update(cx, |shell, cx| {
