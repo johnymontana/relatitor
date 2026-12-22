@@ -6,21 +6,21 @@
 //! store each text comes from: only an [`Approval`] built from it can make a
 //! request, and it sends exactly the texts it lists.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 
 use super::{
-    AcceptedMatch, ComposeError, LabelFilter, MatchEnd, NAME_PROPERTY, NodeRef, Plan, paged,
-    read_all,
+    AcceptedMatch, ComposeError, LabelFilter, MatchEnd, NAME_PROPERTY, NodeRef, Plan,
+    ReviewedSource, paged, read_all,
 };
 use crate::engine::EngineSession;
 use crate::explore::meaning::{UNSUPPORTED, embed_text, supported};
 use crate::model::ModelClient;
 use crate::result::Value;
 use crate::session::{CancelToken, SessionError};
-use crate::settings::StoreIdentity;
+use crate::store::FileId;
 
 /// Embedding requests in flight at once.
 const EMBED_AT_ONCE: usize = 4;
@@ -36,6 +36,7 @@ pub struct Candidate {
 /// The candidates of one composed store.
 #[derive(Clone, Debug)]
 pub struct StoreCandidates {
+    source: ReviewedSource,
     pub letter: String,
     pub path: PathBuf,
     pub candidates: Vec<Candidate>,
@@ -52,9 +53,11 @@ pub fn candidates(
     let reads = read_all(plan, settings, cancel, read_candidates)?;
     Ok(reads
         .into_iter()
-        .filter_map(|read| {
+        .zip(&plan.sources)
+        .filter_map(|(read, source)| {
             let store = read.preview.store();
             Some(StoreCandidates {
+                source: ReviewedSource::from(&source.row),
                 letter: store.letter.clone(),
                 path: store.path.clone(),
                 candidates: read.admitted?.data,
@@ -117,8 +120,26 @@ pub struct Disclosure {
 }
 
 /// Describe what matching would send to the approved OpenAI `model`.
-pub fn disclose(stores: Vec<StoreCandidates>, model: &str) -> Result<Disclosure, String> {
+pub fn disclose(mut stores: Vec<StoreCandidates>, model: &str) -> Result<Disclosure, String> {
     let model = supported(model).ok_or_else(|| UNSUPPORTED.to_owned())?;
+    // Candidate matching only compares equal labels across sources. Never
+    // ask to send names which cannot possibly have a peer.
+    let mut holders = BTreeMap::<String, BTreeSet<usize>>::new();
+    for store in &stores {
+        for c in &store.candidates {
+            holders
+                .entry(c.label.clone())
+                .or_default()
+                .insert(c.node.store);
+        }
+    }
+    for store in &mut stores {
+        store.candidates.retain(|c| holders[&c.label].len() >= 2);
+    }
+    stores.retain(|s| !s.candidates.is_empty());
+    if stores.is_empty() {
+        return Err("No named nodes share a label across two readable stores.".into());
+    }
     let texts = stores
         .iter()
         .flat_map(|store| {
@@ -154,6 +175,7 @@ pub struct Endpoint {
     pub letter: String,
     pub path: PathBuf,
     pub text: String,
+    file_id: Option<FileId>,
 }
 
 /// A suggested match between nodes of one label in two stores.
@@ -181,6 +203,11 @@ impl Approval {
             stores,
             texts,
         } = self.0;
+        // A review can stay open while a file is replaced. Refuse the
+        // entire disclosure before starting any embedding worker.
+        for store in &stores {
+            store.source.verify().map_err(|e| e.to_string())?;
+        }
         let mut embedded = embed_all(client, model, &texts, cancel)?.into_iter();
         let vectors: Vec<Vec<Vec<f64>>> = stores
             .iter()
@@ -191,6 +218,9 @@ impl Approval {
         for (s, from) in stores.iter().enumerate() {
             for (t, to) in stores.iter().enumerate().filter(|(t, _)| *t != s) {
                 for (a, va) in from.candidates.iter().zip(&vectors[s]) {
+                    if cancel.is_cancelled() {
+                        return Err(SessionError::Cancelled.to_string());
+                    }
                     let best = to
                         .candidates
                         .iter()
@@ -237,7 +267,7 @@ fn embed_all(
             .map(|_| {
                 scope.spawn(|| {
                     let mut out = Vec::new();
-                    while !failed.load(Ordering::Relaxed) {
+                    while !failed.load(Ordering::Relaxed) && !cancel.is_cancelled() {
                         let i = next.fetch_add(1, Ordering::Relaxed);
                         let Some(disclosed) = texts.get(i) else { break };
                         let vector = embed_text(client, model, &disclosed.text, cancel)
@@ -257,6 +287,9 @@ fn embed_all(
             })
             .collect()
     });
+    if cancel.is_cancelled() {
+        return Err(SessionError::Cancelled.to_string());
+    }
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, vector)| vector).collect()
 }
@@ -265,7 +298,8 @@ fn endpoint(store: &StoreCandidates, candidate: &Candidate) -> Endpoint {
     Endpoint {
         node: candidate.node,
         letter: store.letter.clone(),
-        path: store.path.clone(),
+        path: store.source.path.clone(),
+        file_id: store.source.file_id,
         text: candidate.text.clone(),
     }
 }
@@ -294,8 +328,9 @@ impl Suggestion {
     /// ordered by canonical path.
     pub fn accepted(&self) -> AcceptedMatch {
         let end = |e: &Endpoint| MatchEnd {
-            path: StoreIdentity::from_path(&e.path, None).path,
+            path: e.path.clone(),
             text: e.text.clone(),
+            file_id: e.file_id,
         };
         let (mut left, mut right) = (end(&self.left), end(&self.right));
         if right.path < left.path {
@@ -307,4 +342,31 @@ impl Suggestion {
             right,
         }
     }
+}
+
+#[test]
+fn accepting_above_a_threshold_keeps_exactly_the_scores_at_or_above_it() {
+    let end = |store, text: &str| Endpoint {
+        node: NodeRef { store, id: 0 },
+        letter: String::new(),
+        path: PathBuf::new(),
+        text: text.into(),
+        file_id: None,
+    };
+    let all = [0.95, 0.86, 0.85, 0.5].map(|score| Suggestion {
+        label: "Concept".into(),
+        left: end(0, "a"),
+        right: end(1, "b"),
+        score,
+        model: "text-embedding-3-small",
+    });
+    let scores = |t| {
+        accept_above(&all, t)
+            .iter()
+            .map(|s| s.score)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(scores(0.86), [0.95, 0.86]);
+    assert_eq!(scores(0.0), [0.95, 0.86, 0.85, 0.5]);
+    assert!(scores(0.99).is_empty());
 }

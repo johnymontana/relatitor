@@ -68,8 +68,8 @@
 //!                                  version 5 (issue #54): the library of saved queries,
 //!                                  kept for every database; values kept as a SavedQuery's
 //! (:Composition {key, ontology_name})                     version 14 (graph composition)
-//!   -[:HAS_ACCEPTED_MATCH]->     (:AcceptedMatch {label, left_path, left_text, right_path,
-//!                                                 right_text})
+//!   -[:HAS_ACCEPTED_MATCH]->     (:AcceptedMatch {label, left_path, left_text, left_file,
+//!                                                 right_path, right_text, right_file})
 //! ```
 //!
 //! A `Database` is found by [`StoreIdentity::key`], and its `path` and
@@ -88,7 +88,8 @@
 //! observation, check times and evidence roles. Its name, ontology check
 //! and mapping are merged independently under the lease. A `Composition` is
 //! found by [`Composition::key`] of its ontology name, and saving one
-//! replaces its accepted matches.
+//! replaces its accepted matches. Each end keeps the file ID from the
+//! reviewed Fleet row. A missing or changed file ID requires another review.
 //! Parameter values are stored only when
 //! [`AppSettings::history_stores_values`] is on, and a saved query's only when
 //! it was saved with Keep parameter values on. A typed parameter value is kept

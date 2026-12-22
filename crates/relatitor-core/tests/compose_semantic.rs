@@ -6,9 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use relatitor_core::fleet::compose::{
-    self, Endpoint, NodeRef, Plan, StoreCandidates, Suggestion, accept_above, disclose,
-};
+use relatitor_core::fleet::compose::{self, Plan, StoreCandidates, accept_above, disclose};
 use relatitor_core::model::{Embedding, ModelClient, ModelError, Prompt, Usage};
 use relatitor_core::result::Value;
 use relatitor_core::session::{CancelToken, Params, RunOptions};
@@ -193,36 +191,6 @@ fn the_design_example_merges_an_accepted_suggestion() {
     );
 }
 
-fn suggestion(score: f64) -> Suggestion {
-    let end = |store, text: &str| Endpoint {
-        node: NodeRef { store, id: 0 },
-        letter: String::new(),
-        path: PathBuf::new(),
-        text: text.into(),
-    };
-    Suggestion {
-        label: "Concept".into(),
-        left: end(0, "a"),
-        right: end(1, "b"),
-        score,
-        model: SMALL,
-    }
-}
-
-#[test]
-fn accepting_above_a_threshold_keeps_exactly_the_scores_at_or_above_it() {
-    let all: Vec<_> = [0.95, 0.86, 0.85, 0.5].map(suggestion).to_vec();
-    let scores = |t| {
-        accept_above(&all, t)
-            .iter()
-            .map(|s| s.score)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(scores(0.86), [0.95, 0.86]);
-    assert_eq!(scores(0.0), [0.95, 0.86, 0.85, 0.5]);
-    assert!(scores(0.99).is_empty());
-}
-
 #[test]
 fn a_match_whose_node_was_renamed_is_reported_and_not_merged() {
     let dir = tempfile::tempdir().unwrap();
@@ -279,6 +247,84 @@ fn a_match_whose_node_was_renamed_is_reported_and_not_merged() {
 }
 
 #[test]
+fn a_saved_match_requires_both_reviewed_files_after_fresh_selection() {
+    use relatitor_core::engine::RelateEngine;
+    use relatitor_core::operate::clone::count_store;
+    use relatitor_core::settings::{Composition, SettingsStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    let a = store(dir.path(), "a", "CREATE (:Concept {name: 'one'})");
+    let b = store(dir.path(), "b", "CREATE (:Concept {name: 'two'})");
+    let client = ByText::new([("one", vec![1.0, 0.0]), ("two", vec![1.0, 0.0])]);
+    let approval = disclose(read(&plan(&[&a, &b])), SMALL).unwrap().approve();
+    let suggestions = approval.suggest(&client, &CancelToken::new()).unwrap();
+    let saved = Composition {
+        ontology_name: "Agent Memory".into(),
+        matches: vec![suggestions[0].accepted()],
+    };
+    let save = || {
+        let store = SettingsStore::at(settings.path());
+        store.save_composition(&saved).unwrap();
+        store.store_path()
+    };
+    let check = |merged| {
+        let store = SettingsStore::at(settings.path());
+        let matches = store.composition("Agent Memory").unwrap().unwrap().matches;
+        assert_eq!(matches.len(), 1);
+        let selected = Plan {
+            matches,
+            ..plan(&[&a, &b])
+        };
+        let graph = compose::compose(&selected, Some(&store.store_path()), &CancelToken::new()).unwrap();
+        let count = count_store(&RelateEngine, graph.path()).unwrap().nodes;
+        if merged {
+            assert!(graph.missing.is_empty());
+            assert_eq!(count, 1);
+        } else {
+            assert_eq!(graph.missing, selected.matches);
+            assert_eq!(count, 2);
+        }
+    };
+    let path = save();
+    check(true);
+
+    // Earlier draft builds saved only paths and names. They remain visible
+    // as unresolved, even if both names still match perfectly.
+    {
+        let db = relate::Database::open(path.to_str().unwrap()).unwrap();
+        db.connect().unwrap().query("MATCH (m:AcceptedMatch) REMOVE m.left_file, m.right_file").unwrap();
+    }
+    check(false);
+
+    // Even a save completing late must keep the identity from review.
+    std::fs::rename(&b, dir.path().join("old")).unwrap();
+    store(dir.path(), "b", "CREATE (:Concept {name: 'two'})");
+    save();
+    check(false);
+
+    let approval = disclose(read(&plan(&[&a, &b])), SMALL).unwrap().approve();
+    let mut fresh = approval.suggest(&client, &CancelToken::new()).unwrap()[0].accepted();
+    assert_ne!(fresh, saved.matches[0]);
+    assert!(fresh.same_pair(&saved.matches[0]));
+    fresh.right.text = "unrelated".into();
+    assert!(!fresh.same_pair(&saved.matches[0]));
+}
+
+#[test]
+fn replacing_a_disclosed_source_cancels_every_embedding_before_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = store(dir.path(), "a", "CREATE (:Concept {name:'one'})");
+    let b = store(dir.path(), "b", "CREATE (:Concept {name:'two'})");
+    let approval = disclose(read(&plan(&[&a, &b])), SMALL).unwrap().approve();
+    std::fs::rename(&b, dir.path().join("old")).unwrap();
+    store(dir.path(), "b", "CREATE (:Concept {name:'two'})");
+    let client = ByText::new([("one", vec![1.0, 0.0]), ("two", vec![1.0, 0.0])]);
+    assert!(approval.suggest(&client, &CancelToken::new()).is_err());
+    assert!(client.sent().is_empty());
+}
+
+#[test]
 fn an_excluded_store_contributes_no_disclosed_text() {
     let dir = tempfile::tempdir().unwrap();
     let a = store(dir.path(), "a", "CREATE (:Concept {name: 'export API'})");
@@ -288,6 +334,7 @@ fn an_excluded_store_contributes_no_disclosed_text() {
         "CREATE (:Concept {name: 'legacy download endpoint', rt_status: 'agreed'})",
     );
     let c = store(dir.path(), "c", "CREATE (:Concept {name: 'build cache'})");
+    assert!(disclose(read(&plan(&[&a, &b])), SMALL).is_err());
     let disclosure = disclose(read(&plan(&[&a, &b, &c])), SMALL).unwrap();
     let listed: Vec<_> = disclosure
         .texts

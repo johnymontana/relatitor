@@ -6,6 +6,7 @@
 //! meanings and their reader are in [`crate::graph::provenance`].
 
 mod example;
+mod explain;
 mod merge;
 mod semantic;
 #[cfg(test)]
@@ -17,6 +18,7 @@ pub use crate::graph::provenance::{
     provenance,
 };
 pub use example::Example;
+pub use explain::{MatchReason, Target, TargetConflict};
 pub use merge::{LabelQuorum, NAME_PROPERTY, NodeRef};
 pub use semantic::{
     Approval, Candidate, Disclosed, Disclosure, Endpoint, StoreCandidates, Suggestion,
@@ -33,14 +35,14 @@ use super::{
     Row,
     compare::RANGE,
     context::source_letters,
-    read::{Event, Reads, wait},
+    read::{Event, Reads, Source as ReviewedSource, wait},
 };
 use crate::engine::{Engine, EngineSession, RelateEngine};
 use crate::ontology::{self, Document, DocumentMetadata, Problem};
 use crate::operate::clone::{CloneError, ClonePlan, CloneReport, run_clone};
 use crate::result::Value;
 use crate::session::{CancelToken, Location, Params, RunOptions, Session, SessionError};
-use crate::settings::StoreIdentity;
+use crate::store::FileId;
 use merge::{Rules, Store, StoreData, StoreNode, StoreRel};
 
 /// Composing and opening stay within a few seconds up to this many nodes
@@ -59,7 +61,7 @@ pub struct Plan {
     pub sources: Vec<Source>,
     /// How many stores make an element agreed. `None`: every composed store.
     pub quorum: Option<usize>,
-    /// Matches the user accepted, found by store path, label and name in
+    /// Matches the user accepted, found by source file, label and name in
     /// the same read that composes, then merged as if their keys matched.
     pub matches: Vec<AcceptedMatch>,
 }
@@ -73,12 +75,37 @@ pub struct AcceptedMatch {
     pub right: MatchEnd,
 }
 
-/// One end of an accepted match: its canonical store path and the node's
-/// `name`, trimmed. Found again by its normalised name.
+impl AcceptedMatch {
+    /// A fresh approval can replace an earlier review of these exact texts
+    /// and paths. To check whether a suggestion is already approved, use
+    /// equality, which also checks both file identities.
+    pub fn same_pair(&self, other: &Self) -> bool {
+        self.label == other.label
+            && self.left.path == other.left.path
+            && self.left.text == other.left.text
+            && self.right.path == other.right.path
+            && self.right.text == other.right.text
+    }
+}
+
+/// One end of an accepted match. A store at the same path with the same
+/// names cannot inherit a previous file's approvals.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchEnd {
     pub path: PathBuf,
     pub text: String,
+    pub(crate) file_id: Option<FileId>,
+}
+
+impl MatchEnd {
+    /// Keep the identity at review time, even if the path changes before save.
+    pub fn reviewed(row: &Row, text: impl Into<String>) -> Self {
+        Self {
+            path: row.path.clone(),
+            text: text.into(),
+            file_id: row.context.file_id(),
+        }
+    }
 }
 
 /// Why composing or previewing failed as a whole. A store that cannot be
@@ -87,6 +114,8 @@ pub struct MatchEnd {
 pub enum ComposeError {
     /// Not two to eight sources.
     SourceCount,
+    /// The selection spans ontology groups or only part of it was checked.
+    MixedGroups,
     /// The readers could not be started.
     Start(std::io::Error),
     /// Reading was cancelled or stopped.
@@ -103,6 +132,7 @@ impl fmt::Display for ComposeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SourceCount => f.write_str("Choose two to eight databases to compose."),
+            Self::MixedGroups => f.write_str("Choose databases from one checked ontology group."),
             Self::Start(e) => write!(f, "Could not start reading. {e}"),
             Self::Read(e) => write!(f, "{e}"),
             Self::NothingToCompose => f.write_str("No selected database can be composed."),
@@ -116,6 +146,10 @@ impl std::error::Error for ComposeError {}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Exclusion {
+    SameFile {
+        first: String,
+    },
+    GroupChanged,
     Reserved(Vec<String>),
     Locked,
     OverCap {
@@ -129,6 +163,8 @@ pub enum Exclusion {
 impl Exclusion {
     pub fn reason(&self) -> String {
         match self {
+            Self::SameFile { first } => format!("Same database as {first}. It gets one vote."),
+            Self::GroupChanged => "The stored ontology name changed. Check the group again.".into(),
             Self::Reserved(names) => format!(
                 "The data already uses {}, which composition reserves.",
                 names.join(", ")
@@ -242,7 +278,8 @@ pub struct Composed {
     pub quorum: Vec<LabelQuorum>,
     /// Accepted matches with an end no longer found by its name.
     pub missing: Vec<AcceptedMatch>,
-    checkpoints: Vec<(PathBuf, Option<u64>)>,
+    explanations: explain::Explanations,
+    checkpoints: Vec<(ReviewedSource, Option<u64>)>,
     path: PathBuf,
     _folder: TempDir,
 }
@@ -260,8 +297,12 @@ impl Composed {
     /// checkpoint cannot be read is unknown, not changed.
     pub fn is_stale(&self) -> Staleness {
         let mut staleness = Staleness::Unchanged;
-        for (path, read) in &self.checkpoints {
-            match RelateEngine.checkpoint(&Location::path(path)) {
+        for (source, read) in &self.checkpoints {
+            if source.verify().is_err() {
+                staleness = Staleness::Unknown;
+                continue;
+            }
+            match RelateEngine.checkpoint(&Location::path(&source.path)) {
                 Ok(now) if now == *read => {}
                 Ok(_) => return Staleness::Changed,
                 Err(_) => staleness = Staleness::Unknown,
@@ -299,11 +340,12 @@ pub fn compose(
                 rules.add(document.model());
             }
             let source = read.preview.store();
-            checkpoints.push((source.path.clone(), admitted.checkpoint));
+            let reviewed = ReviewedSource::from(&plan.sources[index].row);
+            checkpoints.push((reviewed.clone(), admitted.checkpoint));
             sources.push(Store {
                 index,
                 letter: source.letter.clone(),
-                canonical_path: StoreIdentity::from_path(&source.path, None).path,
+                source: reviewed,
                 data: admitted.data,
             });
         }
@@ -318,11 +360,13 @@ pub fn compose(
         .tempdir()
         .map_err(ComposeError::Folder)?;
     let path = folder.path().join("composed");
-    write::write(&path, graph.nodes, graph.rels, cancel).map_err(ComposeError::Write)?;
+    let explanations = write::write(&path, graph.nodes, graph.rels, graph.explanations, cancel)
+        .map_err(ComposeError::Write)?;
     Ok(Composed {
         stores,
         quorum: graph.quorum,
         missing: graph.missing,
+        explanations,
         checkpoints,
         path,
         _folder: folder,
@@ -391,23 +435,40 @@ fn read_all<T: Send + 'static>(
         return Err(ComposeError::SourceCount);
     }
     let rows: Vec<Row> = plan.sources.iter().map(|s| s.row.clone()).collect();
+    let group = shared_ontology(&rows).map(str::to_owned);
+    if group.is_none() && rows.iter().any(|r| r.context.group_name().is_some()) {
+        return Err(ComposeError::MixedGroups);
+    }
     let filters: Vec<_> = plan
         .sources
         .iter()
         .map(|s| LabelFilter::of(&s.labels))
         .collect();
-    let reads = Reads::start_jobs(
-        &rows,
-        settings,
-        |_| Ok(()),
-        move |i, session, cancel| {
-            let checkpoint = RelateEngine.checkpoint(&session.store().location)?;
-            let filter = filters[i].clone();
-            let pending =
-                session.submit(move |engine, cancel| survey(engine, &filter, i, data, cancel));
-            Ok((checkpoint, wait(pending, cancel)?))
-        },
-    )
+    // A registry can contain two different paths to one file. Only the first
+    // occurrence may contribute text, matches, coverage, or a vote.
+    let duplicates: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let file = row.context.file_id()?;
+            rows[..i]
+                .iter()
+                .position(|prior| prior.context.file_id() == Some(file))
+        })
+        .collect();
+    let distinct = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| duplicates[*i].is_none());
+    let reads = Reads::reviewed_rows(distinct, settings, move |i, session, cancel| {
+        let checkpoint = RelateEngine.checkpoint(&session.store().location)?;
+        let filter = filters[i].clone();
+        let group = group.clone();
+        let pending = session.submit(move |engine, cancel| {
+            survey(engine, &filter, i, data, group.as_deref(), cancel)
+        });
+        Ok((checkpoint, wait(pending, cancel)?))
+    })
     .map_err(ComposeError::Start)?;
     let mut results: Vec<_> = (0..rows.len()).map(|_| None).collect();
     while let Some(event) = reads.wait(cancel).map_err(ComposeError::Read)? {
@@ -415,7 +476,7 @@ fn read_all<T: Send + 'static>(
             results[i] = Some(result);
         }
     }
-    Ok(results
+    let reads: Vec<_> = results
         .into_iter()
         .zip(&plan.sources)
         .enumerate()
@@ -425,12 +486,35 @@ fn read_all<T: Send + 'static>(
                 name: source.row.name(),
                 path: source.row.path.clone(),
             };
+            if let Some(first) = duplicates[i] {
+                return Read {
+                    preview: StorePreview::Excluded {
+                        store,
+                        exclusion: Exclusion::SameFile {
+                            first: source_letters(first),
+                        },
+                        survey: None,
+                    },
+                    admitted: None,
+                };
+            }
             let result = result.unwrap_or(Err(SessionError::Engine {
                 message: "The reader ended without a result.".into(),
             }));
             read_of(store, result)
         })
-        .collect())
+        .collect();
+    // Plans built from a fresh scan have no cached group. Check their
+    // snapshots together before returning even the candidate texts.
+    let groups: BTreeSet<_> = reads
+        .iter()
+        .filter_map(|r| r.admitted.as_ref())
+        .map(|a| a.document.as_ref().map(|doc| doc.model().name.trim()))
+        .collect();
+    if groups.len() > 1 {
+        return Err(ComposeError::MixedGroups);
+    }
+    Ok(reads)
 }
 
 fn read_of<T>(
@@ -483,6 +567,7 @@ fn survey<T>(
     filter: &LabelFilter,
     store: usize,
     data: DataRead<T>,
+    group: Option<&str>,
     cancel: &CancelToken,
 ) -> Result<Surveyed<T>, SessionError> {
     let yaml = ontology::read(engine, &RunOptions::background(), cancel)?;
@@ -492,6 +577,14 @@ fn survey<T>(
     let document = yaml.map(Document::parse).transpose();
     let exclusion = match &document {
         Err(problems) => Some(Exclusion::Ontology(problems.clone())),
+        Ok(doc)
+            if group.is_some_and(|expected| {
+                doc.as_ref()
+                    .is_none_or(|doc| doc.model().name.trim() != expected)
+            }) =>
+        {
+            Some(Exclusion::GroupChanged)
+        }
         Ok(_) if !reserved.is_empty() => Some(Exclusion::Reserved(reserved)),
         Ok(_) if nodes > NODE_CAP_PER_STORE => Some(Exclusion::OverCap { nodes }),
         Ok(_) => None,

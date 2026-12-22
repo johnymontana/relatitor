@@ -26,6 +26,70 @@ fn opened(path: &Path) -> usize {
 }
 
 #[test]
+fn two_paths_to_one_file_do_not_make_two_votes() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = store(dir.path(), "a.rl", "CREATE (:Concept {name: 'export API'})");
+    let b = a.with_file_name("b.rl");
+    std::fs::hard_link(&a, &b).unwrap();
+    let c = store(dir.path(), "c.rl", "CREATE (:Concept {name: 'other'})");
+    let plan = Plan {
+        sources: [&a, &b, &c]
+            .into_iter()
+            .map(|path| Source {
+                row: Registry::default()
+                    .scan(&Sources {
+                        recents: vec![path.clone()],
+                        ..Default::default()
+                    })
+                    .rows
+                    .pop()
+                    .unwrap(),
+                labels: BTreeSet::new(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let cancel = CancelToken::new();
+    let preview = super::preview(&plan, None, &cancel).unwrap();
+    assert_eq!(
+        preview[1].exclusion(),
+        Some(&super::Exclusion::SameFile { first: "A".into() })
+    );
+    let candidates = super::candidates(&plan, None, &cancel).unwrap();
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|s| s.letter.as_str())
+            .collect::<Vec<_>>(),
+        ["A", "C"]
+    );
+    let composed = compose(&plan, None, &cancel).unwrap();
+    assert_eq!(composed.quorum[0].stores, 2);
+    let rows = composed
+        .open()
+        .unwrap()
+        .run(
+            "MATCH (n) RETURN n.rt_status, n.rt_sources",
+            Params::new(),
+            RunOptions::background(),
+        )
+        .wait()
+        .unwrap()
+        .rows;
+    use crate::result::Value;
+    let added = |letter: &str| {
+        vec![
+            Value::String("added".into()),
+            Value::List(vec![Value::String(letter.into())]),
+        ]
+    };
+    assert_eq!(rows.len(), 2);
+    assert!(rows.contains(&added("A")));
+    assert!(rows.contains(&added("C")));
+    assert_eq!(opened(&b), 0);
+}
+
+#[test]
 fn a_compose_with_accepted_matches_reads_each_store_once() {
     let dir = tempfile::tempdir().unwrap();
     let a = store(dir.path(), "a", "CREATE (:Concept {name: 'export API'})");
@@ -40,9 +104,10 @@ fn a_compose_with_accepted_matches_reads_each_store_once() {
             ..Default::default()
         })
         .rows;
-    let end = |path: &Path, text: &str| MatchEnd {
-        path: path.to_owned(),
-        text: text.into(),
+    let accepted = AcceptedMatch {
+        label: "Concept".into(),
+        left: MatchEnd::reviewed(&rows[0], "export API"),
+        right: MatchEnd::reviewed(&rows[1], "legacy download endpoint"),
     };
     let plan = Plan {
         sources: rows
@@ -52,11 +117,7 @@ fn a_compose_with_accepted_matches_reads_each_store_once() {
                 labels: BTreeSet::new(),
             })
             .collect(),
-        matches: vec![AcceptedMatch {
-            label: "Concept".into(),
-            left: end(&a, "export API"),
-            right: end(&b, "legacy download endpoint"),
-        }],
+        matches: vec![accepted],
         quorum: None,
     };
     let before = [opened(&a), opened(&b)];

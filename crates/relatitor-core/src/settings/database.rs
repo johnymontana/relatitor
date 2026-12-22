@@ -147,7 +147,7 @@ impl FleetPreferences {
 
 /// The reviewed semantic matches of one ontology-name group, kept for
 /// Recompose (docs/design/graph-composition). Matches are found again by
-/// label and compared text, never by node id.
+/// source path and file identity, label and compared text.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Composition {
     /// Case-sensitive, as Fleet groups it.

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::super::read::wait;
+use super::explain::{Explanations, Pending};
 use super::merge::{OutNode, OutRel};
 use crate::cypher::quote_name;
 use crate::engine::{RelateEngine, WriteTransaction};
@@ -18,15 +19,17 @@ pub(super) fn write(
     path: &Path,
     nodes: Vec<OutNode>,
     rels: Vec<OutRel>,
+    explanations: Pending,
     cancel: &CancelToken,
-) -> Result<(), SessionError> {
+) -> Result<Explanations, SessionError> {
     let writer = Session::create_writer(&RelateEngine, path, false)?;
     let pending = writer.submit(move |engine, cancel| {
         let mut tx = engine.begin_write(&RunOptions::background(), false, cancel)?;
         let ids = write_nodes(tx.as_mut(), &nodes)?;
         write_rels(tx.as_mut(), &rels, &ids)?;
         tx.commit()?;
-        engine.checkpoint_now()
+        engine.checkpoint_now()?;
+        Ok(explanations.bind(&nodes, &rels, &ids))
     });
     wait(pending, cancel)
 }

@@ -2,14 +2,15 @@
 //!
 //! Nodes match on the ontology's `unique` keys, then on normalised names
 //! ([`super::super::content::NORMALIZATION`]) for nodes with no key value,
-//! then on accepted matches, found by store path, label and normalised name.
+//! then on accepted matches, found by source file, label and normalised name.
 //! Equal node ids alone never match.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::PathBuf;
 
 use super::super::content::{normalize, normalize_text};
-use super::{AcceptedMatch, CONFLICTS, MatchEnd, SOURCES, STATUS, Status};
+use super::explain::{Dispute, MatchReason, Pending, short};
+use super::{AcceptedMatch, CONFLICTS, MatchEnd, ReviewedSource, SOURCES, STATUS, Status};
+use crate::fleet::context::source_letters;
 use crate::ontology::{ConstraintType, GraphModel};
 use crate::result::{Map, Value, table::cell_text};
 
@@ -58,7 +59,7 @@ pub(super) struct Store {
     /// The store's position in the plan.
     pub index: usize,
     pub letter: String,
-    pub canonical_path: PathBuf,
+    pub source: ReviewedSource,
     pub data: StoreData,
 }
 
@@ -72,7 +73,8 @@ enum Side {
 /// What the stored ontologies say about identity and single targets.
 #[derive(Default)]
 pub(super) struct Rules {
-    keys: BTreeMap<String, BTreeSet<String>>,
+    // One tuple per constraint. A component alone is not a unique key.
+    keys: BTreeMap<String, BTreeSet<Vec<String>>>,
     /// Relationship types with at most one target from the given side.
     single: BTreeSet<(Side, String)>,
 }
@@ -90,15 +92,18 @@ impl Rules {
                 .constraints
                 .values()
                 .filter(|c| matches!(c.r#type, ConstraintType::Unique | ConstraintType::Key))
-                .flat_map(|c| &c.properties)
-                // A key on an undeclared property names nothing in the
-                // data: skip it. A declared one is stored under its name,
-                // or its document id when it has none (the engine's rule).
-                .filter_map(|id| Some(node.properties.get(id)?.name.as_ref().unwrap_or(id)));
-            self.keys
-                .entry(label.clone())
-                .or_default()
-                .extend(keys.cloned());
+                .filter_map(|c| {
+                    let mut names = c
+                        .properties
+                        .iter()
+                        .map(|id| {
+                            Some(node.properties.get(id)?.name.as_ref().unwrap_or(id).clone())
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    names.sort();
+                    (!names.is_empty()).then_some(names)
+                });
+            self.keys.entry(label.clone()).or_default().extend(keys);
         }
         for rel in model.relationships.values() {
             for (side, end) in [(Side::From, &rel.from), (Side::To, &rel.to)] {
@@ -125,6 +130,7 @@ pub(super) struct OutRel {
 pub(super) struct Graph {
     pub nodes: Vec<OutNode>,
     pub rels: Vec<OutRel>,
+    pub explanations: Pending,
     pub quorum: Vec<LabelQuorum>,
     /// Accepted matches with an end no longer found.
     pub missing: Vec<AcceptedMatch>,
@@ -136,11 +142,25 @@ enum Identity {
     /// Equal typed values of one of the label's unique keys.
     Key {
         label: String,
-        key: String,
-        value: String,
+        fields: Vec<(String, String)>,
     },
     /// Equal normalised names, for a node with no key value.
     Name { label: String, name: String },
+}
+
+impl Identity {
+    fn reason(&self) -> String {
+        match self {
+            Self::Key { label, fields } => {
+                let keys = fields
+                    .iter()
+                    .map(|(field, _)| format!("{label}.{field}"))
+                    .collect::<Vec<_>>();
+                format!("Unique key · {}", keys.join(", "))
+            }
+            Self::Name { label, .. } => format!("Normalised name · {label}.{NAME_PROPERTY}"),
+        }
+    }
 }
 
 /// `quorum` defaults to every store given. One store alone never agrees
@@ -159,9 +179,14 @@ pub(super) fn merge(
         .iter()
         .map(|s| (s.index, s.letter.as_str()))
         .collect();
+    let (rels, disputes) = merge_rels(stores, &nodes, &groups, rules, &holders, &letters, required);
     Graph {
         nodes: merge_nodes(&nodes, &groups, &holders, &letters, required),
-        rels: merge_rels(stores, &nodes, &groups, rules, &holders, &letters, required),
+        rels,
+        explanations: Pending {
+            matches: groups.matches,
+            disputes,
+        },
         quorum: quorum_of(&holders, required),
         missing,
     }
@@ -204,6 +229,8 @@ impl<'a> Nodes<'a> {
 struct Groups {
     of: Vec<usize>,
     members: Vec<Vec<usize>>,
+    aliases: BTreeMap<usize, Vec<(usize, usize)>>,
+    matches: Vec<(usize, MatchReason)>,
 }
 
 /// Union nodes by key, then by name, then by accepted match. Returns the
@@ -214,26 +241,78 @@ fn identify(
     rules: &Rules,
     matches: &[AcceptedMatch],
 ) -> (Groups, Vec<AcceptedMatch>) {
-    let mut sets = Sets::new(nodes.all.len());
-    let mut seen: HashMap<Identity, usize> = HashMap::new();
+    let mut sets = Sets::new(nodes);
+    // Never pick an arbitrary namesake from a source with multiple
+    // candidates. Walk the identities in source order for stable groups.
+    let mut occurrences: Vec<Vec<usize>> = Vec::new();
+    let mut by_identity = HashMap::new();
     for (k, (_, node)) in nodes.all.iter().enumerate() {
         for identity in identities(node, rules) {
-            sets.union(k, *seen.entry(identity).or_insert(k));
+            let index = *by_identity.entry(identity).or_insert_with(|| {
+                occurrences.push(Vec::new());
+                occurrences.len() - 1
+            });
+            occurrences[index].push(k);
         }
     }
+    // Only shared identities need an explanation. Preserve the order in
+    // which identities first appeared, regardless of hash iteration order.
+    let mut shared = by_identity
+        .into_iter()
+        .filter(|(_, i)| occurrences[*i].len() > 1)
+        .collect::<Vec<_>>();
+    shared.sort_unstable_by_key(|(_, i)| *i);
+    let mut reasons = Vec::new();
+    let mut explain = |a: usize, b: usize, reason: String| {
+        reasons.push((
+            a,
+            MatchReason {
+                left: source_letters(nodes.all[a].0),
+                right: source_letters(nodes.all[b].0),
+                reason,
+            },
+        ));
+    };
+    for (identity, index) in shared {
+        let positions = &occurrences[index];
+        let mut sources = BTreeSet::new();
+        if positions.iter().all(|&k| sources.insert(nodes.all[k].0)) {
+            for pair in positions.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                if sets.find(a) != sets.find(b) && sets.union(a, b) {
+                    explain(a, b, identity.reason());
+                }
+            }
+        }
+    }
+    let mut aliases = Vec::new();
     let mut missing = Vec::new();
     for m in matches {
         let end = |end: &MatchEnd| {
             find(stores, &m.label, end).and_then(|n| nodes.position(n.store, n.id))
         };
         match (end(&m.left), end(&m.right)) {
-            (Some(a), Some(b)) => sets.union(a, b),
+            (Some(a), Some(b)) if sets.union(a, b) => {
+                aliases.push((a, b));
+                explain(
+                    a,
+                    b,
+                    format!(
+                        "Approved alias · {} · “{}” ↔ “{}”",
+                        m.label,
+                        short(&m.left.text),
+                        short(&m.right.text)
+                    ),
+                );
+            }
             _ => missing.push(m.clone()),
         }
     }
     let mut groups = Groups {
         of: Vec::with_capacity(nodes.all.len()),
         members: Vec::new(),
+        aliases: BTreeMap::new(),
+        matches: reasons,
     };
     let mut by_root = HashMap::new();
     for k in 0..nodes.all.len() {
@@ -243,6 +322,16 @@ fn identify(
         });
         groups.members[g].push(k);
         groups.of.push(g);
+    }
+    for (a, b) in aliases {
+        groups
+            .aliases
+            .entry(groups.of[a])
+            .or_default()
+            .push((nodes.all[a].0, nodes.all[b].0));
+    }
+    for (node, _) in &mut groups.matches {
+        *node = groups.of[*node];
     }
     (groups, missing)
 }
@@ -255,11 +344,16 @@ fn identities(node: &StoreNode, rules: &Rules) -> Vec<Identity> {
         .flat_map(|label| {
             let keys = rules.keys.get(label).into_iter().flatten();
             keys.filter_map(move |key| {
-                let value = node.props.get(key).filter(|v| **v != Value::Null)?;
+                let fields = key
+                    .iter()
+                    .map(|name| {
+                        let value = node.props.get(name).filter(|v| **v != Value::Null)?;
+                        Some((name.clone(), canonical(value)))
+                    })
+                    .collect::<Option<Vec<_>>>()?;
                 Some(Identity::Key {
                     label: label.clone(),
-                    key: key.clone(),
-                    value: canonical(value),
+                    fields,
                 })
             })
         })
@@ -325,7 +419,8 @@ fn merge_nodes(
     groups
         .members
         .iter()
-        .map(|group| {
+        .enumerate()
+        .map(|(index, group)| {
             let mut labels = BTreeSet::new();
             let mut stores = BTreeSet::new();
             for &k in group {
@@ -339,7 +434,12 @@ fn merge_nodes(
                 .map(|&k| (nodes.all[k].0, &nodes.all[k].1.props));
             OutNode {
                 labels: labels.into_iter().collect(),
-                props: provenance(parts, letters, required.of(&stores)),
+                props: provenance(
+                    parts,
+                    letters,
+                    required.of(&stores),
+                    groups.aliases.get(&index).map_or(&[], Vec::as_slice),
+                ),
             }
         })
         .collect()
@@ -355,7 +455,7 @@ fn merge_rels(
     holders: &Holders,
     letters: &HashMap<usize, &str>,
     required: Required,
-) -> Vec<OutRel> {
+) -> (Vec<OutRel>, Vec<Dispute>) {
     let mut by_triple: BTreeMap<(usize, &str, usize), Parts> = BTreeMap::new();
     for store in stores {
         for rel in &store.data.rels {
@@ -372,35 +472,23 @@ fn merge_rels(
             }
         }
     }
-    let anchor = |side, (a, b): (usize, usize)| match side {
-        Side::From => (a, b),
-        Side::To => (b, a),
-    };
-    let mut targets: HashMap<(Side, usize, &str), BTreeSet<usize>> = HashMap::new();
-    for &(a, kind, b) in by_triple.keys() {
-        for &(side, _) in rules.single.iter().filter(|(_, t)| t == kind) {
-            let (from, to) = anchor(side, (a, b));
-            targets.entry((side, from, kind)).or_default().insert(to);
-        }
-    }
-    by_triple
+    // After grouping by triple, each edge at a constrained anchor points
+    // to a distinct alternative. Index edges once, even for parallel input.
+    let mut targets: HashMap<(Side, usize, &str), Vec<usize>> = HashMap::new();
+    let mut rels = by_triple
         .into_iter()
-        .map(|((a, kind, b), parts)| {
-            let mut props = provenance(
+        .enumerate()
+        .map(|(index, ((a, kind, b), parts))| {
+            for &(side, _) in rules.single.iter().filter(|(_, t)| t == kind) {
+                let anchor = if side == Side::From { a } else { b };
+                targets.entry((side, anchor, kind)).or_default().push(index);
+            }
+            let props = provenance(
                 parts.into_iter(),
                 letters,
                 required.of(&holders.types[kind]),
+                &[],
             );
-            let several = [Side::From, Side::To].into_iter().any(|side| {
-                let key = (side, anchor(side, (a, b)).0, kind);
-                targets.get(&key).is_some_and(|t| t.len() > 1)
-            });
-            if several {
-                props.insert(
-                    STATUS.into(),
-                    Value::String(Status::Contradicted.word().into()),
-                );
-            }
             OutRel {
                 start: a,
                 kind: kind.to_owned(),
@@ -408,7 +496,26 @@ fn merge_rels(
                 props,
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let mut disputes = Vec::new();
+    for ((side, anchor, kind), edges) in targets {
+        if edges.len() < 2 {
+            continue;
+        }
+        for &i in &edges {
+            rels[i].props.insert(
+                STATUS.into(),
+                Value::String(Status::Contradicted.word().into()),
+            );
+        }
+        disputes.push(Dispute {
+            kind: kind.to_owned(),
+            incoming: side == Side::To,
+            anchor,
+            edges,
+        });
+    }
+    (rels, disputes)
 }
 
 fn quorum_of(holders: &Holders, required: Required) -> Vec<LabelQuorum> {
@@ -425,33 +532,64 @@ fn quorum_of(holders: &Holders, required: Required) -> Vec<LabelQuorum> {
         .collect()
 }
 
-/// The node of `label` whose normalised name is the end's, in the store at
-/// the end's canonical path.
+/// A path-only match from an earlier draft needs fresh review.
 fn find(stores: &[Store], label: &str, end: &MatchEnd) -> Option<NodeRef> {
-    let store = stores.iter().find(|s| s.canonical_path == end.path)?;
-    let text = normalize_text(&end.text)?;
-    store
-        .data
-        .nodes
+    let file = end.file_id?;
+    let store = stores
         .iter()
-        .find(|n| {
-            n.labels.iter().any(|l| l == label)
-                && n.props.get(NAME_PROPERTY).and_then(normalize).as_ref() == Some(&text)
-        })
-        .map(|n| NodeRef {
-            store: store.index,
-            id: n.id,
-        })
+        .find(|s| s.source.path == end.path && s.source.file_id == Some(file))?;
+    let text = normalize_text(&end.text)?;
+    let mut candidates = store.data.nodes.iter().filter(|n| {
+        n.labels.iter().any(|l| l == label)
+            && n.props.get(NAME_PROPERTY).and_then(normalize).as_ref() == Some(&text)
+    });
+    let node = candidates.next()?;
+    candidates.next().is_none().then_some(NodeRef {
+        store: store.index,
+        id: node.id,
+    })
+}
+
+/// Only equivalent spellings or a chain of explicitly reviewed aliases can
+/// explain a name difference. A key match with a third name still conflicts.
+fn names_agree(found: &[(usize, &Value)], aliases: &[(usize, usize)]) -> bool {
+    let mut names = BTreeMap::new();
+    for (store, value) in found {
+        let Some(name) = normalize(value) else {
+            return false;
+        };
+        // Parallel relationships can contribute several names from one
+        // store. Check them all before reducing to one spelling per store.
+        if names.get(store).is_some_and(|previous| previous != &name) {
+            return false;
+        }
+        names.insert(*store, name);
+    }
+    let mut reached = BTreeSet::from([&names[&found[0].0]]);
+    loop {
+        let before = reached.len();
+        for (a, b) in aliases {
+            if let (Some(left), Some(right)) = (names.get(a), names.get(b))
+                && (reached.contains(left) || reached.contains(right))
+            {
+                reached.extend([left, right]);
+            }
+        }
+        if reached.len() == before {
+            return names.values().all(|name| reached.contains(name));
+        }
+    }
 }
 
 /// Combine one element's properties from its stores and add `rt_sources`,
 /// `rt_status` and, when values differ, `rt_conflicts`. A property with
 /// different values is left out; `rt_conflicts` keeps each value by store.
-/// Names never conflict: they may differ in any reviewed match.
+/// Only reviewed aliases and equivalent spellings share a display name.
 fn provenance<'a>(
     parts: impl Iterator<Item = (usize, &'a Map)>,
     letters: &HashMap<usize, &str>,
     required: usize,
+    aliases: &[(usize, usize)],
 ) -> Map {
     let mut sources = BTreeSet::new();
     let mut values: BTreeMap<&str, Vec<(usize, &Value)>> = BTreeMap::new();
@@ -464,18 +602,35 @@ fn provenance<'a>(
     let mut props = Map::new();
     let mut conflicts = serde_json::Map::new();
     for (key, found) in values {
-        // A name identifies and captions; the first store's name is kept.
         let first = canonical(found[0].1);
-        if key == NAME_PROPERTY || found.iter().all(|(_, v)| canonical(v) == first) {
+        if found.iter().all(|(_, v)| canonical(v) == first)
+            || (key == NAME_PROPERTY && names_agree(&found, aliases))
+        {
             props.insert(key.to_owned(), found[0].1.clone());
         } else {
-            let mut by_store = serde_json::Map::new();
+            let mut by_store = BTreeMap::<&str, Vec<String>>::new();
+            let typed = found
+                .iter()
+                .any(|(_, v)| std::mem::discriminant(*v) != std::mem::discriminant(found[0].1));
             for (store, value) in found {
-                by_store
-                    .entry(letters[&store])
-                    .or_insert_with(|| cell_text(value).into());
+                by_store.entry(letters[&store]).or_default().push(if typed {
+                    canonical(value)
+                } else {
+                    cell_text(value)
+                });
             }
-            conflicts.insert(key.to_owned(), by_store.into());
+            // Parallel edges can have more than one value in a single store.
+            let by_store = by_store
+                .into_iter()
+                .map(|(letter, values)| {
+                    let value = match values.as_slice() {
+                        [v] => serde_json::Value::String(v.clone()),
+                        _ => values.into(),
+                    };
+                    (letter.to_owned(), value)
+                })
+                .collect();
+            conflicts.insert(key.to_owned(), serde_json::Value::Object(by_store));
         }
     }
     let status = if !conflicts.is_empty() {
@@ -507,23 +662,37 @@ fn canonical(value: &Value) -> String {
 type Parts<'a> = Vec<(usize, &'a Map)>;
 
 /// Union-find over flattened node positions.
-struct Sets(Vec<usize>);
+struct Sets {
+    parents: Vec<usize>,
+    // At most eight source stores. A merged node may represent at most
+    // one node from each. This also guards transitive semantic matches.
+    sources: Vec<u8>,
+}
 
 impl Sets {
-    fn new(n: usize) -> Self {
-        Self((0..n).collect())
+    fn new(nodes: &Nodes) -> Self {
+        Self {
+            parents: (0..nodes.all.len()).collect(),
+            sources: nodes.all.iter().map(|(store, _)| 1u8 << *store).collect(),
+        }
     }
 
     fn find(&mut self, mut k: usize) -> usize {
-        while self.0[k] != k {
-            self.0[k] = self.0[self.0[k]];
-            k = self.0[k];
+        while self.parents[k] != k {
+            self.parents[k] = self.parents[self.parents[k]];
+            k = self.parents[k];
         }
         k
     }
 
-    fn union(&mut self, a: usize, b: usize) {
+    fn union(&mut self, a: usize, b: usize) -> bool {
         let (a, b) = (self.find(a), self.find(b));
-        self.0[a.max(b)] = a.min(b);
+        if a != b && self.sources[a] & self.sources[b] != 0 {
+            return false;
+        }
+        let root = a.min(b);
+        self.parents[a.max(b)] = root;
+        self.sources[root] = self.sources[a] | self.sources[b];
+        true
     }
 }

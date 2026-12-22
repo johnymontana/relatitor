@@ -1790,9 +1790,15 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
     assert_eq!(SCHEMA_VERSION, 14);
     assert_eq!(store.composition("Agent Memory").unwrap(), None);
 
-    let end = |file: &str, text: &str| MatchEnd {
-        path: dir.path().join(file),
-        text: text.into(),
+    let end = |file: &str, text: &str| {
+        use relatitor_core::fleet::{Registry, Sources};
+        let path = dir.path().join(file);
+        write_raw_store(&path, &["CREATE (:Concept)"]);
+        let snapshot = Registry::default().scan(&Sources {
+            recents: vec![path],
+            ..Default::default()
+        });
+        MatchEnd::reviewed(&snapshot.rows[0], text)
     };
     let composition = Composition {
         ontology_name: "Agent Memory".into(),

@@ -30,7 +30,7 @@ pub const RESERVED_MEANINGS: [(&str, &str); 3] = [
     ),
     (
         STATUS,
-        "agreed (enough sources hold it), added (one source only) or contradicted (sources disagree)",
+        "agreed (enough sources hold it), added (one source or below quorum) or contradicted (sources disagree)",
     ),
     (
         CONFLICTS,
@@ -43,7 +43,7 @@ pub const RESERVED_MEANINGS: [(&str, &str); 3] = [
 pub enum Status {
     /// Enough stores hold it.
     Agreed,
-    /// One store only holds it.
+    /// Held by one store or fewer than the required quorum.
     Added,
     /// The stores disagree about it.
     Contradicted,
@@ -281,6 +281,7 @@ mod tests {
     fn the_context_note_is_for_composed_property_names_only() {
         let note = context_note(["name", STATUS]).expect("a composed note");
         let text = note.to_string();
+        assert!(text.contains("below quorum"));
         for name in RESERVED {
             assert!(text.contains(name), "{name} missing from {text}");
         }

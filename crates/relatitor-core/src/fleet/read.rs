@@ -107,8 +107,17 @@ impl<T: Send + 'static> Reads<T> {
         settings: Option<&Path>,
         run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
+        Self::reviewed_rows(rows.iter().enumerate(), settings, run)
+    }
+
+    /// Preserve the original index when the caller skips duplicate sources.
+    pub(super) fn reviewed_rows<'a>(
+        rows: impl IntoIterator<Item = (usize, &'a Row)>,
+        settings: Option<&Path>,
+        run: impl Fn(usize, &Session, &CancelToken) -> Result<T, SessionError> + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
         Self::launch(
-            rows.iter().enumerate().map(selected),
+            rows.into_iter().map(selected),
             settings,
             |_, source| source.verify(),
             run,
