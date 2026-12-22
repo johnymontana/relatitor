@@ -14,10 +14,10 @@
 //! 4. only the detail holds it (a path, a statement, an action id).
 //!
 //! Case is ignored, and the query is trimmed. Candidates in the same tier keep the
-//! order they were given in. With nothing typed every candidate is kept, actions
-//! first. At most [`MAX_RESULTS`] are returned.
+//! order they were given in. Opening the palette lists every action, followed
+//! by up to [`MAX_RESULTS`] other entries. Typed searches have one shared limit.
 
-/// The most candidates [`rank`] returns.
+/// Maximum search results, or non-action entries when browsing.
 pub const MAX_RESULTS: usize = 200;
 
 /// What a candidate is. The palette shows it beside the title.
@@ -76,17 +76,20 @@ impl PaletteCandidate {
 /// documentation for the order.
 pub fn rank(query: &str, candidates: &[PaletteCandidate]) -> Vec<usize> {
     let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        // The registry can grow independently of the databases, recents,
+        // labels and saved queries that follow it.
+        let indices = 0..candidates.len();
+        let actions = indices
+            .clone()
+            .filter(|&i| candidates[i].kind == PaletteKind::Action);
+        let others = indices.filter(|&i| candidates[i].kind != PaletteKind::Action);
+        return actions.chain(others.take(MAX_RESULTS)).collect();
+    }
     let mut ranked: Vec<(u8, usize)> = candidates
         .iter()
         .enumerate()
-        .filter_map(|(index, candidate)| {
-            let tier = if query.is_empty() {
-                u8::from(candidate.kind != PaletteKind::Action)
-            } else {
-                tier(&query, candidate)?
-            };
-            Some((tier, index))
-        })
+        .filter_map(|(index, candidate)| Some((tier(&query, candidate)?, index)))
         .collect();
     // A stable sort: the same tier keeps the given order.
     ranked.sort_by_key(|(tier, _)| *tier);
@@ -209,13 +212,35 @@ mod tests {
     }
 
     #[test]
-    fn at_most_max_results_are_returned() {
+    fn typed_searches_return_at_most_max_results() {
         let candidates: Vec<_> = (0..MAX_RESULTS + 50)
             .map(|n| action(&format!("Item {n}"), ""))
             .collect();
         assert_eq!(rank("item", &candidates).len(), MAX_RESULTS);
-        assert_eq!(rank("", &candidates).len(), MAX_RESULTS);
         assert_eq!(rank("item", &candidates)[0], 0);
+    }
+
+    #[test]
+    fn browsing_keeps_every_action_and_bounds_other_entries_separately() {
+        let count = MAX_RESULTS + 1;
+        let candidates: Vec<_> = (0..count)
+            .flat_map(|_| {
+                [
+                    PaletteCandidate::new(PaletteKind::Database, "Item", ""),
+                    action("Item", ""),
+                ]
+            })
+            .collect();
+        let expected: Vec<_> = (0..count)
+            .map(|i| 2 * i + 1)
+            .chain((0..MAX_RESULTS).map(|i| 2 * i))
+            .collect();
+        assert_eq!(rank("", &candidates), expected);
+        assert_eq!(rank("  ", &candidates), expected);
+        assert_eq!(
+            rank("item", &candidates),
+            (0..MAX_RESULTS).collect::<Vec<_>>()
+        );
     }
 
     #[test]
