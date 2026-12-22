@@ -11,6 +11,7 @@ pub mod context_search;
 pub mod demo_workspace;
 mod discover;
 pub mod evidence;
+pub mod handoff;
 pub mod maintenance;
 pub mod meaning;
 mod read;
