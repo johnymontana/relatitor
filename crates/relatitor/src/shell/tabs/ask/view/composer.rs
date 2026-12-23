@@ -176,6 +176,20 @@ pub(super) fn controls(
                     ),
                 ),
         )
+        .when(shell.composed.get(id).is_some() || db.is_composed(), |v| {
+            let hint = if shell.composed.get(id).is_some() {
+                "An agreed record can have just one source for a field. Select it in the graph to check each field in the inspector."
+            } else {
+                "Record sources can omit fields. A saved graph keeps conflicts but may lack evidence for who supplied an agreed value."
+            };
+            v.child(
+                SMALL.apply(div().id("ask-field-support"))
+                    .role(gpui::Role::Label)
+                    .aria_label(hint)
+                    .text_color(muted)
+                    .child(hint),
+            )
+        })
         .children(attachment)
         .when_some(
             thread.review.as_ref().zip(model.as_ref()),

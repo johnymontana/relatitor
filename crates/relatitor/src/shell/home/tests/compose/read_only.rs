@@ -5,6 +5,44 @@ use relatitor_core::{
 };
 
 #[gpui::test]
+fn ask_explains_which_field_evidence_is_available(cx: &mut TestAppContext) {
+    for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut app = cx.new_app();
+        let (shell, cx) = window(choice, None, &mut app);
+        cx.simulate_accessibility_activation();
+        let example = Example::create().unwrap();
+        let graph = compose(&example.plan, None, &CancelToken::new()).unwrap();
+        let copy = graph.path().parent().unwrap().join("ask-copy.rl");
+        graph.save(&copy).unwrap();
+        let id = shell.update(cx, |s, cx| s.open_example(example, graph, cx));
+        wait(&shell, cx, "the composition opens", |s| {
+            s.workspace()
+                .get(id)
+                .is_some_and(|db| db.state() == &OpenState::Open)
+        });
+        let ask = |cx: &mut VisualTestContext| {
+            shell.update(cx, |s, cx| s.select_tab(DatabaseTab::Ask, cx));
+            cx.run_until_parked();
+            cx.update(|w, _| w.debug_a11y_tree_json().unwrap())
+        };
+        assert!(ask(cx).contains("check each field in the inspector"));
+        let saved = shell.update(cx, |s, cx| {
+            s.open_database(DatabaseRef::from_path(copy), cx)
+        });
+        wait(&shell, cx, "saved provenance is available", |s| {
+            s.workspace()
+                .get(saved)
+                .is_some_and(|db| db.state() == &OpenState::Open && db.is_composed())
+        });
+        let text = ask(cx);
+        assert!(text.contains("A saved graph keeps conflicts"));
+        assert!(!text.contains("check each field in the inspector"));
+        shell.update(cx, |s, cx| s.close_database(saved, cx));
+        shell.update(cx, |s, cx| s.close_database(id, cx));
+    }
+}
+
+#[gpui::test]
 fn temporary_graph_refuses_writers_but_its_saved_copy_can_be_edited(cx: &mut TestAppContext) {
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();

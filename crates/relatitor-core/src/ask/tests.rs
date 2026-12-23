@@ -329,7 +329,7 @@ fn context_of(statement: &str) -> AskContext {
 #[test]
 fn a_composed_database_names_every_reserved_property() {
     let got = context_of(
-        "CREATE (:Task {name: 'a', rt_sources: 'AB', rt_status: 'agreed', rt_conflicts: '{}'})",
+        "CREATE (:Task {name: 'hidden task', status: 'private status', rt_sources: ['A','B','C'], rt_status: 'agreed', rt_conflicts: '{}'})",
     );
     let line = got
         .as_str()
@@ -339,6 +339,10 @@ fn a_composed_database_names_every_reserved_property() {
     for name in crate::graph::provenance::RESERVED {
         assert!(line.contains(name), "{name} missing from {line}");
     }
+    assert!(line.contains("only one supplies a field"));
+    assert!(line.contains("Return the element for inspection"));
+    assert!(!got.as_str().contains("private status"));
+    assert!(!got.as_str().contains("hidden task"));
 }
 
 #[test]
