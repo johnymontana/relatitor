@@ -1,8 +1,10 @@
 # From the Relate CLI to the app
 
-Every action in Relatitor maps to something Relate already does (ADR-0007). This table is that mapping. Verified against Relate v1.6.0.
+The table maps database actions to Relate v1.6.0 commands and procedures (ADR-0007). [App-only actions](#actions-that-change-only-the-apps-view) have a separate table.
 
-The milestone column groups work by its original plan. [Architecture](../architecture.md) records implementation and verification by area. Opening a store read-only, the Overview tab, which shows the cold read's headline numbers and the schema catalog, and the Query tab, which runs, explains, profiles and stops statements under its guardrails, are user actions. The M0 shell (issue #11) adds navigation only: tabs, the rail, panels and the theme switch, none of which runs a Relate command. Its tab, scope and panel actions are listed in the last section. The `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` modes are developer tools, not user actions. The engine version on the status bar is `ENGINE_VERSION`, fixed when the app is built, not the output of `relate upgrade --check` (ADR-0049).
+This map covers `main`. The milestone column preserves the original plan. See the [roadmap](../../ROADMAP.md) for changes since v0.3.1 and [Architecture](../architecture.md) for implementation and verification by area.
+
+Opening a snapshot, reading the Overview catalog and running or planning a query all involve Relate. Navigation, panels and theme controls belong to the shell (#11). The developer modes `--selftest`, `--key-probe`, `--popup-probe` and `--gallery` are outside the action registry. The status bar shows `ENGINE_VERSION` from the build (ADR-0049).
 
 | Relate | In Relatitor | Milestone |
 |---|---|---|
@@ -16,11 +18,11 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `relate query --read-only` | Review both context names and record IDs in Compare (#680). Check the selected destination task and map a linked clarification to three distinct string properties on the note type (`fleet.clarify`, #679). Choosing properties changes only the local draft. The destination's Edit and Review controls handle the separate write. | Fleet |
 | `relate query --read-only` | Search local text and follow relationships (`fleet.search_local`). Jump to match and Show coverage use the displayed results locally (#671). In Compare, inspect the routes to each node in its snapshot and choose one for citation using the local results (#666). | Fleet |
 | `relate query --read-only` | Search selected uncovered fields in one context with the current text (`fleet.search_fields`, #670). | Fleet |
-| `relate query --read-only` | Read mapped retrieval events for a verified source (`fleet.check_retrievals`, #705). | Fleet |
+| `relate query --read-only` | [Recorded retrievals](screens.md#recorded-retrievals) (`fleet.check_retrievals`, #705) checks an explicit event mapping against one verified source. Opening an event in Explore rechecks the event, directed link and target. | Fleet |
 | `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
-| `relate query --read-only` | Follow recorded replacements and task citations for a selected decision (`fleet.find_references`). Open source in graph rechecks that decision before showing it in Explore. | Fleet |
-| `relate query --read-only · CREATE · relate clone` | Compose (`fleet.compose`, docs/design/graph-composition). Read one snapshot of each checked store that shares a cached ontology name, preview versions and exclusions, review semantic matches before any text goes to OpenAI, then write a temporary composed store tagged with `rt_sources`, `rt_status` and `rt_conflicts` and open it as `Composed · N stores`. Recompose reuses reviewed matches; Save as .rl clones it. | Fleet |
-| `relate query --read-only` | Mark reviewed reads the previewed store and saves its checkpoint and a bounded set of node IDs in settings (`fleet.mark_reviewed`, #704). | Fleet |
+| `relate query --read-only` | [Find references](screens.md#find-references-to-a-decision) (`fleet.find_references`, #707) checks recorded replacements in the original store and task citations in each selected store. **Open source in graph** rechecks the original decision. The review is read-only. | Fleet |
+| `relate query --read-only · CREATE · relate clone` | [Compose](screens.md#compose-stores) (`fleet.compose`) reads snapshots in one ontology group. Optional semantic matching sends reviewed names to OpenAI only after approval. `CREATE` populates a temporary graph with `rt_sources`, `rt_status` and, where needed, `rt_conflicts` as JSON text. Conflict review and field inspection use that snapshot. **Save as .rl…** clones it. | Fleet |
+| `relate query --read-only` | [Mark reviewed](screens.md#since-review) (`fleet.mark_reviewed`, #704) saves the previewed database’s verified checkpoint in settings. It saves local node IDs only if the complete set fits within 1,024 entries. | Fleet |
 | `relate query --read-only` | Read additions checks the previewed store for node IDs absent at review and shows evidence from the same snapshot (`fleet.read_additions`, #704). | Fleet |
 | `db.ontology.get` | Review the selected paths and check their stored ontology names in read-only snapshots (`fleet.check_names`, AF22). | Fleet |
 | `db.ontology.set` | `fleet.ontology` shows a separate diff before confirming one document for several stores (#82). | M5 |
@@ -124,7 +126,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.toggle_target` | Toggle the focused database or all matching members of its group (#667) | Space in the Fleet table |
 | `fleet.activate_entry` | Preview the focused database or toggle a group’s expansion (#667) | Enter in the Fleet table |
 | `fleet.search_contexts` | Preview selected contexts and paths for search | none |
-| `fleet.review_handoff` | Review selected citations, optional fields and exact excerpts before copying a local handoff | none |
+| `fleet.review_handoff` | [Review a cited handoff](screens.md#copy-a-cited-handoff) (#706). Opening the draft is local. The separate **Copy handoff** button rechecks the cited records in read-only snapshots before copying the preview. | none |
 | `fleet.stop_search` | Stop Fleet search and keep completed results | none |
 | `fleet.use_selection` | Use the selected source passage as the local clarification excerpt (#678) | none |
 | `fleet.restore_source` | Restore the starting excerpt for this source property (#678) | none |
@@ -151,7 +153,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `app.clear_image_cache` | Clear cached images for every database in this settings folder (#99). | none |
 | `app.limit_defaults` | Save opening limits and Query defaults for new local sessions in Settings (#88). | none |
 | `app.model_settings` | Set up the model provider, API key and model. In Ask, Add API key and Choose model focus the missing field. Back to Ask returns to the draft. Retry repeats the local keychain check (#699). Test lists models directly from the provider. Choose sharing settings per database. | none |
-| `palette.open` | Open the command palette: every registered action, the open databases, the recents, and the labels and saved queries of the database showing, in a list under the title-bar search field | ⌘K |
+| `palette.open` | Open the command palette. Browse all available actions followed by up to 200 other entries. Typing returns up to 200 ranked matches. Node results appear separately. | ⌘K |
 | `app.theme_auto` | Follow the system theme (the Settings switch's Auto; the choice is saved in the app's settings store) | none |
 | `app.theme_dark` | Use the dark theme | none |
 | `app.theme_light` | Use the light theme | none |

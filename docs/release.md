@@ -29,7 +29,7 @@ Without the signing variables below it signs the bundle ad-hoc. That build runs 
 
 ## Testing Finder opening
 
-The bundle built from this checkout registers `.rl` files as **Relate Database**. The published 0.3.0 and 0.3.1 alphas predate this change. Use **Open…** or drop files on its window. Folder stores and Markdown vaults still open those ways in both builds.
+The bundle built from this checkout registers `.rl` files as **Relate Database**. The published 0.3.0 and 0.3.1 alphas predate this change. In those versions use **Open…** or drop files on the window. Folder stores and Markdown vaults still open those ways in both builds.
 
 Run `bash packaging/macos/test-bundle.sh` on macOS to check the rendered plist and the launch and cleanup logic with a stub executable. The release check starts the binary directly. Test Finder delivery separately with the installed bundle.
 
@@ -42,22 +42,37 @@ Use a disposable macOS account with an empty `~/Library/Application Support/Rela
 
 ## Testing an alpha on another Mac
 
-[Download Relatitor 0.3.0 Alpha for Apple silicon](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) (ZIP, macOS 11 or later). The [published release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0) include the build commit and SHA-256 checksum. The [Fleet walkthrough](tour.md#search-agent-contexts) shows how to try the new agent context features.
+[Download Relatitor 0.3.1 Alpha for Apple silicon](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip) (ZIP, macOS 11 or later). The [published release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) include the SHA-256 checksum. **Settings → About → Build** shows `d115d1f` for this download. A local build from `main` can show the same version number with a different commit. Check the [roadmap](../ROADMAP.md#which-build-has-it) for the differences.
 
-**Before upgrading from 0.1.0, 0.2.0 or 0.2.1**, quit Relatitor and make a private copy of `~/Library/Application Support/Relatitor/settings.rl` if it exists. This file includes settings, saved queries and history. If you use a custom settings directory, back up the file there. Back up databases separately before testing edits.
+**Before changing builds**, quit Relatitor and make a private copy of `~/Library/Application Support/Relatitor/settings.rl` if it exists. If you use a custom settings directory, back up the file there. It contains preferences, saved queries, history and local Fleet information. Back up databases separately before testing edits. To try the source build without migrating your usual settings, follow the [isolated launch instructions](../README.md#build-and-run-from-source).
 
-**First launch** upgrades the settings file automatically. Version 0.3.0 uses schema 13 for Fleet context names, ontology checks and evidence mappings. The upgrade from 0.2.x preserves existing settings. The new Fleet preferences start empty.
+**Settings compatibility.** Opening an older settings file with a newer build upgrades it automatically. The [migration chain](../crates/relatitor-core/src/settings/migrate.rs) preserves existing settings. A missing match or review starts empty.
 
-**To roll back**, quit both versions. Set aside the upgraded file and restore your backup from the version you are returning to. Older alphas use defaults and cannot save settings with a schema 13 file. Restoring settings leaves committed database edits in place.
+| Build | Settings schema | What changes |
+|---|---:|---|
+| 0.3.0 and 0.3.1 downloads | 13 | Context names, ontology checks and evidence mappings. Moving between these two alphas needs no migration. |
+| Source builds between the Compose and Since review merges | 14 | Accepted semantic matches for compositions. |
+| `main` from PR #747 | 15 | Local review checkpoints and bounded sets of node IDs. An upgrade from 0.3.1 goes through both steps. |
+
+**To roll back**, quit both versions. Set aside the upgraded file and restore the private copy made with the version you are returning to. For example, 0.3.1 uses defaults and leaves a schema 15 file untouched. It cannot save new preferences over that file. Restoring settings leaves committed database edits in place.
 
 **Try Fleet on copies.** Check several databases, review their paths in **Search contexts…** and choose **Search locally**. Check coverage per database. Compare a source record and a task from different stores. Preview a clarification, then discard the staged group or commit both changes to the destination copy. The [tour](tour.md#add-a-linked-clarification) shows how to verify the result.
 
 - **The Mac.** Apple silicon, macOS 11 or later. The zip holds an `arm64` binary only, and the bundle's `LSMinimumSystemVersion` is the minimum the release binary was built for, which the script reads from the binary (`11.0` with the pinned toolchain).
-- **Opening it.** Unzip the download and move `Relatitor.app` to Applications. The published 0.3.0 app is signed with Developer ID and notarised. For an ad-hoc build, see [Building one locally](#building-one-locally).
+- **Opening it.** Unzip the download and move `Relatitor.app` to Applications. The published 0.3.1 app is signed with Developer ID and notarised. For an ad-hoc build, see [Building one locally](#building-one-locally).
 - **Installed CLI.** Use `relate` 1.6.0 for Serve, CSV and Parquet import, Neo4j sync and command extensions. The app checks `PATH` and the usual install folders, including `~/.local/bin` (#460). The status bar compares the CLI version with the embedded engine (#88). Serve warns on a mismatch and allows only read-only service.
-- **Optional AI.** Set a provider and model in Settings → AI provider. The app keeps API keys in the system keychain. Ask and Draft from data work with OpenAI or Anthropic. Search by meaning uses an OpenAI embedding model. These requests can incur charges. Review the [data sent to each provider](model-client.md#what-leaves-the-device) before testing.
+- **Optional AI.** Set a provider and model in Settings → AI provider. The app keeps API keys in the system keychain. Ask and Draft from data work with OpenAI or Anthropic. Search by meaning and the optional Compose suggestions in source builds use OpenAI embeddings. These requests can incur charges. Review the [data sent to each provider](model-client.md#what-leaves-the-device) before testing.
 - **The log.** The app keeps its notices and the thread and source location of any panic in `relatitor.log` in the settings folder, `~/Library/Application Support/Relatitor/` (issue #462). Its path is shown in Settings, About. Check the file for private paths and messages from older builds before sending it with a report.
 - **The build.** Settings, About shows the version and, in its Build row, the commit the build came from (issue #461), so two alpha builds of the same version can be told apart. Give both in a report.
+
+## Testing the current source build
+
+Use copies of the [example stores](agent-evidence.md) and an isolated settings folder. Packaged release builds still use the system keychain. Use a disposable account to isolate credentials. Record the build, OS and theme and repeat in both themes. These are checks for a future release candidate.
+
+1. Open a copy of schema 13 settings in the candidate. Confirm the existing Fleet preferences survive. Mark one database reviewed and reopen the app with that same settings folder. Check the marker survives. Verify rollback with a separate copy of the original file.
+2. In [Compose](tour.md#compose-stores), inspect the D-17 dispute and the single source for its owner. Save to a fresh path. Reopen the copy and check the stored provenance. The full field breakdown belongs to the temporary graph.
+3. From [Search contexts](tour.md#fleet-in-the-source-build), check the affected task and open the original decision. Confirm the graph returns to the same review. Check the two retrieval events against their respective decisions. Preview a handoff and verify its exact contents before copying.
+4. Use [Since review](tour.md#since-review) and the example’s optional write to inspect a newly observed node. Check that an unavailable store is reported. Keep copies separate from the [Finder launch checks](#testing-finder-opening).
 
 ## The release workflow
 
@@ -102,11 +117,12 @@ The same variables work locally: `MACOS_SIGNING_IDENTITY` names an identity in y
 
 ## Cutting a release
 
-1. Write the release notes in `docs/releases/<version>.md`, including upgrade and rollback steps when the settings schema changes. See the [0.3.0 notes](releases/0.3.0.md) for an example. Bump `version` under `[workspace.package]` in `Cargo.toml`. Run `cargo build --workspace` and check that only the versions of `relatitor`, `relatitor-core` and `relatitor-web` change in `Cargo.lock`. Merge the change through a pull request.
+1. Write the release notes in `docs/releases/<version>.md`, including upgrade and rollback steps when the settings schema changes. See the [0.3.1 notes](releases/0.3.1.md) for an example. Bump `version` under `[workspace.package]` in `Cargo.toml`. Run `cargo build --workspace` and check that only the versions of `relatitor`, `relatitor-core` and `relatitor-web` change in `Cargo.lock`. Merge the change through a pull request.
 2. The owner tags the merge commit `v<version>`, for example `v0.3.0`, and pushes the tag. The workflow fails if the tag does not match the workspace version.
 3. The workflow builds the bundle, then the Draft release job creates a draft GitHub Release named `Relatitor <version>` for the tag, with the zip attached and the notes template as its text. A version below 1.0.0, or one with a pre-release suffix, is created as a draft pre-release.
 4. Replace the template in the draft with the versioned notes. Check the Package summary for signing and notarisation and verify the attached zip. Add the build commit and the SHA-256 of that exact archive to the draft.
 5. The owner reviews the draft and presses Publish when ready.
+6. Verify the download. Update the README, [roadmap](../ROADMAP.md), [tour](tour.md), [feature inventory](../AGENTS.md#where-things-stand) and this guide with the released build and settings schema. Keep screenshots labelled with the build that produced them.
 
 ## The log file
 

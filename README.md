@@ -2,7 +2,9 @@
 
 Relatitor is a desktop workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. Open a local graph, follow connections, ask questions in Cypher or plain English, and review changes before you write them.
 
-**[Download v0.3.1 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip)** · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) · [Screenshot tour](docs/tour.md) · [Build from source](#build-and-run-from-source) · [Browser viewer](web/README.md)
+**[Download v0.3.1 Alpha for macOS (Apple silicon, ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip)** · [Release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1) · [Screenshot tour](docs/tour.md) · [Build from source](#build-and-run-from-source) · [Browser viewer](web/README.md) · [Roadmap](ROADMAP.md)
+
+**New on `main`** · [Compare what agents know](#compare-what-agents-know), inspect conflicting evidence, trace which runs retrieved a decision and pick up where you left off. These desktop features need a [source build](#build-and-run-from-source). The published alpha predates them.
 
 ![Red Mars is selected in a graph of Kim Stanley Robinson’s books. Five blue place nodes surround it. The inspector shows the book’s description and publication year.](docs/screenshots/query-books.png)
 
@@ -53,6 +55,21 @@ Open three extractions of the same podcast interview. In [Reader](docs/tour.md#r
 
 A coding task says to remove the export API in 2.4. A decision in a different database promises to keep it. [Trace the evidence](docs/tour.md#follow-a-claim-to-its-source), compare the records and [stage a cited note](docs/tour.md#add-a-linked-clarification) on the task. Local search works offline.
 
+### Compare what agents know
+
+In a desktop build from `main`, check two to eight databases that share an ontology name and choose [**Compose**](docs/tour.md#compose-stores). Relatitor opens a temporary read-only graph. The original databases stay separate. [**Conflicts**](docs/tour.md#review-conflicts) lists disputed values and competing targets, including those outside the current graph view.
+
+Three agents might all record decision D-17 while only one names its owner. Select the decision and [check each field in the inspector](docs/tour.md#check-field-evidence) to see who supplied the value and who omitted it. The source letters identify stores, which can share an underlying source.
+
+| Question | Where to look on `main` |
+|---|---|
+| Which tasks still cite the old decision? | In **Search contexts…**, choose [Find references](docs/tour.md#find-references-to-a-decision) on the original decision. Check the replacement, release and active tasks separately from exceptions and mentions. |
+| Did a run retrieve that decision? | Inspect [recorded retrievals](docs/tour.md#recorded-retrievals) in the agent’s store. A logged retrieval establishes access. Whether the run followed the guidance is a separate question. |
+| What should I pass to another agent? | Review the exact text of a [cited handoff](docs/tour.md#copy-a-cited-handoff) before copying it. |
+| Where should I resume tomorrow? | Choose **Mark reviewed** on a Fleet preview. [Since review](docs/tour.md#since-review) hides unchanged checkpoints and flags uncertain observations. |
+
+Try the [three-store Compose demo](docs/start-words.md#compose-demo) without an API key, or see [how to record decisions, citations and retrieval events](docs/agent-evidence.md) in your own stores.
+
 ## Ask a question and check the Cypher
 
 “Where are Kim Stanley Robinson’s books set?” In this [live OpenAI example](docs/tour.md#ask), the first answer returned the author, books and places. A follow-up added the relationships that connect them in the opening graph.
@@ -84,24 +101,30 @@ The [feature inventory](AGENTS.md#what-the-app-does-today) links features to iss
 
 Install Rust through rustup (the repository pins 1.100.1), Node.js and npm. CI uses Node 22. On Linux, install the [system dependencies](docs/linux.md) first.
 
+**Use separate settings when trying `main`.** It uses settings schema 15. The 0.3.1 download uses schema 13. Both can show version 0.3.1, so check **Settings → About → Build**. For a debug build with temporary settings and credentials held in memory, run the following from the repository root in a POSIX shell.
+
 ```sh
 (cd crates/relatitor/web && npm ci && npm run build)
+RELATITOR_SETTINGS_DIR="$(mktemp -d)" || exit 1
+export RELATITOR_SETTINGS_DIR
+export RELATITOR_SECRETS=memory
 cargo run --locked -p relatitor
-cargo run --locked -p relatitor -- /path/to/store.rl
 ```
 
-For an isolated debug session, give the app a temporary settings directory and keep credentials in memory for that run.
+Only debug builds honour `RELATITOR_SECRETS=memory`. Release builds use the system keychain even with a separate settings folder. To try the planner, researcher and coder example, quit the app and use the same shell.
 
 ```sh
-RELATITOR_SECRETS=memory cargo run --locked -p relatitor -- --settings-dir "$(mktemp -d)"
+RELATITOR_SHELL_START=compose-demo cargo run --locked -p relatitor
 ```
 
-The desktop app normally keeps its settings, query history and saved queries in `settings.rl` in the platform config folder. Use [the contributor guide](CONTRIBUTING.md) for tests and fixtures, [the release guide](docs/release.md) for local Mac packaging, and [the web instructions](web/README.md) for the separate Wasm build.
+To open a store directly, run `cargo run --locked -p relatitor -- /path/to/store.rl`. The desktop app normally keeps settings, query history and saved queries in `settings.rl` in the platform config folder. [Back it up before switching builds](docs/release.md#testing-an-alpha-on-another-mac). Use [the contributor guide](CONTRIBUTING.md) for tests and fixtures, [the release guide](docs/release.md) for local Mac packaging, and [the web instructions](web/README.md) for the separate Wasm build.
 
 ## Where to look
 
 | Path | What |
 |---|---|
+| [`ROADMAP.md`](ROADMAP.md) | What is available in the alpha, what is on `main` and what remains open |
+| [`docs/agent-evidence.md`](docs/agent-evidence.md) | A worked example of three agent stores with a disputed decision and recorded runs |
 | [`AGENTS.md`](AGENTS.md) | How to work in this repository, for coding agents and people |
 | [`docs/architecture.md`](docs/architecture.md) | Crates, layers, the graph bridge, the Ask loop |
 | [`docs/adr/`](docs/adr/README.md) | Decision records, numbered, kept as a Relate markdown vault |

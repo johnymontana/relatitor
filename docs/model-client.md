@@ -12,8 +12,9 @@ The desktop app uses the provider key configured in Settings → AI provider. Th
 | Ontology → Draft from data | OpenAI or Anthropic receives the schema, indexes and any explicitly enabled samples. | Validation, review and saving. Drafting excludes result rows. **Start from the schema** builds the draft locally. |
 | [Vectors → Search by meaning](architecture.md#search-by-meaning-issue-93) | OpenAI receives the selected embedding model ID and the search text. | The database’s vectors, index and ranked matches. **Find similar** uses the stored vector locally. |
 | [Fleet → Search by meaning](#setting-up-fleet-context-search) | OpenAI receives the typed text and model ID once per distinct model after review. | Setup, mappings, stored records, vectors and search results. |
+| [Fleet → Compose → Semantic matches](#semantic-matches-in-compose) (source build) | OpenAI receives **stored names** and the embedding model ID, one request per listed text after approval. | Source paths, labels, scoring, match decisions and graph composition. |
 
-Questions and search text can contain data you type yourself. Review them before sending. The desktop app never uses a checkout’s `.env` to configure a provider. The [live tests](#optional-live-openai-check) below use a separate in-memory secret store.
+Questions and search text can contain data you type yourself. Review them before sending. Fleet’s local searches, review history, decision references, recorded retrievals and conflict review make no model requests. **Copy handoff** places the reviewed text on the system clipboard. The desktop app never uses a checkout’s `.env` to configure a provider. The [live tests](#optional-live-openai-check) below use a separate in-memory secret store.
 
 ## Corrections for a failed Query
 
@@ -29,6 +30,18 @@ After selecting a model and typing a question, choose **Review context** in Ask.
 
 **Ask** or **Follow up** sends the reviewed content while the preview is open. **Close preview** keeps the question and drops the local copy. A later send builds a fresh request. A proposed write still requires review and a separate commit.
 
+### Ask about agreement
+
+In the desktop source build, Ask treats a [composed graph](tour.md#compose-stores) as one database. Try “Which decisions have conflicting values? Return each decision and its conflict details.” In **Review context**, look for the `composed` guidance in the inferred schema. It explains the reserved properties without sending the inspector’s field evidence. A stored ontology takes precedence over inferred schema. Check the preview for truncation.
+
+| Property | How to read an answer |
+|---|---|
+| `rt_sources` | These stores hold the node or relationship. A store may omit a field. |
+| `rt_status` | `agreed` means enough stores hold the element. Even then, only one may supply a particular field. `added` covers a single source or a count below the threshold. A conflict takes precedence as `contradicted`. |
+| `rt_conflicts` | JSON text keeps the conflicting property values by source letter. The graph omits the disputed property itself. For competing assignments, request the relationships and both endpoints. |
+
+Select the returned element in the graph and [check each field](tour.md#check-field-evidence) in the temporary graph’s inspector. A saved copy keeps the reserved properties and competing edges. You may need the original stores to attribute an agreed value. If you enable samples or previous rows, check for sensitive values from **any** contributing store, including conflict text.
+
 ## Setting up Fleet context search
 
 Choose **Evidence mapping** on a database’s results to compare the stored ontology with the observed text fields and directed relationships. Review the proposed claim or observation, choose a different text field, or remove the last link and choose another source and its wording. **Confirm and save** stores these roles in local settings for that database. It leaves the agent’s ontology and records unchanged. Reuse checks the fields, direction, endpoints and stored document again. A changed mapping opens for correction. **Browse without mapping** keeps the saved roles for later and treats nearby records as context.
@@ -40,6 +53,14 @@ Choose **Evidence mapping** on a database’s results to compare the stored onto
 - Add a missing OpenAI key under **Settings → AI provider** or restore keychain access. Recheck to see which indexes are ready.
 
 **Review new search…** returns to the search review. Check the targets, model IDs and request count before approving. Only the exact text you type and the model ID go to OpenAI, once per distinct model. Requests can incur charges. The original records, stored vectors, ontology and results stay local.
+
+## Semantic matches in Compose
+
+The desktop source build can [compose stores](tour.md#compose-stores) locally using unique keys and normalised names. To look for additional aliases, choose **Review semantic matches…**. This reads candidate `name` values from the selected labels locally. Candidates need a label shared by at least two participating stores. Changing the label selection requires a fresh preview.
+
+Check the model, request count and **every name**. These values come from your databases. Ask’s sharing switches apply separately. **Cancel** sends nothing. **Send and suggest matches** submits each listed text to OpenAI for embedding and can incur charges. Relatitor compares the vectors locally.
+
+Read the names and similarity score together before choosing **Accept**. **Accept all** approves every suggestion at or above the threshold you enter. A score alone cannot establish identity. When you compose, Relatitor saves approved pairs in local settings with the ontology name, label, reviewed names, source paths and file identities. A replacement file at the same path requires fresh approval.
 
 ## Provider contracts
 

@@ -10,12 +10,15 @@ Relatitor is a workbench for Relate, the embedded graph database.
 | | |
 |---|---|
 | Relatitor | <version> |
+| Build | <commit from Settings → About → Build> |
+| Settings schema | <version and previous release’s version> |
 | Relate engine | <engine version, `ENGINE_VERSION` in crates/relatitor-core/src/engine.rs> |
 | NVL | <NVL version, crates/relatitor/web/package.json> |
 | Download | `Relatitor-<version>-macos-<arch>.zip` |
+| SHA-256 | <checksum of the attached ZIP> |
 | Signed | <Developer ID, notarised / unsigned (ad-hoc)> |
 
-Settings → About shows the same versions and the build commit.
+Settings → About shows the Relatitor, Relate engine and NVL versions and the build commit.
 
 ## What changed
 
@@ -28,10 +31,11 @@ Settings → About shows the same versions and the build commit.
 - <macOS <minimum version, LSMinimumSystemVersion in the bundle's Info.plist> or later.>
 - <For an unsigned build: macOS blocks it the first time. Try to open it, then choose Open Anyway in System Settings, Privacy & Security; on macOS 14 and earlier, right-click the app and choose Open.>
 - Databases open read-only. Test edits on a copy and review the staged changes before committing.
-- <If the settings schema changed, include backup and rollback instructions for the previous alpha. See docs/release.md.>
 - <Other limits of this release.>
 
 ## Install
+
+<If the settings schema changed, explain how to back up settings.rl before first launch, which preferences migrate and how to restore the old file on rollback. See docs/release.md.>
 
 Unzip the download and move `Relatitor.app` to Applications. The Relate engine and graph view are bundled. Install the matching `relate` CLI for Serve, import, Neo4j sync and command extensions. AI features are optional and use your own provider key.
 

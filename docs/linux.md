@@ -4,6 +4,15 @@ The desktop application uses X11 and a WebKitGTK 4.1 child window for the graph.
 
 ## Run the tarball
 
+This is an experimental desktop build. For a tarball built from `main`, use the [source build walkthrough](https://github.com/johnymontana/relatitor/blob/main/docs/tour.md#fleet-in-the-source-build). Check **Settings → About → Build** when comparing it with the [published macOS alpha](https://github.com/johnymontana/relatitor/blob/main/ROADMAP.md#which-build-has-it). To test the newer settings schema in isolation, run the following from the extracted directory after installing the dependencies below.
+
+```sh
+settings="$(mktemp -d)" || exit 1
+./Relatitor/relatitor --settings-dir "$settings"
+```
+
+`--settings-dir` isolates the settings file. The release tarball still uses the desktop secret service. Only a debug build honours `RELATITOR_SECRETS=memory`.
+
 Use an archive built for your architecture and a compatible distribution. The archive contains the executable, embedded graph page, fonts, icons and map data, plus licence information. It links to system libraries. Install the GTK 3 and WebKitGTK 4.1 runtimes, X11 client libraries, Vulkan loader and a working Vulkan driver for your GPU. For Ubuntu 24.04 a starting point is
 
 ```sh

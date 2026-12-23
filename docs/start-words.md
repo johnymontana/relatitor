@@ -23,7 +23,7 @@ Each word has a line below, under its area; words the text describes together sh
 ## Route
 
 - Any database tab's title, in any case: `overview`, `query`, `ask`, `explore`, `ontology`, `schema`, `operate`
-- `fleet` returns to Fleet home. Use the table controls to select targets, compare stores, run Query across or review actions. These steps have no start words.
+- `fleet` returns to Fleet home. On an empty Fleet choose [**Try the 2.4 example**](tour.md#search-agent-contexts) in the window. Use the Fleet controls to select stores, search contexts, check ontology names, mark a store reviewed or compose your own graph. These steps have no start words.
 - `settings`
 - `ask-panel`
 
@@ -31,9 +31,32 @@ Each word has a line below, under its area; words the text describes together sh
 
 - `open:<path>` opens that store read-only, shows it and waits until it has opened or failed (the rest of the word is the path, so a path with a comma cannot be given)
 - `live` makes a directory store follow its writer
-- `compose-demo` builds the three temporary stores of the graph composition worked example, composes them, opens the result as `Composed · 3 stores` and prints one line, `relatitor: compose-demo: A planner · B researcher · C coder · opened as Composed · 3 stores`
+- `compose-demo` opens a [temporary graph with two disputes](#compose-demo)
 - `database-menu` opens the menu of open databases
 - `sample` puts the sample graph into the Query tab of the database showing
+
+### Compose demo
+
+From the repository root, [build the graph bundle](../README.md#build-and-run-from-source) first. This debug example creates [three temporary agent stores](../crates/relatitor-core/src/fleet/compose/example.rs) and opens their composition read-only. It runs without prebuilt fixtures or a provider key.
+
+```sh
+settings="$(mktemp -d)" || exit 1
+RELATITOR_SECRETS=memory \
+RELATITOR_SHELL_START='compose-demo' \
+cargo run --locked -p relatitor -- --theme light --settings-dir "$settings"
+```
+
+Look for `relatitor: compose-demo: A planner · B researcher · C coder · opened as Composed · 3 stores` on standard error. Choose **Conflicts · 2** and press Down to move from D-17’s status to T-42’s assignee. Follow the [conflict walkthrough](tour.md#review-conflicts) to inspect each value and assignment.
+
+To start with both assignments on the canvas, quit the app and run this in the same shell.
+
+```sh
+RELATITOR_SECRETS=memory \
+RELATITOR_SHELL_START='compose-demo,query,run:MATCH (t:Task)-[r:ASSIGNED_TO]->(p:Person) RETURN t, r, p LIMIT 5;view:graph' \
+cargo run --locked -p relatitor -- --theme light --settings-dir "$settings"
+```
+
+Closing the composed database drops the temporary graph and its sources. **Save as .rl…** keeps a copy of the graph with its [saved provenance](tour.md#check-field-evidence). The separate 2.4 example on empty Fleet walks through staging and discarding a clarification.
 
 ## Statements
 

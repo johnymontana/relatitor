@@ -1,0 +1,42 @@
+schema: https://neo4j.com/docs/ontology-graph-spec/1.2.0/schema.json
+version: 1.0.0
+id: release-memory
+name: Release Memory
+nodes:
+  decision:
+    label: Decision
+    properties:
+      id: {type: STRING, unique: true}
+      text: {type: STRING}
+      project: {type: STRING}
+      release: {type: STRING}
+      status: {type: STRING}
+      owner: {type: STRING}
+  task:
+    label: Task
+    properties:
+      id: {type: STRING, unique: true}
+      title: {type: STRING}
+      project: {type: STRING}
+      release: {type: STRING}
+      status: {type: STRING}
+      exception: {type: STRING}
+  event:
+    label: Retrieval
+    properties:
+      id: {type: STRING, unique: true}
+      run_id: {type: STRING}
+      timestamp: {type: STRING}
+relationships:
+  supersedes:
+    type: SUPERSEDES
+    from: {node: decision}
+    to: {node: decision}
+  cites:
+    type: CITES
+    from: {node: task}
+    to: {node: decision}
+  retrieved:
+    type: RETRIEVED
+    from: {node: event}
+    to: {node: decision}

@@ -13,6 +13,8 @@ RETURN a, w, b, s, p LIMIT 25
 
 To try the viewer without the archive, build the fixtures below and drop `fixtures/out/browser.rl` into the page. For your own data, use **Operate → Back up and convert** on the desktop. Choose a new `.rl` file and JSON, then check that the copy fits the 32 MiB limit. Fleet, editing and model features require the desktop app.
 
+For [multi-agent review](../docs/tour.md#fleet-in-the-source-build), use the desktop source build. If you convert a saved composition to a JSON snapshot, you can query its stored `rt_sources`, `rt_status` and `rt_conflicts` properties in the viewer. The conflict list, field evidence and links to the original databases belong to the desktop workflow.
+
 ## Build and run
 
 Start in the repository root. Use the pinned Rust toolchain, Node 22 or newer, and wasm-pack 0.15.1. wasm-pack uses the wasm-bindgen version in Cargo.lock. The viewer reuses the desktop NVL bundle. Its own npm dependency, playwright-core, is only for the browser test.
