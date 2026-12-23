@@ -2,7 +2,7 @@
 
 As a developer working with several local agents, I want to choose contexts by agent or shared ontology name, find what each recorded about a topic and check the sources. I can then propose a linked clarification in another agent's context and decide whether to commit it.
 
-The [approved design](design.md) covers 17 stories (AF1–AF5 and AF11–AF22). [Cited handoffs](../screens.md#copy-a-cited-handoff) add AF8. Four [other candidates](#other-candidates) remain for later work. These stories extend the [existing Fleet stories](../user-stories.md).
+The [approved design](design.md) covers 17 stories (AF1–AF5 and AF11–AF22). Fleet also supports [Since review](../screens.md#since-review) (AF6), [recorded retrievals](../screens.md#recorded-retrievals) (AF7) and [cited handoffs](../screens.md#copy-a-cited-handoff) (AF8). Two [other candidates](#other-candidates) remain, including the correction step of AF9. These stories extend the [existing Fleet stories](../user-stories.md).
 
 ## Find the right contexts
 
@@ -37,6 +37,7 @@ The coding agent has a task labelled “Remove export API in 2.4”. The docs ag
 |---|---|---|
 | AF4 | see connected evidence alongside a match, follow the actual path to its source and return to my search | I can read the original wording and tell when a source is missing |
 | AF5 | compare the records with their dates, project, release and sources where available | I can distinguish a proposed task, an approved decision and an observation |
+| AF7 | check which runs recorded a retrieval of the selected decision and inspect the event | I can distinguish a recorded retrieval from a citation and see when the evidence is incomplete |
 | AF8 | choose a few records and sources, review exactly what I will share and copy a handoff for the next agent | I can pass on the decision without exposing an unrelated conversation |
 
 In this example the docs agent's graph links a statement to a message citing release decision D-17. I check that the endpoint is the same one. The decision promises support through 2.4. The passing test tells me what works today. It says nothing about how long we promised to support it.
@@ -54,7 +55,7 @@ I want the coding agent to have the release decision before it acts on the task.
 | AF14 | check the proposed clarification against the current task and any notes already attached | I can avoid adding duplicate or obsolete guidance |
 | AF15 | review the exact changes and validation results, then commit the clarification and link together or discard both | I control what reaches the chosen database and can verify the outcome |
 
-After a successful commit I can inspect the resulting record. Evidence that an agent subsequently retrieved it would require a separate run record (AF7).
+After a successful commit I can inspect the resulting record. If the agent logs retrievals and the decision has a unique stored ID, I can check which runs retrieved that decision in Search contexts (AF7). Even a recorded retrieval cannot tell me whether the agent followed the guidance.
 
 ## Cases to try against the stories
 
@@ -83,6 +84,5 @@ After a successful commit I can inspect the resulting record. Evidence that an a
 
 | Id | I want to | So that |
 |---|---|---|
-| AF7 | check whether a particular run retrieved the decision, when the agent records that link | I can distinguish a missing decision from one the agent never consulted |
-| AF9 | find other contexts that still quote a superseded decision and review a correction for each one | I can fix the affected projects while preserving historical records and exceptions |
+| AF9 | start a clarification for one eligible task directly from [Find references](../screens.md#find-references-to-a-decision) | I can fix the affected projects while preserving historical records and exceptions |
 | AF10 | recognise which project contexts are still in use and which are old experiments before backing them up | I can clean up after a release without mistaking an idle agent for an abandoned one |

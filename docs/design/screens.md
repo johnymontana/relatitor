@@ -289,6 +289,14 @@ In the destination, Review names the cited note and task above both statements. 
 
 Constraints block Commit. An ontology warning override applies only to this revision. **Commit** writes the note and link together. **Discard** drops both. After a successful commit, inspect the note, task or link from the confirmation. The note retains the exact approved reference and excerpt if the original disappears. **Check again** verifies the original file and record against the local search. A replacement at the same path cannot stand in for the source. The confirmation reports a database write. It cannot tell you whether an agent read the note.
 
+### Recorded retrievals
+
+In **Search contexts**, choose **Retrievals** on a passage, mapped step or nearby record with a unique stored ID. In **Recorded retrievals**, confirm how this database records a run accessing a record. For example, a `Retrieval` node may hold `run_id` and `timestamp` and point to the selected decision with a `RETRIEVED` link. Tab through the four fields and press Enter on **Check recorded retrievals**. This mapping lasts for this database and search only. A database without event logging can still be searched normally.
+
+Filter the recorded events by run ID. Each event shows its time and directed path to the selected record. **Show query** displays the local reads. **Open in graph** verifies the event, link and original record before focusing the event in Explore. **Back to search** returns to the filtered list.
+
+When the pattern exists elsewhere in the same store, zero matches means no recorded retrieval of this particular record. If the pattern is absent, check the mapping and instrumentation. A missing source, incomplete event fields or more than 100 links prevents a complete result. A citation alone cannot establish that a run retrieved a decision. Even a recorded retrieval cannot establish that the agent followed it.
+
 ### Copy a cited handoff
 
 In **Compare records**, choose **Add to handoff** on the exact occurrence of each record to share. For example, add the exporter task T-42 and the Docs decision D-17. Each entry starts with the context, label and stored ID. The shared context name uses your correction or the database name without its parent folders. If two sources would give a record the same citation, give the contexts distinct names first.

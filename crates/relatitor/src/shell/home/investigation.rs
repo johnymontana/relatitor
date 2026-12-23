@@ -9,6 +9,7 @@ mod handoff;
 mod impact;
 mod inspect;
 mod results;
+pub(in crate::shell) mod retrievals;
 mod view;
 
 use super::{Fleet, Shell, Tool, context, setup, showing};
@@ -109,6 +110,7 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
 
 pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E {
     this.on_action(cx.listener(|s, _: &SearchContexts, _, cx| s.fleet.search_contexts(cx)))
+        .on_action(cx.listener(|s, _: &retrievals::CheckRetrievals, _, cx| s.check_retrievals(cx)))
         .on_action(cx.listener(|s, _: &SearchLocal, _, cx| s.search_locally(cx)))
         .on_action(cx.listener(|s, _: &fields::SearchFields, _, cx| s.search_selected_fields(cx)))
         .on_action(cx.listener(|s, _: &ReviewMeaning, _, cx| s.review_meaning(cx)))
@@ -148,6 +150,7 @@ enum Page {
     Mapping(Entity<setup::mapping::MappingSetup>),
     Meaning(Entity<setup::meaning::MeaningSetup>),
     Compare,
+    Retrievals(Box<retrievals::Review>),
     Handoff,
     Clarification(Box<clarification::Form>),
     Impact(impact::Review),
@@ -171,6 +174,7 @@ pub(super) struct Investigation {
     inspect_focus: Option<(Pick, gpui::FocusHandle)>,
     selected: Vec<Pick>,
     handoff: handoff::Handoff,
+    retrieval_mappings: HashMap<usize, relatitor_core::fleet::retrievals::Mapping>,
     expanded_origins: Vec<Pick>,
     citation: Option<Pick>,
     task: Option<Pick>,
@@ -256,6 +260,7 @@ impl Fleet {
                 list: VirtualListState::measured(0),
                 selected: vec![],
                 handoff: handoff::Handoff::default(),
+                retrieval_mappings: HashMap::new(),
                 expanded_origins: vec![],
                 citation: None,
                 task: None,
@@ -289,6 +294,7 @@ impl Fleet {
             let lost = !self.table.selected().contains(&old.path)
                 || !current.is_some_and(|row| row.same_store(old));
             if lost {
+                tab.retrieval_mappings.remove(&i);
                 if tab.fields.as_ref().is_some_and(|picker| picker.db == i) {
                     tab.fields = None;
                 }
@@ -310,6 +316,13 @@ impl Fleet {
                     run.observe_writer(i, row);
                 }
             }
+        }
+        if matches!(&tab.page, Page::Retrievals(review) if tab.unavailable.contains_key(&review.pick.db))
+        {
+            tab.cancel_check();
+            tab.page = Page::Results;
+            tab.notice =
+                Some("Retrieval source unavailable. Review the selection in Fleet.".into());
         }
         if tab.unavailable.len() == tab.rows.len() {
             tab.leave();
@@ -381,7 +394,10 @@ impl Investigation {
         if self.busy() {
             self.stop();
         }
-        if !matches!(self.page, Page::Compare | Page::Clarification(_)) {
+        if !matches!(
+            self.page,
+            Page::Compare | Page::Retrievals(_) | Page::Clarification(_)
+        ) {
             self.page = Page::Results;
         }
     }
@@ -396,6 +412,7 @@ impl Investigation {
         };
         self.selected.clear();
         self.handoff = handoff::Handoff::default();
+        self.retrieval_mappings.clear();
         self.expanded_origins.clear();
         self.citation = None;
         self.task = None;

@@ -426,6 +426,7 @@ impl Investigation {
     fn controls(&self, pick: Pick, shell: &Entity<Shell>) -> Div {
         let selected = self.selected.contains(&pick);
         let suffix = pick.suffix();
+        let run = self.results_id.clone();
         row()
             .child(self.inspect_button(pick, format!("fleet-inspect-{suffix}"), shell))
             .when(pick.is_decision(self), |controls| {
@@ -451,6 +452,28 @@ impl Investigation {
                         }
                     } else {
                         tab.selected.push(pick);
+                    }
+                },
+            ))
+            .child(view::button(
+                shell,
+                format!("fleet-retrievals-{suffix}"),
+                |id| {
+                    Button::new(id, "Retrievals")
+                        .aria_label(format!(
+                            "Recorded retrievals for {}",
+                            pick.record(self).title()
+                        ))
+                        .disabled(
+                            self.busy() || self.stale || self.unavailable.contains_key(&pick.db),
+                        )
+                },
+                move |s, window, cx| {
+                    if s.fleet
+                        .investigation()
+                        .is_some_and(|tab| Arc::ptr_eq(&run, &tab.results_id))
+                    {
+                        s.review_retrievals(pick, window, cx);
                     }
                 },
             ))
