@@ -2,7 +2,7 @@
 
 The workspace has three crates. `relatitor` draws the desktop app and browser viewer in GPUI. `relatitor-core` owns the logic without any UI dependency. `relatitor-web` exposes the embedded engine to the browser worker. The [decision records](adr/README.md) explain the boundaries.
 
-The [tour](tour.md) shows the running app. Use [What exists](#what-exists) to find the implementation, [Scopes](#scopes) and [Layers](#layers) for ownership, and [Not yet confirmed](#not-yet-confirmed) for outstanding platform checks.
+The [tour](tour.md) shows the running app. The [roadmap](../ROADMAP.md) separates source features from the published alpha. Use [What exists](#what-exists) to find the implementation, [Scopes](#scopes) and [Layers](#layers) for ownership, and [Not yet confirmed](#not-yet-confirmed) for outstanding platform checks.
 
 ## What exists
 
@@ -110,7 +110,7 @@ The Overview tab keeps its preferred schema height per open database. The grip i
 
 | Part | Where | State |
 |---|---|---|
-| Settings | `relatitor-core/src/settings/` | One single-file Relate store, `settings.rl`, in the settings folder: app settings and layout, recents, watched folders, and per database label colours, graph styles, saved queries with typed parameters (or only their names, when saved with Keep parameter values off: the `SavedQuery` node's `keeps_values`, no schema change, issue #273), lenses, AI switches, the guardrail pills changed for that database (timeout, safe mode, row limit, each kept only once it is changed there, the others following the defaults; saved on their own by `save_guardrails`, never with the other preferences, issues #276, #321) and capped query and ontology history. The settings graph is at version 12 (issue #30 added a label's fixed size and "made neutral" and a relationship type's fixed width at 2, issue #276 the per-database guardrails at 3, issue #321 made each saved pill optional at 4, issue #54 a saved query's description and the library of saved queries kept for every database at 5, issue #64 local ontology versions at 6, fleet tags at 7, Neo4j profiles at 8, dismissed findings at 9, remote image permission at 10, place overrides at 11 and default limits at 12). The store is read from a snapshot and migrated and written on its own thread under a brief writer lease (ADR-0051, below). Secrets through the `Secrets` trait to the keychain |
+| Settings | `relatitor-core/src/settings/` | The [settings store](#settings-in-a-relate-store-adr-0051) uses schema 15. `settings.rl` holds app settings, Fleet preferences and reviews, accepted Compose matches, graph styles, saved queries and capped histories. Per-database guardrail overrides save separately through `save_guardrails` (#276, #321). With Keep parameter values off, `SavedQuery` keeps only parameter names (#273). A worker takes a brief writer lease for saves and migration. `Secrets` sends credentials to the system keychain. |
 | AI provider (#57) | `relatitor/src/shell/provider_settings.rs`, `relatitor-core/src/provider.rs` | Settings uses `AppSecrets` off the UI thread. Only the provider and model go into app settings. Each database has its own opt-ins for samples and result rows. Test makes one HTTPS GET for [OpenAI models](https://developers.openai.com/api/reference/resources/models/methods/list) or [Anthropic models](https://platform.claude.com/docs/en/api/models/list), with redirects disabled, a timeout and a bounded response. Errors discard the response body. A model ID can also be entered directly. |
 
 ### Explore
@@ -246,33 +246,39 @@ For Copy ontology (#711), `ontology::Review` groups indices of semantic changes 
 
 ### Composition in Fleet
 
-Fleet → **Compose** (`fleet.compose`) combines two to eight checked stores of one cached ontology name into a temporary, read-only graph. [Proposed ADR-0057](adr/ADR/0057-composing-stores-explicit-provenance-tagged-identity.md) describes this operation alongside the stacked results in ADR-0039. The shell uses `shell/home/compose.rs` for review and `shell/composed.rs` for the open graph. The UI asks the core and builds no Cypher (ADR-0004).
+Fleet → [Compose](design/screens.md#compose-stores) (`fleet.compose`) combines two to eight checked stores with the same case-sensitive cached ontology name into a temporary, read-only graph. [ADR-0057](adr/ADR/0057-composing-stores-explicit-provenance-tagged-identity.md) remains proposed. [Query across](adr/ADR/0039-across-databases.md) still stacks results. The shell uses `shell/home/compose.rs` for review and `shell/composed.rs` for the open graph. The core builds the Cypher (ADR-0004).
 
 The common reader in `relatitor-core/src/fleet/compose.rs` checks each selected file before and after a snapshot read. It also verifies the stored ontology name. Two paths to the same file count once. An excluded store keeps its original letter and reason. It contributes no semantic candidates, graph elements or votes. A checkpoint or identity change invalidates the freshness check on an open tab.
 
-`compose/merge.rs` considers complete ontology keys, then normalised names, then semantic matches the user accepted. A group can contain at most one node from each store. Engine IDs have meaning only in their own snapshot. A source must hold a label or relationship type to count toward its quorum. At least two sources must support an agreement. A contradictory value or single-target relationship takes priority over agreement.
+`compose/merge.rs` matches nodes of the same label on complete ontology keys. A node with no complete key falls back to its normalised `name`. The merge then considers accepted semantic matches. It skips ambiguous identities and allows at most one node from each store in a group. Engine IDs have meaning only in their own snapshot.
+
+By default, agreement requires every participating store that holds the label or relationship type. The quorum for each label or type is the smaller of the chosen threshold and its participating store count. Agreement always requires at least two stores. Conflicting values and competing assignments at a relationship end with `max_count: 1` take precedence at any threshold.
 
 `compose/write.rs` builds a temporary directory store with one graph surface (ADR-0047). Each element carries `rt_sources` and `rt_status` (`agreed`, `added` or `contradicted`). Conflicting properties are omitted and their values by source go in `rt_conflicts` as JSON text. Relate 1.6.0 refuses map properties. All disputed relationships remain in the graph. A source using a reserved property is excluded.
 
-Agreement on an element does not imply that every contributing store supplied each property. During the merge the core tracks which stores supplied each field. The temporary graph associates this evidence with the node IDs returned by its writer and the directed triples of its merged relationships. The inspector can therefore distinguish an omitted property from a missing record or a gap in coverage without reading the original stores again. This information belongs to the snapshot. A saved copy keeps the existing provenance properties and does not infer field support from `rt_sources`.
+A decision held in three stores can be agreed even if only one supplies its status. `compose/fields.rs` records differences in field coverage and values, including different spellings of accepted names. The inspector distinguishes an omitted field, a missing record, a label outside the selection and an excluded store. It looks up evidence by the temporary node ID or the relationship’s directed pair of endpoints and type. Saved copies retain the provenance properties. The field evidence and match explanations live only in the temporary snapshot.
 
 `compose/semantic.rs` limits disclosure to candidate labels shared across stores. Approval covers the exact texts and model shown. Settings schema 14 stores each accepted pair under the ontology name with its label, paths, file identities and reviewed names (ADR-0051). Path-only records from an earlier draft require fresh approval. Recompose resolves both ends again and reports ambiguous or missing matches.
 
-The temporary composition indexes disputed properties by element and competing relationships by the constrained node, type and direction. These entries describe the entire snapshot. The shell’s Conflicts list renders visible summaries and fetches the selected entry’s evidence from memory. Store filters change the canvas only. Recompose replaces the snapshot and discards the old selection.
+`compose/conflicts.rs` indexes one row per disputed property and one per constrained node, relationship type and direction with competing assignments. The virtual Conflicts list covers the entire snapshot, independent of canvas filters. Excluded stores or a restricted label selection make coverage partial. A stale graph retains its evidence until Recompose replaces the snapshot and discards the selection.
 
 ### Local Fleet review history
 
-AF6 (#704) adds a review to `FleetPreferences` in settings schema 15. Earlier stores default to no review. A mark or a conditional clear merges independently under the settings writer lease. The canonical path and observed file ID identify the reviewed store. `fleet::review` compares existing discovery facts in memory. The logical commit marker and checkpoint LSN supply progress hints. Time alone cannot establish a change.
+[Since review](design/screens.md#since-review) (#704) compares a local baseline with the existing discovery facts. `fleet::review` reports **Uncertain** unless it finds an idle bundle or directory, a file ID and readable checkpoint metadata. It looks up the review by canonical path. A missing review gives **New** for an eligible store. A different file ID, an observed interruption or a clock or checkpoint moving backwards gives **Uncertain**. Otherwise a higher checkpoint LSN or logical commit marker gives **Changed**. With neither advancing, a changed observation stamp or intervening writer gives **Uncertain**. Matching observations give **Unchanged**. Listing opens no snapshots (ADR-0037).
 
-The two explicit reads verify the checkpoint before and after a Fleet snapshot read. Marking stores the complete set of local node IDs only when bounded to 1,024 IDs. Read additions uses that set as a query parameter and captures up to 20 nodes and a truncation signal in the new snapshot. The preview links to those exact in-memory values. Moving to a different preview or replacing the observed store discards the result. No record content goes into review settings.
+**Mark reviewed** and **Read additions** verify the checkpoint before and after a read-only snapshot. The review includes all local node IDs only for snapshots of at most 1,024 nodes. With that set, Read additions can show up to 20 IDs absent at review and flag overflow. The preview inspects values captured in that read. Switching previews or replacing the store discards them. ID reuse limits what this comparison can establish about new records. Settings retain no record contents. A mark or conditional clear merges independently of other Fleet preferences under the settings writer lease.
 
 ### Agent contexts in Fleet
 
-`fleet::impact` (#707) resolves a selected decision in its original store and traces task citations in the selected snapshots. Each store is verified independently. Missing or withdrawn stores retain their position. Only direct, release-scoped SUPERSEDES links in the selected source establish a replacement. A cycle, ambiguous key or incomplete replacement check keeps affected tasks out of the active count. The scan bounds citation paths and mentions to 256 per kind per store and checks at most 4,096 supersession links and 64 direct replacements. The desktop keeps the read-only review separate from the search results and clarification editor.
+The [agent context workflow](design/screens.md#search-contexts) arrived in 0.3.0 (PR #625). The shell separates target review in `shell/home/context.rs`, evidence and semantic search setup in `shell/home/setup/` and result navigation in `shell/home/investigation/`. The core modules below live in `relatitor-core/src/fleet/`.
 
 From empty Fleet, **Try the 2.4 example** (#682) starts `fleet::demo_workspace::DemoWorkspace` on a worker. The core builds three stores in an owned temporary directory from [synthetic sources](../fixtures/README.md#agent-context-in-fleet). Local `context_search::Run` results supply the decision and task references. Only staging takes an edit lease, through the ordinary clarification preview and stage checks. The guided panel in `shell/home/demo_workspace.rs` owns the stage separately from personal editors and has no commit action. Reset drops the panel and its directory. The example never enters the settings store or Fleet watcher.
 
-The [agent context workflow](design/screens.md#search-contexts) arrived in 0.3.0 (PR #625). The desktop shell separates target review in `shell/home/context.rs`, evidence and semantic search setup in `shell/home/setup/` and result navigation in `shell/home/investigation/`. A search can finish locally. The [provider review](model-client.md#setting-up-fleet-context-search) covers specific targets, text and models. Opening evidence in Explore rechecks the source before selecting the node.
+#### Search and source identity
+
+`context_search::Run` owns the selected rows, results and cancellation. Local search takes no model client. For [search by meaning](model-client.md#setting-up-fleet-context-search), `meaning::Plan` rechecks all reviewed rows, including unavailable ones, before any provider request. OpenAI receives the exact query once per distinct model. The returned vectors are compared locally in verified snapshots. Replacing the run cancels outstanding work and drops its reply channel.
+
+`references::Origin` captures the original file and session observation. A `RecordRef` binds the exact value, record kind and any mapped key. Reopening a keyed record checks the original file, requires a unique lookup and compares the full value including the local ID. An equal key elsewhere cannot redirect the reference. A keyless reference stays scoped to its original snapshot or editor lease. Relate 1.6.0 exposes no durable store ID, so a retained file handle can detect path replacement but cannot prove continuity through an in-place rewrite.
 
 Search contexts keeps separate measured lists for passages and coverage (#671). A passage keeps its database and hit indices when coverage opens. The investigation holds the originating record’s focus handle across Explore visits. Local results count declared node vector indexes from the existing catalog. Checking semantic readiness remains a separate request.
 
@@ -280,17 +286,33 @@ For one completed context, `fleet::context_search::Run::search_fields` rechecks 
 
 Compare records (#666) uses `fleet::references::SnapshotNode` to group bound nodes by session worker, load time and local node ID. Shared reference text is a separate annotation. Each occurrence keeps its original `Pick` for inspection and citation. The route appears only in local review. The comparison table uses the chosen occurrence’s wording and source. A GPUI container query fits columns to the available width and stacks records in narrow panels. The two role summaries use the original context name and `evidence::Record::title`, which distinguishes a stored ID from a citation and keeps the local node number when the ID is missing (#680).
 
-In the clarification draft (#678), the read-only multiline source keeps the original line endings. The form tracks the chosen UTF-8 byte range separately from the current selection. `fleet::references::exact_excerpt` keeps the selected occurrence of repeated text and checks manual changes against the same source property. The counters use Unicode scalar values. `RecordRef::citation` checks the final slice and the 512-character limit again.
+#### Decision references and retrievals
 
-For recorded retrievals (#705), `fleet::retrievals` reads one reviewed store on demand. It verifies the original record, probes the directed event mapping only when no links matched and deduplicates parallel links by event within the snapshot. It checks at most 100 links plus one for overflow. The event and link are compared again in the destination snapshot before opening Explore. Mappings stay in the search and never change generic text or semantic search.
+[Find references](design/screens.md#find-references-to-a-decision) (#707) uses `impact.rs` and `impact/scan.rs`. Only a direct `(new:Decision)-[:SUPERSEDES]->(old:Decision)` in the selected decision’s verified source establishes a replacement. Both IDs must be unique, the project must match and both releases must be explicit. A cycle, ambiguous scope or incomplete replacement check keeps affected tasks out of the active count. The check covers at most 4,096 supersession links and 64 direct replacement links.
+
+A copy in another store must match the decision’s ID, project, release and text. A task can cite it directly through `CITES` or through `EXTRACTED_FROM` to a message that cites it. Each local task counts once. Tasks qualify for the active count only if they are open, active or in progress in the same project and replacement release. The review separates approved exceptions, history, other releases, uncertain paths and text mentions. Each store keeps its position and coverage, with up to 256 paths of each kind and 256 mentions. **Open source in graph** verifies the original decision in Explore’s snapshot. Returning restores the reference list.
+
+The [Recorded retrievals](design/screens.md#recorded-retrievals) check (#705) starts from a verified record with a unique stored ID. `retrievals.rs` uses the event label, run ID field, timestamp field and directed link mapped for this search and store. It deduplicates parallel links by event and reads at most 100 links plus one to detect overflow. Invalid events or overflow make coverage partial. With no matching links it probes for a valid event elsewhere in that store. Only an observed pattern supports a complete result of zero matches. Opening an event in Explore rechecks the record, event and link. A citation alone cannot establish retrieval. A recorded retrieval cannot establish whether an agent followed the decision.
+
+#### Sharing and clarification
+
+A [cited handoff](design/screens.md#copy-a-cited-handoff) (#706) starts with source attribution and a stored ID. Exact passages and selected fields are optional. `handoff::Draft` stays in memory for one search. Copy groups records by source, verifies them in bounded snapshot reads and rechecks all source observations at the end. Any failed check blocks the entire copy. Only the reviewed plain text reaches the clipboard.
+
+In the clarification draft (#678), the read-only multiline source keeps the original line endings. The form tracks the chosen UTF-8 byte range separately from the current selection. `fleet::references::exact_excerpt` keeps the selected occurrence of repeated text and checks manual changes against the same source property. The counters use Unicode scalar values. `RecordRef::citation` checks the final slice and the 512-character limit again.
 
 A clarification carries a citation and excerpt from a source record to a destination task. For an existing directed link, the three property pickers use the string fields from `fleet::clarification::Vocabulary`. Changing the link refreshes the suggestions. The form uses the same validation as preview and the writer recheck (#679). Only an explicit proposal accepts new names. The destination ontology review can save new types independently. Review keeps the approved citation and task above the two staged statements (#676). The editor uses `Stage::indivisible_group` for removal and for the decision to show row controls. One Undo restores the note, relationship and writer check. Commit or discard applies to both statements in the destination. The [agent fixtures](../fixtures/README.md#agent-context-in-fleet) exercise this across three local databases.
 
 ### Settings in a Relate store (ADR-0051)
 
-The desktop app keeps its settings in `settings.rl`, a single-file Relate store (issue #137). Global settings include layout, theme, resource limits, guardrails, provider and model choice, history preferences, recent paths, watched folders, Neo4j profiles and the query library. Per-database records include tags, styles, saved queries, guardrail overrides, lens choices, Reader mappings, embedding model, sharing and image permissions, dismissed findings, place overrides, up to 500 history entries and the 20 most recent previous ontology documents. Credentials stay out of this store. No JSON settings file is read or written, and an old `settings.json` is ignored. The graph model is written down in the module documentation of `relatitor-core/src/settings/mod.rs`; every statement is a constant in `settings/model.rs`, and migrations are a chain of steps in `settings/migrate.rs`, run with the version bump in one transaction.
+The desktop app keeps its settings in `settings.rl`, a single-file Relate store (issue #137). Global settings include layout, theme, resource limits, guardrails, provider and model choice, history preferences, recent paths, watched folders, Neo4j profiles and the query library. Per-database records include tags, styles, saved queries, guardrail overrides, lens choices, Reader mappings, embedding model, sharing and image permissions, dismissed findings, place overrides, up to 500 history entries and the 20 most recent previous ontology documents. Credentials stay out of this store. The app ignores an old `settings.json`. The graph model is in `relatitor-core/src/settings/mod.rs`. Statements live in `settings/model.rs` and its submodules.
 
-Version 0.3.0 advances the settings schema from 12 to 13. The migration from 0.2.x changes only the version marker. The optional `fleet_json` property stores context name corrections, cached ontology checks and evidence mappings per database. Without it, Fleet suggests a name from the path and starts with no ontology check or saved roles. Earlier alphas refuse to write schema 13. See [backup and rollback](release.md#testing-an-alpha-on-another-mac).
+The [migration chain](../crates/relatitor-core/src/settings/migrate.rs) on `main` reaches **schema 15**. Versions 0.3.0 and 0.3.1 use schema 13. Each step below changes only the version marker. The writer applies all required steps and the new version in one transaction. A build encountering a newer schema leaves the file untouched and runs on defaults. See [backup and rollback](release.md#testing-an-alpha-on-another-mac).
+
+| Schema | Additional state | Default for older stores |
+|---|---|---|
+| 13 | Optional `fleet_json` for context names, ontology checks and evidence mappings | Name from path, ontology unchecked, no saved roles |
+| 14 | `Composition` nodes linked to `AcceptedMatch` nodes by ontology group | No saved matches |
+| 15 | Optional review in `FleetPreferences` for the observed file and checkpoint | No saved review |
 
 `SettingsStore` creates nothing until it is used. The first read, when the theme is set up before the first window, opens a read-only snapshot, loads the app settings into memory and closes it. Changes go through `update_app`, so the theme and the layout never overwrite each other. Saves are queued and written by the store's own thread: it takes everything queued, opens the store with the crate-private writer path (`Session::create_writer` or `Session::open_writer`), writes it in one transaction (`Session::run_in_transaction`) and closes the store, releasing the lease. Per-database data and history are read on demand from a short snapshot. `flush` waits for queued saves on quit, during ontology saves and in tests. On macOS the layout is known 72 to 78 ms after the process starts, in debug and release builds alike; most of that is the app's own start-up, not the store.
 
@@ -329,7 +351,7 @@ The core has no dependency on the app's log. Its own calls are dropped too. The 
 
 | Scope | What | Where |
 |---|---|---|
-| Fleet | Every Relate database the app knows about on this device | Home, Compare schemas and contents, Query across, Actions |
+| Fleet | Databases known on this device | Home, Since review, Search contexts, Compare, Query across, Compose, Actions |
 | Database | One store, opened read-only by default | Overview, Query, Ask, Explore, Ontology, Schema, Operate |
 | Element | One node, relationship or type | The inspector |
 
@@ -349,7 +371,8 @@ The core has no dependency on the app's log. Its own calls are dropped too. The 
 
 | Service | Does |
 |---|---|
-| Fleet registry | Watched folders, metadata cache, lock and serve status |
+| Fleet registry | Watched folders, metadata cache, lock and serve status, checkpoint comparisons |
+| Fleet reads | Bounded snapshots for comparison, Query across, contextual search, reference and retrieval checks, handoffs and composition |
 | Sessions | Read-only snapshot, live follow, writer lease, timeouts |
 | Edit staging | Pending changes to parameterized Cypher, one transaction |
 | Ontology service | Get, validate, save, drift against data |
@@ -737,6 +760,8 @@ With a real pointer and keyboard (#119, update of 2026-12-12):
 
 For each question, pass the target database's `AiDataSwitches` to `ask::context`. Both switches start off. The job runs on the session thread with the timeout on. It reads `db.ontology.get()` and the index catalog, including vector and fulltext indexes. Without a stored ontology it reads the label and relationship properties and the schema graph's endpoints using the catalog readers. It skips the counts.
 
+On a composed graph the schema explains the reserved properties using `graph::provenance::RESERVED_MEANINGS`. Ask can return an element for inspection when support for a particular field is unknown. The guidance warns against attributing a field to every store in `rt_sources`. It adds no record values to the default context (PR #745).
+
 With samples on, the job looks for one non-null value per property among the first 256 nodes of its label or relationships of its type. With result sharing on, a follow-up can include the previous answer's columns and rows from the same database. Rebuild the context when the database or permissions change. Never replay an earlier context as conversation history.
 
 `AskContext::as_str()` is the exact text for both preview and request, one JSON record per line. The default budget is 16 KiB of UTF-8 for this text alone. Drop the last answer rows first, then samples, schema entries, endpoint patterns and indexes. Keep complete records in catalog order and rows in result order. If an ontology alone exceeds the budget, keep the first whole YAML lines that fit and mark the document as partial. The preview reports truncation and how many samples and rows made it in.
@@ -812,7 +837,7 @@ Still open:
 - **Week start on macOS (#412).** Still to check by hand against a change to First day of week in Language & Region. Leave and reopen Time, then check the first heatmap row and the first column of both date pickers.
 - **Week start on Windows (#412).** Repeat the same check after changing the first day of the week in Regional format.
 - **Week start on Linux (#412).** Repeat with a changed glibc time locale. A desktop that exports a new `LC_TIME` only to new processes needs a fresh launch for that environment change to reach the app.
-- **The alpha build on another Mac.** Version 0.3.0 is an alpha for macOS on Apple silicon (`docs/release.md`). Whether a build runs on a Mac other than the one that built it is checked outside this document.
+- **The alpha build on another Mac.** See [testing on another Mac](release.md#testing-an-alpha-on-another-mac) for the published 0.3.1 Apple silicon build. This check takes place outside the automated test suite.
 
 Facts found so far that later work must allow for (details in "Sessions" above):
 

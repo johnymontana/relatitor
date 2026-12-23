@@ -106,15 +106,15 @@ The paths come back in one row, so the "Show first 1,000 rows" limit does not cu
 
 ## Agent context in Fleet
 
-The [release 2.4 example](../docs/design/agent-context-fleet/design.md) uses three synthetic stores built on demand from [agent-context](src/agent-context/). They stay in the test's temporary folder. No prebuilt fixtures, CLI, network or credentials are needed.
+The [release 2.4 example](../docs/design/agent-context-fleet/design.md) uses three synthetic stores built on demand from [agent-context](src/agent-context/). They stay in the test’s temporary folder. The standard fixture build above leaves these out of `fixtures/out/`. No prebuilt fixtures, CLI, network or credentials are needed.
 
 - **Docs** (`docs.rl`, Agent Memory 1.2.0) stores the statement `S-1` about keeping the legacy download endpoint through 2.4. Follow `EXTRACTED_FROM` to message `M-8` and `CITES` to decision `D-17`. A separate `MENTIONS` link goes to unrelated message `M-9`.
 - **Coding** (`exporter.rl`, Agent Memory 1.3.0) has the open task `T-42`, “Remove export API in 2.4”, and an existing `(Note)-[:ABOUT]->(Task)` link. A note can hold `text`, `citation` and `excerpt`.
 - **Compatibility run 81** (`run-81.rl`, Test Results 1.0.0) records “Export API compatibility test passed.” in `TestResult.result`. It has no vector index.
 
-The desktop [2.4 demo](../docs/design/screens.md#a-fleet-home) builds its own temporary copies from these sources. Only the demo adds [demo.cypher](src/agent-context/demo.cypher) to the Docs script. It names the export API in D-17 so a local text search finds the decision without embeddings.
+The desktop [2.4 demo](../docs/tour.md#search-agent-contexts) builds its own temporary copies from these sources. Only the demo adds [demo.cypher](src/agent-context/demo.cypher) to the Docs script. It names the export API in D-17 so a local text search finds the decision without embeddings. The guided example ends with discarding the staged clarification. These stores contain no replacement decision or retrieval events.
 
-Use `AGENT_QUERY` (“export API”) with `AGENT_VECTOR` as the recorded reply. The four synthetic coordinates exercise the cosine index on `Statement.embedding` locally. The statement does not contain the search phrase. Run `cargo test --locked -p relatitor-core --test fleet_agent_examples` to check the stored documents, index and paths.
+In tests, use `AGENT_QUERY` (“export API”) with `AGENT_VECTOR` as the recorded reply. The four synthetic coordinates exercise the cosine index on `Statement.embedding` locally. The statement does not contain the search phrase. Run `cargo test --locked -p relatitor-core --test fleet_agent_examples` to check the stored documents, index and paths.
 
 In a core test with `mod support;`, keep the temporary directory alive until all readers close.
 
@@ -124,6 +124,10 @@ let stores = support::builder::agent_context(&root.path().join("stores")).unwrap
 ```
 
 A headless GPUI test in `crates/relatitor/src/shell/home/tests.rs` can include the same builder with `#[path = "../../../../relatitor-core/tests/support/store.rs"] mod store;`. Use a fresh temporary `root` as in `watch_group_preview_and_tag_fixture_copies`. Create the root first, then call `store::agent_context(&root.join("stores"))`. The builder creates the watched folder and refuses an existing one. Both callers get `stores.docs`, `stores.coding` and `stores.compatibility` as paths. Keep settings separate with `SettingsStore::at(root.join("settings"))` and remove the temporary root after closing the test window.
+
+## Compose demo
+
+For the [Compose walkthrough](../docs/start-words.md#compose-demo), use the `compose-demo` start word in a current debug build. It creates separate stores for a [planner, researcher and coder](../crates/relatitor-core/src/fleet/compose/example.rs). The same IDs illustrate two different disputes here. D-17 has conflicting statuses and T-42 has competing assignees. See the [agent evidence example](../docs/agent-evidence.md) for replacement links and recorded retrievals.
 
 ## In tests
 

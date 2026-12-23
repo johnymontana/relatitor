@@ -31,3 +31,5 @@ Relate has no cross-database joins. Users still want to ask one question of seve
 
 - Fan-out lives in the core and is bounded in concurrency.
 - Fleet-wide writes follow the same lease rules as single edits and report per store.
+- 2026-12-23, proposed ADR-0057 describes the separate Compose operation implemented in PR #739. It builds a temporary graph with explicit matching rules. Query across still stacks rows by database.
+- 2026-12-23, Search contexts retains each record’s source. A cited handoff rechecks the original records before copying (#706). Find references checks exact decision copies across stores (#707). Recorded retrievals checks directed event links within one store (#705). Node numbers stay local to each snapshot.

@@ -2,11 +2,11 @@
 
 The Map lens draws a basemap that ships inside the app. Decisions: ADR-0021 (source and layers), ADR-0022 (defaults), ADR-0023 (area search), ADR-0024 (dots, shading, lines), ADR-0025 (places that are areas).
 
-Everything on this page was measured on 11 Dec 2026 from the Natural Earth 1:10m downloads, versions 5.0.0 to 5.1.2.
+The source measurements used Natural Earth 1:10m downloads, versions 5.0.0 to 5.1.2, on 11 Dec 2026.
 
 ## Before the basemap: a locator in M1
 
-Decided by the owner on 11 Dec 2026. In M1 a point value shows a locator dot on a tiny built-in world outline, in a table cell or the inspector. The outline is a small simplified file derived from Natural Earth (public domain). The typed-values issue (#26) adds it once the owner approves the source download. The full basemap described below still arrives in M2.
+M1 added a locator dot for point values in table cells and the inspector (#26). It uses a small built-in world outline derived from Natural Earth. M2 added the full basemap described below.
 
 The M1 locator uses a 2-degree land mask (180 by 90 cells, about 4.4 KB) derived from `ne_10m_admin_0_countries` version 5.1.1 by `scripts/derive-land-mask.py`, committed as `assets/geo/land-mask.txt` (see `assets/geo/README.md`).
 
@@ -52,7 +52,7 @@ Admin 1 has 4,596 features in total.
 - Projection: Web Mercator at every zoom.
 - Three tiers, changing at zoom 3 and zoom 6.
 - Each feature appears at its own `min_zoom`. Roads are held back until zoom 5, because none exist below zoom 3 and 10,024 segments arrive at once.
-- Range: the whole world down to a metropolitan area, about zoom 8. Past that the coast and roads run out of detail.
+- The offline map covers the world down to metropolitan scale and stops at zoom 8. The coast and roads lack street detail. [Proposed ADR-0056](../adr/ADR/0056-map-detail.md) records the rationale for [#100](https://github.com/johnymontana/relatitor/issues/100).
 
 ## Trial tiers
 
@@ -83,7 +83,7 @@ Every layer of a tier is imported into one mapshaper dataset, so the layers shar
 
 Load is reading, decompressing and decoding into plain features, the median of 11 runs. The custom format's reader uses only the Rust standard library; the JSON readers need serde_json and flate2.
 
-Drawing was measured on a stand-in, since the renderer does not exist: projecting, culling to the view and building paths takes 1.6 ms for the world at zoom 2.5 (tier A, 145,527 vertices) and 3.5 ms for New York at zoom 8 (tier C, 298,448 vertices), at 1440 by 900 pixels. Filling and stroking them on the CPU with tiny-skia takes 22 ms and 15 ms.
+Before the renderer was built, the spike used a stand-in. Projecting, culling to the view and building paths took 1.6 ms for the world at zoom 2.5 (tier A, 145,527 vertices) and 3.5 ms for New York at zoom 8 (tier C, 298,448 vertices), at 1440 by 900 pixels. Filling and stroking them on the CPU with tiny-skia takes 22 ms and 15 ms.
 
 Decided (ADR-0055):
 
@@ -146,7 +146,7 @@ For country and state shading (ADR-0024), a self-crossing can put a point inside
 
 ## Not yet done
 
-- Checking the renderer (#333) with a real pointer: drag, scroll and pinch at world view and at zoom 6, watching for stutter and for stray lines at the antimeridian and the poles. A scripted pan and zoom was measured (below); a person has not yet driven it.
+- [#418](https://github.com/johnymontana/relatitor/issues/418) tracks the hands-on check with 5,000 points. Drag, scroll and pinch at world view and zoom 6. Watch for stutter and stray lines at the antimeridian and poles. The timings below come from a scripted run.
 
 ## Drawing
 

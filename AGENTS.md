@@ -8,9 +8,11 @@ Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an emb
 
 ## Where things stand
 
-**0.3.0 is the fourth macOS alpha for Apple silicon.** [Download the app (ZIP)](https://github.com/johnymontana/relatitor/releases/download/v0.3.0/Relatitor-0.3.0-macos-arm64.zip) or read the [release notes](https://github.com/johnymontana/relatitor/releases/tag/v0.3.0) for Fleet agent contexts and the SHA-256 checksum.
+**The latest published macOS alpha is 0.3.1** for Apple silicon, build [`d115d1f`](https://github.com/johnymontana/relatitor/commit/d115d1fa6f0d22013d384288d07c69ad0d65ff5a). [Download the ZIP](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip) or read the [release notes and checksum](https://github.com/johnymontana/relatitor/releases/tag/v0.3.1). The [roadmap](ROADMAP.md) separates that release from changes on `main` and open proposals.
 
-The settings schema advances from 12 to 13. Before opening 0.3.0 with settings from 0.1.0 or 0.2.x, quit the app and [back up `settings.rl`](docs/release.md#testing-an-alpha-on-another-mac). The [tour](docs/tour.md) includes the [agent context walkthrough](docs/tour.md#search-agent-contexts) and [capture instructions](docs/tour.md#how-the-captures-were-made). The feature inventory below describes the desktop source build unless it names another platform.
+**Check Settings → About → Build when reproducing a report.** The workspace still reports 0.3.1. The published 0.3.0 and 0.3.1 apps use settings schema 13. The [migration chain](crates/relatitor-core/src/settings/migrate.rs) adds accepted Compose matches at 14 and local Fleet review history at 15. Use the [isolated settings and secrets setup](#commands) for agent runs. See [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac) before switching builds.
+
+The feature inventory describes the desktop source build unless it names another platform. See the [released walkthrough](docs/tour.md#search-agent-contexts), [source build workflows](docs/tour.md#fleet-in-the-source-build), [evidence example](docs/agent-evidence.md) and [capture instructions](docs/tour.md#how-the-captures-were-made).
 
 The approved design is Draft 6 (11 Dec 2026). Use the [milestones](https://github.com/johnymontana/relatitor/milestones) for individual issues and [What exists](docs/architecture.md#what-exists) for implementation details. M3–M6 work in this checkout includes Ask and ontology, staged edits, Fleet, data transfer, all six Explore lenses, Linux and the browser viewer. Check [outstanding verification](docs/architecture.md#not-yet-confirmed) before claiming platform support. The Mac still needs the rest of the hands-on input pass (#119) and a real locked-screen check (#154). Windows packaging is tracked separately in the Windows milestone.
 
@@ -22,7 +24,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 - On empty Fleet, **Try the 2.4 example** builds three temporary databases and searches for “export API” locally. Cite D-17 on T-42, stage and discard the note and link, then reset the demo. The example uses no keys and saves no preferences or recent paths (#682).
 - Fleet home lists recent paths and scans watched folders to depth four. The list reads checkpoint metadata without opening databases. A plus sign on a total means at least one count is unknown. Open sessions can supply separate label counts in the preview (#76, #77).
-- Mark reviewed saves the previewed store’s verified checkpoint and up to 1,024 local node IDs. Since review hides unchanged checkpoints. Read additions shows up to 20 previously absent node IDs with evidence. Clear reviews also forgets missing paths (#704).
+- [Mark reviewed](docs/tour.md#since-review) saves the previewed store’s verified checkpoint. For stores with up to 1,024 nodes it also saves all local node IDs without their properties. Larger stores get checkpoint tracking only. Since review hides unchanged checkpoints. Read additions shows up to 20 previously absent node IDs with evidence. IDs can be reused. Clear reviews also forgets missing paths (#704). Wait for the watched checkpoint in UI tests to avoid racing an independent scan (#750).
 - Sort by a column or filter by name, path, status or tag. Click a row to preview a store. Checkboxes select stores or groups, Shift-click extends the selection and filtering removes hidden targets. Tags apply to checked stores or, with none checked, to the preview. Long recent and group names fit their rows and totals wrap as whole cards (#544, #545, #546).
 - Tab to the Fleet table. Up and Down move the preview, Space toggles a target and Enter previews a store or folds or unfolds a group. Screen readers can identify each checkbox by context, filename and path and hear the selection count (#667).
 - Compare aligns counts, properties, indexes and constraints for two to eight stores. The first readable schema is the reference. Letters identify the same stores in the schema and content views. Hover over a name for its full path (#79, #547).
@@ -34,14 +36,15 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - The Actions menu previews timestamped backups, checkpoints or a YAML ontology diff for each target. Confirmation rechecks each target and processes them one at a time. Close a database before a checkpoint or ontology replacement. Backups can use an open reader (#82).
 - Copy ontology keeps the source, selected destination and counts visible above grouped changes or the YAML line diff. Switch targets with the arrow keys, jump to the next removal and confirm only the destinations marked Save (#711).
 - Fleet supports [agent contexts](docs/design/agent-context-fleet/design.md) from 0.3.0 (PR #625). Context names can be corrected locally. Group by filename or cached, case-sensitive ontology name. Rows show each version or “No version” and flag stale checks separately (#681). Checking ontology names requires an explicit read. Compare and Query across preview the selected paths before continuing.
-- Compose combines the checked stores of one ontology name into a temporary read-only graph. Review semantic matches before any text is sent, then open it as `Composed · N stores`, tagged with `rt_sources`, `rt_status` and `rt_conflicts` (ADR-0057).
-- The temporary graph’s inspector shows which stores supplied each property. A store can hold the record and omit a field. A store left out of the read supplies no evidence.
-- **Conflicts** in Compose reviews disputed properties and competing single-target relationships across the whole snapshot. Filtering the canvas leaves the list intact. Use the arrow keys to inspect the evidence for each dispute.
+- Compare, Contents, Query across and Compose verify reviewed sources. File replacement can invalidate a read even if the bytes are identical. Keep failed sources visible and preserve the results from other stores (#624, #740).
+- [Compose](docs/design/graph-composition/design.md) combines two to eight stores with one ontology name into a temporary read-only graph (#739, [proposed ADR-0057](docs/adr/ADR/0057-composing-stores-explicit-provenance-tagged-identity.md)). Key and unambiguous name matches are local. Review the candidate text and model before sending it for semantic suggestions, then approve matches. Agreement counts participating stores per label or relationship type. A single source is an addition. A contradiction survives every threshold.
+- The temporary inspector groups property values by source. Distinguish a missing field, a missing record and an excluded store. Saved copies retain `rt_sources`, `rt_status`, `rt_conflicts` and the competing edges. The full field breakdown and match explanations belong to the temporary graph (#743).
+- **Conflicts** lists disputed properties and competing single-target relationships across the whole snapshot. Filtering the canvas leaves the list intact. Use the arrow keys to inspect each dispute. A changed source can make the graph stale. Recompose takes fresh snapshots (#744).
 - Search contexts reads text and graph evidence locally. Review mappings per database, compare records or open a verified hit in Explore. [Search by meaning](docs/model-client.md#setting-up-fleet-context-search) requires review and sends the search text once per distinct approved OpenAI model.
-- [Recorded retrievals](docs/design/screens.md#recorded-retrievals) checks explicitly mapped event links in one search result’s source. Filter by run ID and verify the event in Explore. Citations alone do not establish retrieval (#705).
+- [Recorded retrievals](docs/design/screens.md#recorded-retrievals) checks up to 100 explicit event links to a record with a unique stored ID. Mappings last for that store and search. Keep missing instrumentation, a complete read with zero matches and incomplete coverage distinct. Preserve run ID types. Verify the event, edge and target before opening Explore. A citation cannot establish retrieval or compliance (#705).
 - Compare records groups selected routes to the same node in one snapshot. Inspect each occurrence and choose one for citation. Separate records can share a reference (#666). Compare aligns six fields and keeps the chosen citation and task IDs with their context names beside Add clarification (#680).
 - [Cited handoffs](docs/design/screens.md#copy-a-cited-handoff) belong to one context search. Add records with stored IDs, choose exact passages and fields, then review the plain text. Copy rechecks every source. Drafts stay in memory (#706).
-- [Find references](docs/design/screens.md#find-references-to-a-decision) checks task citations across the selected contexts. Only a recorded replacement in the original decision’s store can establish release scope (#707).
+- [Find references](docs/design/screens.md#find-references-to-a-decision) checks task citations across selected contexts. Only a verified `SUPERSEDES` link in the original decision’s store establishes replacement scope. Count each active task once and keep all paths. **Open source in graph** rechecks the original decision and **Back to search** restores the list (#749). The review is read-only. Starting a clarification directly here remains open (#707).
 - Search contexts shows passages alongside a summary for every database. **Jump to match** focuses the first hit. **Show coverage** reveals field limits, indexes and setup. **Back to search** restores the focused record and scroll position (#671).
 - **Text not covered** lets you filter and search omitted fields such as `Task.id` locally for one database. Earlier matches stay available (#670).
 - [Add clarification](docs/design/screens.md#add-a-linked-clarification) stages a cited note and a link to a task in a different database. Select an exact passage of up to 512 characters or restore the starting excerpt (#678). For an existing link, search the destination’s string properties and assign each to one role. Proposing new types opens a separate ontology review and save (#679). Review shows both statements. Remove note and link, Undo and Commit each apply to the pair (#676).
@@ -107,8 +110,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Ask**
 
-- Ask explains the limits of record agreement on composed graphs. The schema prompt describes field omissions without sending the inspector’s source data (#735).
-
+- Ask explains the limits of record agreement on composed graphs. The schema prompt describes field omissions without sending the inspector’s source data (#745). Generating one query from a question and running it against a group of original stores remains a proposal (#735).
 - Explain in Ask opens a masked, editable copy of the failed Query attempt. Review context shows the request locally. Suggest fix sends it once. EXPLAIN checks the suggestion without running it. Replace in editor is undoable. Writes still need staged review and Commit (#723).
 - Before the first question, the Ask tab offers up to three starter questions from the cached schema. Show relevant schema reveals the labels and links. Choosing a question adds it to the editable draft without sending (#722).
 - The Ask tab and rail check for a saved key locally. Add API key or Choose model focuses the missing field in Settings. Back to Ask returns to the unsent question (#699).
@@ -209,6 +211,7 @@ AGENTS.md                 this file
 CLAUDE.md                 points to this file
 CONTRIBUTING.md           the workflow in short
 README.md
+ROADMAP.md                release coverage, work on main, open proposals and milestones
 Cargo.toml                the workspace; gpui and wry are pinned here (ADR-0003)
 rust-toolchain.toml       Rust 1.100.1
 rustfmt.toml, clippy.toml formatting and lint settings
@@ -232,7 +235,9 @@ crates/
     src/browser.rs, browser/  read-only GPUI web viewer and lens views (#90)
     src/shell/            the main window's frame and its tabs:
       chrome.rs, pages.rs, panel.rs     title bar, rail, header, side panels, the settings page
-      home.rs, home/                    Fleet home, compare, query across and actions
+      home.rs, home/                    Fleet home, review checkpoints, Compare, Query across, Compose and actions
+      home/investigation/               context search, handoffs, decision references, recorded retrievals and clarifications
+      composed.rs                      temporary compositions, stale checks, Recompose and Save as .rl
       open.rs, remote.rs                opening stores, recents and loopback HTTP
       edit.rs, edit/, graph_popup.rs    writer mode, review, validation, bulk and canvas edits
       limits.rs, provider_settings.rs, images.rs    session limits, AI and image preferences
@@ -278,6 +283,8 @@ crates/
     src/ontology.rs, ontology/, engine/ontology.rs   ontology documents, validation and one confirmed edit (#62), graph editing and YAML highlighting (#63), review and restore (#64), schema and model drafts (#65)
     src/query.rs, query/     the Query tab without UI: requests, guardrails, params, history, saved queries, the library, samples, SHOW, the Raw view's JSON
     src/fleet.rs, fleet/     discovery, metadata, watches, tags, comparison, cross-store reads and maintenance
+    src/fleet/compose/        source identity, matching, field evidence, conflicts and temporary graph creation
+    src/fleet/impact.rs, src/fleet/retrievals.rs, src/fleet/review.rs   task citations, run events and review baselines
     src/inspect.rs, inspect/ what the inspector reads: a node, a relationship, a label or type, neighbours, expand, Find similar
     src/graph/               the graph model Rust owns, results and the schema as graphs, exploring, style, and the bridge messages
     src/model.rs, model/     streaming Anthropic and OpenAI clients, OpenAI embeddings and recorded replies (#58)
@@ -299,6 +306,7 @@ crates/
     tests/                engine spike, sessions, results, settings, fixtures, the UI-dependency check, one file per feature (catalog, query, inspector, explore lenses, map, time, search, serve, clone, …), the CLI runner against a stub CLI (tests/stub/), the basemap reader against a sample tier (tests/data/basemap/) and every committed tier
 web/                      static viewer, worker, packaging and browser tests (#89, #90)
 docs/
+  agent-evidence.md       worked example of decision, task and retrieval records
   architecture.md         crates, layers, the bridge, the Ask loop
   linux.md                X11 and XWayland installation, packaging and checks
   model-client.md         provider requests, recorded tests and opt-in live OpenAI checks
@@ -408,6 +416,14 @@ cargo run -p relatitor -- fixtures/out/basic.rl         # open a fixture read-on
 cargo run -p relatitor -- --theme dark                 # pin a theme for this run (auto, dark, light)
 cargo run -p relatitor -- --gallery                    # show the component gallery
 cargo run -p relatitor -- --gallery buttons            # one section, an unknown name lists the sections
+RELATITOR_SHELL_START=compose-demo cargo run --locked -p relatitor  # three temporary stores, no provider call
+```
+
+For changes to multi-agent review, start with the relevant [Fleet tests](crates/relatitor-core/tests/) and the desktop flows in [home/tests](crates/relatitor/src/shell/home/tests/). These focused commands complement the full workspace checks above.
+
+```sh
+cargo test --locked -p relatitor-core --test compose --test compose_semantic --test fleet_handoff --test fleet_impact --test fleet_retrievals --test fleet_review --test fleet_preferences
+cargo test --locked -p relatitor --bin relatitor -- fleet_context_search_ui fleet_review home::tests::compose
 ```
 
 The macOS probes need an unlocked GUI session. The graph self-test also runs on Linux, including in the virtual displays set up by `scripts/linux-graph-smoke.sh`. Only the macOS host runs the AppKit keyboard stages.

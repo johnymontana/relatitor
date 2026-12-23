@@ -1,8 +1,10 @@
 # User stories
 
-Each story reads "As a developer or agent builder, I want to … so that …". Issues cite stories by id.
+Each story reads "As a developer or agent builder, I want to … so that …". Issues cite stories by id. The milestone column preserves the original plan. See the [roadmap](../../ROADMAP.md) for release and implementation status.
 
 ## Find and understand: Fleet and summary
+
+[Fleet home](screens.md#a-fleet-home) finds recent databases and stores in watched folders. The [agent context stories](agent-context-fleet/user-stories.md) cover how to select, search and check those sources. The [composition stories](graph-composition/user-stories.md) cover agreement and conflicts between them.
 
 | Id | I want to | So that | Milestone |
 |---|---|---|---|
@@ -74,6 +76,8 @@ Each story reads "As a developer or agent builder, I want to … so that …". I
 | O5 | copy an ontology from one database to others | my stores stay consistent | M5 |
 
 ## Manage: Fleet and operations
+
+[Query across](screens.md#g-compare-and-query-across-the-fleet) runs one statement independently on each store and stacks the results by source. On `main`, [Compose](screens.md#compose-stores) lets you query a temporary graph built from a single ontology group. The [browser viewer](../../web/README.md) opens a local JSON snapshot read-only.
 
 | Id | I want to | So that | Milestone |
 |---|---|---|---|

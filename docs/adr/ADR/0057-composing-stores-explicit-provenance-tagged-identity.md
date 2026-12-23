@@ -51,3 +51,6 @@ This ADR amends ADR-0039 under rule 3 of the ADR README. It changes only the par
 - A match whose source has moved or been rewritten is not applied silently: it is shown as no longer found and the user can accept it again or forget it.
 - Saving a composed graph as a new `.rl` file is optional and goes through the existing clone path. The saved file keeps the `rt_` properties as ordinary data.
 - Resolving contradictions, or writing a resolution back to a source, is out of scope here and would need its own ADR.
+- 2026-12-23, PR #739 implemented Compose. This ADR remains proposed. The implementation checks file identity as well as path for accepted matches. It stores `rt_conflicts` as JSON text because Relate 1.6.0 cannot store a map as a property.
+- 2026-12-23, agreement counts the stores holding the element. A label or relationship type limits the participating stores, and agreement requires at least two. The temporary graph also records which stores supplied each field. Saved copies keep the provenance properties and omit the extra field evidence. Ask explains the distinction (PRs #743 and #745).
+- 2026-12-23, the Conflicts list counts each disputed property and each constrained relationship end once across the composed snapshot. Canvas filters leave the list intact. Recompose rebuilds it (PR #744).

@@ -1,6 +1,6 @@
 # Open a Relate database from Finder
 
-**Approved on 16 December 2026.** This design covers the packaged macOS app.
+**Approved on 16 December 2026.** This design covers the packaged macOS app. [PR #727](https://github.com/johnymontana/relatitor/pull/727) added Finder support on `main` after v0.3.1. In the published alpha, open a file with ⌘O or drop it on the window. See the [roadmap](../../../ROADMAP.md).
 
 ## Destination
 
@@ -48,5 +48,5 @@ Use the `Editor` role because Relatitor supports explicit edits. The role descri
 
 ## Checks for implementation
 
-- Before choosing a UTI, check for an identifier published by Relate. No identifier surfaced in this checkout or the pinned engine crates. If absent, use a stable imported identifier under Relatitor’s own namespace.
+- The [bundle template](../../../packaging/macos/Info.plist.in) declares an imported UTI. Check that the packaged app uses the same identifier in the document registration and the imported type.
 - Verify with a packaged build that the pinned GPUI callback receives declared document URLs on both launch paths and that activation restores a minimised window. Record the observed behavior and the macOS version during verification.

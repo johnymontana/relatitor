@@ -2,7 +2,7 @@
 
 As a developer working with several local agents, I want to choose contexts by agent or shared ontology name, find what each recorded about a topic and check the sources. I can then propose a linked clarification in another agent's context and decide whether to commit it.
 
-The [approved design](design.md) covers 17 stories (AF1–AF5 and AF11–AF22). Fleet also supports [Since review](../screens.md#since-review) (AF6), [recorded retrievals](../screens.md#recorded-retrievals) (AF7) and [cited handoffs](../screens.md#copy-a-cited-handoff) (AF8). Two [other candidates](#other-candidates) remain, including the correction step of AF9. These stories extend the [existing Fleet stories](../user-stories.md).
+The [approved design](design.md) covers 17 stories (AF1–AF5 and AF11–AF22), available in v0.3.1. On `main`, [Since review](../screens.md#since-review) (AF6), [recorded retrievals](../screens.md#recorded-retrievals) (AF7) and [cited handoffs](../screens.md#copy-a-cited-handoff) (AF8) bring the total to 20. AF9 has a read-only review. Its correction step and AF10 remain [open](#other-candidates). See the [roadmap](../../../ROADMAP.md), [original Fleet stories](../user-stories.md) and [graph composition stories](../graph-composition/user-stories.md).
 
 ## Find the right contexts
 
@@ -66,6 +66,8 @@ After a successful commit I can inspect the resulting record. If the agent logs 
 - **Partial search (AF3).** The test agent holds its `.rl` file open. The other two contexts return results. I can tell that the tests remain unchecked. A search limited to titles also states that limit.
 - **Missing source (AF4).** A summary has no source link. I can inspect it and see that I cannot verify the original message from this graph.
 - **Shared source (AF5).** Two agents cite D-17. I can see both references when I compare their records and recognise that I have one underlying decision.
+- **A citation without a retrieval (AF7).** A task cites D-17. Only run 81 has an event linked to D-17. I can inspect that event. If the store lacks the mapped event pattern altogether, I can tell the check was inconclusive.
+- **An outdated handoff (AF8).** I select passages from T-42 and D-17. If a source changes before I choose Copy, the clipboard stays unchanged.
 - **Similar wording (AF16).** A result about a different download endpoint looks promising. I can see that it matched by meaning and check its project and source before using it.
 - **Ontology drift (AF11, AF17, AF18).** The ontology declares a source relationship that the agent no longer writes. I can inspect actual edges, correct the mapping or browse without one.
 - **Different schemas (AF12, AF13).** The docs agent stores a `Statement` linked to a `Message`. The coding agent stores a `Task` with linked notes. I can see which note and relationship Fleet will add and exactly which source details they will contain.
@@ -82,7 +84,9 @@ After a successful commit I can inspect the resulting record. If the agent logs 
 
 ## Other candidates
 
+[Find references](../screens.md#find-references-to-a-decision) already separates active tasks from history, approved exceptions and text matches. I can open the original decision in Explore and return to the list. To draft a correction today, I return to the search results and choose a citation and a task in [Compare records](../screens.md#add-a-linked-clarification).
+
 | Id | I want to | So that |
 |---|---|---|
-| AF9 | start a clarification for one eligible task directly from [Find references](../screens.md#find-references-to-a-decision) | I can fix the affected projects while preserving historical records and exceptions |
-| AF10 | recognise which project contexts are still in use and which are old experiments before backing them up | I can clean up after a release without mistaking an idle agent for an abandoned one |
+| AF9 | start a clarification for one eligible task directly from Find references ([#707](https://github.com/johnymontana/relatitor/issues/707)) | I can fix the affected projects while preserving historical records and exceptions |
+| AF10 | review last activity and verified backup coverage before archiving a context ([#708](https://github.com/johnymontana/relatitor/issues/708)) | I can clean up after a release without mistaking an idle agent for an abandoned one |
