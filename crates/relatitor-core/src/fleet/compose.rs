@@ -7,6 +7,7 @@
 
 mod example;
 mod explain;
+mod fields;
 mod merge;
 mod semantic;
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub use crate::graph::provenance::{
 };
 pub use example::Example;
 pub use explain::{MatchReason, Target, TargetConflict};
+pub use fields::{FieldEvidence, FieldState};
 pub use merge::{LabelQuorum, NAME_PROPERTY, NodeRef};
 pub use semantic::{
     Approval, Candidate, Disclosed, Disclosure, Endpoint, StoreCandidates, Suggestion,
@@ -354,7 +356,7 @@ pub fn compose(
     if sources.is_empty() {
         return Err(ComposeError::NothingToCompose);
     }
-    let graph = merge::merge(&sources, &rules, plan.quorum, &plan.matches);
+    let graph = merge::merge(&sources, &rules, plan);
     let folder = tempfile::Builder::new()
         .prefix("relatitor-compose-")
         .tempdir()

@@ -29,7 +29,7 @@ pub(super) fn write(
         write_rels(tx.as_mut(), &rels, &ids)?;
         tx.commit()?;
         engine.checkpoint_now()?;
-        Ok(explanations.bind(&nodes, &rels, &ids))
+        Ok(explanations.bind(nodes, rels, &ids))
     });
     wait(pending, cancel)
 }

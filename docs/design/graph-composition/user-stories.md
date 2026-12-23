@@ -45,6 +45,8 @@ My planner, research and coding agents each keep a memory that names its ontolog
 - **Shared key (GC4).** All three stores hold `Person {id: 7}`. It becomes one node with `rt_sources = [A, B, C]` and `rt_status = 'agreed'`.
 - **Different words (GC5, GC6).** The planner's `Concept "export API"` and the researcher's `Concept "legacy download endpoint"` appear as a suggestion scored 0.86. Under a 0.9 threshold it waits for me, and nothing is sent until I approve the text and model.
 - **Value conflict (GC11).** Decision D-17 has `status: "approved"` in the planner's memory and `"superseded"` in the coder's. The node is marked contradicted, and `rt_conflicts` keeps both values with their stores.
+- **A field in only one memory (GC9, GC11).** In a separate example, all three agents have D-17. Only the planner records a status. The decision counts as agreed. Its status shows the planner’s value and two omissions. If all three agents supply the same status, I can see all three sources for that value.
+- **Two against one (GC9, GC11).** At a threshold of two, two agents record the same status and a third records a different one. The disagreement remains visible with all three sources.
 - **Single-target conflict (GC11).** `ASSIGNED_TO` is declared `max_count: 1`. Task T-42 is assigned to Ada in A and to Bob in C. Both relationships stay, both are marked contradicted, and the inspector shows them side by side.
 - **Absent label (GC9).** Only the researcher records `Source` nodes. They show as added by B, not as rejected by A and C, and the quorum for `Source` reads "1 of 1 stores with Source".
 - **Quorum (GC9).** A relationship found in A and B but not C is "added by A, B" at a quorum of 3 and "agreed" at a quorum of 2.
