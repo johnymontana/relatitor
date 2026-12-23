@@ -1,6 +1,7 @@
 //! Fleet → Compose on the worked example's three temporary stores
 //! (docs/design/graph-composition).
 mod agreement;
+mod conflicts;
 mod read_only;
 
 use super::*;
@@ -133,6 +134,7 @@ fn a_composed_graph_opens_as_a_database_and_answers_a_query(cx: &mut TestAppCont
     for choice in [ThemeChoice::Dark, ThemeChoice::Light] {
         let mut app = cx.clone();
         let (shell, cx) = window(choice, None, &mut app);
+        cx.simulate_accessibility_activation();
         check_all(&shell, cx, named(&example, ["Agent Memory"; 3]));
         click(cx, "fleet-compose", false);
         wait(&shell, cx, "the preview", |s| {
@@ -218,6 +220,15 @@ fn a_composed_graph_opens_as_a_database_and_answers_a_query(cx: &mut TestAppCont
         // The store filter shows what the researcher (B) contributed.
         click(cx, "compose-filter-2", false);
         assert_eq!(shell.read_with(cx, |s, _| shown(s)), 4);
+        // B has neither decision nor assignment. Both disputes are still
+        // available in the whole snapshot, including the coder's dissent.
+        click(cx, "compose-conflicts", false);
+        let labels = fleet_accessibility::tree(cx).to_string();
+        assert!(labels.contains("Conflicts · 2"));
+        assert!(labels.contains("C · coder = superseded"));
+        assert!(labels.contains("Task · T-42"));
+        assert_eq!(shell.read_with(cx, |s, _| shown(s)), 4);
+        click(cx, "compose-conflicts", false);
         click(cx, "compose-filter-0", false);
         assert_eq!(shell.read_with(cx, |s, _| shown(s)), 7);
 

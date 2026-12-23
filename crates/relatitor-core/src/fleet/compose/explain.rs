@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::fields::FieldIndex;
 use super::merge::{OutNode, OutRel};
-use super::{Composed, SOURCES};
+use super::{Composed, Conflict, SOURCES};
 use crate::result::{CAPTION_KEYS, Value, fold_text};
 
 /// A link between two sources in a node's match history.
@@ -39,8 +39,15 @@ pub struct TargetConflict {
 #[derive(Default)]
 pub(super) struct Explanations {
     matches: HashMap<i64, Vec<MatchReason>>,
-    conflicts: HashMap<String, HashMap<(bool, i64), TargetConflict>>,
+    pub conflicts: HashMap<String, HashMap<(bool, i64), Group>>,
     pub fields: FieldIndex,
+    pub review: Vec<Conflict>,
+}
+
+pub(super) struct Group {
+    /// Sources of the constrained node, including those with no assignment.
+    pub holders: u8,
+    pub alternatives: TargetConflict,
 }
 
 impl Composed {
@@ -62,7 +69,7 @@ impl Composed {
         let groups = self.explanations.conflicts.get(kind);
         [(false, start), (true, end)]
             .into_iter()
-            .filter_map(move |key| groups?.get(&key))
+            .filter_map(move |key| Some(&groups?.get(&key)?.alternatives))
     }
 }
 
@@ -81,7 +88,10 @@ pub(super) struct Pending {
 
 impl Pending {
     pub fn bind(self, nodes: Vec<OutNode>, rels: Vec<OutRel>, ids: &[i64]) -> Explanations {
-        let mut index = Explanations::default();
+        let mut index = Explanations {
+            review: super::conflicts::rows(&nodes, &rels, ids, &self.disputes),
+            ..Explanations::default()
+        };
         for (node, reason) in self.matches {
             index.matches.entry(ids[node]).or_default().push(reason);
         }
@@ -108,7 +118,10 @@ impl Pending {
                 .collect();
             index.conflicts.entry(dispute.kind).or_default().insert(
                 (incoming, ids[dispute.anchor]),
-                TargetConflict { incoming, targets },
+                Group {
+                    holders: nodes[dispute.anchor].support.holders,
+                    alternatives: TargetConflict { incoming, targets },
+                },
             );
         }
         index.fields = FieldIndex::bind(nodes, rels, ids);
@@ -125,7 +138,7 @@ pub(super) fn short(text: &str) -> String {
     }
 }
 
-fn caption(node: &OutNode) -> String {
+pub(super) fn caption(node: &OutNode) -> String {
     let label = node.labels.first().map_or("Node", String::as_str);
     let name =
         CAPTION_KEYS

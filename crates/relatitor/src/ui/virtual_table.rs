@@ -537,7 +537,9 @@ impl RenderOnce for VirtualTable {
             }
         });
         let rows = VirtualList::from_rc("rows", &self.state, render_row)
-            .when_some(label, |rows, label| rows.grid(label));
+            .when_some(label, |rows, label| {
+                rows.accessible(gpui::Role::Grid, label)
+            });
         let rows = match &self.focus {
             Some(focus) => rows.track_focus(focus),
             None => rows,

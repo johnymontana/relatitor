@@ -1,5 +1,7 @@
 //! Graph composition across Fleet stores (docs/design/graph-composition),
 //! on fresh stores that share the ontology name Agent Memory.
+#[path = "compose/conflicts.rs"]
+mod conflicts;
 #[path = "compose/fields.rs"]
 mod fields;
 mod support;

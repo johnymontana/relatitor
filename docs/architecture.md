@@ -258,6 +258,8 @@ Agreement on an element does not imply that every contributing store supplied ea
 
 `compose/semantic.rs` limits disclosure to candidate labels shared across stores. Approval covers the exact texts and model shown. Settings schema 14 stores each accepted pair under the ontology name with its label, paths, file identities and reviewed names (ADR-0051). Path-only records from an earlier draft require fresh approval. Recompose resolves both ends again and reports ambiguous or missing matches.
 
+The temporary composition indexes disputed properties by element and competing relationships by the constrained node, type and direction. These entries describe the entire snapshot. The shell’s Conflicts list renders visible summaries and fetches the selected entry’s evidence from memory. Store filters change the canvas only. Recompose replaces the snapshot and discards the old selection.
+
 ### Agent contexts in Fleet
 
 From empty Fleet, **Try the 2.4 example** (#682) starts `fleet::demo_workspace::DemoWorkspace` on a worker. The core builds three stores in an owned temporary directory from [synthetic sources](../fixtures/README.md#agent-context-in-fleet). Local `context_search::Run` results supply the decision and task references. Only staging takes an edit lease, through the ordinary clarification preview and stage checks. The guided panel in `shell/home/demo_workspace.rs` owns the stage separately from personal editors and has no commit action. Reset drops the panel and its directory. The example never enters the settings store or Fleet watcher.

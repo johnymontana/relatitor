@@ -36,7 +36,7 @@ pub enum FieldState {
 /// At most eight stores, with bits in original plan order, even after exclusions.
 #[derive(Default)]
 pub(super) struct Support {
-    holders: u8,
+    pub holders: u8,
     outside: u8,
     // Appended in property order during the merge.
     fields: Vec<(String, Difference)>,
@@ -50,7 +50,26 @@ enum Difference {
     },
 }
 
+impl Difference {
+    fn disputed(&self) -> bool {
+        matches!(
+            self,
+            Self::Variants {
+                conflicted: true,
+                ..
+            }
+        )
+    }
+}
+
 impl Support {
+    pub fn conflicts(&self) -> impl Iterator<Item = &str> {
+        self.fields
+            .iter()
+            .filter(|(_, diff)| diff.disputed())
+            .map(|(key, _)| key.as_str())
+    }
+
     pub fn new(holders: &BTreeSet<usize>) -> Self {
         Self {
             holders: holders.iter().fold(0, |mask, i| mask | (1 << i)),
@@ -120,7 +139,7 @@ impl FieldIndex {
         index
     }
 
-    fn outside(&self, id: i64) -> u8 {
+    pub fn outside(&self, id: i64) -> u8 {
         self.nodes.get(&id).map_or(0, |support| support.outside)
     }
 }
@@ -177,18 +196,46 @@ impl Composed {
         }
         // Conflicting properties are absent from the composed property map.
         for (name, diff) in differences {
-            if matches!(
-                diff,
-                Difference::Variants {
-                    conflicted: true,
-                    ..
-                }
-            ) {
+            if diff.disputed() {
                 result.push(self.evidence(name, holders, outside, Some(diff), None));
             }
         }
         result.sort_unstable_by(|a, b| a.property.cmp(&b.property));
         result
+    }
+
+    /// Use the same exceptional field values as the inspector, without
+    /// querying a node or relationship or formatting its other properties.
+    pub(super) fn disputed_field(&self, kind: &super::ConflictKind) -> Option<FieldEvidence> {
+        use super::ConflictKind;
+        let index = &self.explanations.fields;
+        let (support, property, outside) = match kind {
+            ConflictKind::Node { id, property } => {
+                (index.nodes.get(id)?, property, index.outside(*id))
+            }
+            ConflictKind::Relationship {
+                start,
+                kind,
+                end,
+                property,
+            } => (
+                index.relationships.get(&(*start, kind.clone(), *end))?,
+                property,
+                index.outside(*start) | index.outside(*end),
+            ),
+            ConflictKind::Targets { .. } => return None,
+        };
+        let pos = support
+            .fields
+            .binary_search_by(|(key, _)| key.cmp(property))
+            .ok()?;
+        Some(self.evidence(
+            property,
+            Some(support.holders),
+            outside,
+            Some(&support.fields[pos].1),
+            None,
+        ))
     }
 
     fn evidence(
@@ -199,6 +246,7 @@ impl Composed {
         diff: Option<&Difference>,
         value: Option<&Value>,
     ) -> FieldEvidence {
+        let display = value.map(cell_text);
         let sources = self
             .stores
             .iter()
@@ -225,21 +273,15 @@ impl Composed {
                             FieldState::Supplied(values.clone())
                         }),
                     Some(Difference::Sparse(mask)) if mask & bit == 0 => FieldState::Omitted,
-                    _ => value.map_or(FieldState::Unknown, |v| {
-                        FieldState::Supplied(vec![cell_text(v)])
+                    _ => display.as_ref().map_or(FieldState::Unknown, |text| {
+                        FieldState::Supplied(vec![text.clone()])
                     }),
                 }
             })
             .collect();
         FieldEvidence {
             property: property.to_owned(),
-            conflicted: matches!(
-                diff,
-                Some(Difference::Variants {
-                    conflicted: true,
-                    ..
-                })
-            ),
+            conflicted: diff.is_some_and(Difference::disputed),
             sources,
         }
     }

@@ -4,6 +4,8 @@
 //! store lives as long as the database is open. Fleet → Compose
 //! (`home/compose.rs`) builds it and opens it here.
 
+mod conflicts;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,7 +48,7 @@ impl ComposedGraphs {
         )
     }
 
-    /// Release the coverage list on the UI thread. Only the temporary stores
+    /// Release both review lists on the UI thread. Only the temporary stores
     /// need to outlive the background close of the session that reads them.
     pub(in crate::shell) fn drop_for(&mut self, id: DatabaseId) -> impl Send + use<> {
         self.by_database
@@ -82,6 +84,7 @@ pub(in crate::shell) struct Opened {
     composed: Arc<Composed>,
     job: Job,
     coverage: Option<VirtualListState>,
+    review: Option<conflicts::Review>,
     staleness: Staleness,
     busy: bool,
     notice: Option<String>,
@@ -126,6 +129,7 @@ impl Opened {
                     .aria_label(format!("{label} · {action} counts by label and type"))
                     .on_click(cx.listener(move |shell, _, _, cx| {
                         if let Some(opened) = shell.composed.by_database.get_mut(&id) {
+                            opened.review = None;
                             opened.coverage = opened
                                 .coverage
                                 .is_none()
@@ -249,6 +253,7 @@ impl Shell {
                 composed: Arc::new(composed),
                 job,
                 coverage: None,
+                review: None,
                 staleness: Staleness::Unchanged,
                 busy: false,
                 notice: None,
@@ -478,6 +483,7 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
                     .child(SMALL.text(format!("Composed from {}", stores.join(", "))))
                     .child(div().flex_1())
                     .child(opened.agreement_button(id, cx))
+                    .child(opened.conflicts_button(id, cx))
                     .child(
                         div().debug_selector(|| "compose-save".into()).child(
                             Button::new("compose-save", "Save as .rl…")
@@ -488,6 +494,9 @@ pub(in crate::shell) fn bar(shell: &Shell, cx: &mut Context<Shell>) -> Option<An
             )
             .when_some(opened.coverage.as_ref(), |d, list| {
                 d.child(opened.coverage_list(list))
+            })
+            .when_some(opened.review.as_ref(), |d, review| {
+                d.child(review.panel(opened, id, cx))
             })
             .when(!excluded.is_empty(), |d| {
                 d.child(warning(

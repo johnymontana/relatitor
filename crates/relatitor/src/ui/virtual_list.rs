@@ -355,7 +355,7 @@ pub struct VirtualList {
     id: ElementId,
     state: VirtualListState,
     focus: Option<FocusHandle>,
-    grid_label: Option<gpui::SharedString>,
+    accessible: Option<(gpui::Role, gpui::SharedString)>,
     render_row: RenderRow,
 }
 
@@ -379,7 +379,7 @@ impl VirtualList {
             id: id.into(),
             state: state.clone(),
             focus: None,
-            grid_label: None,
+            accessible: None,
             render_row,
         }
     }
@@ -391,10 +391,10 @@ impl VirtualList {
         self
     }
 
-    /// A virtual table with accessible rows needs its focused container in
-    /// the tree so GPUI can announce the active descendant.
-    pub(super) fn grid(mut self, label: gpui::SharedString) -> Self {
-        self.grid_label = Some(label);
+    /// Put the role on the focused list itself so GPUI can announce the
+    /// active descendant when a user moves through the list by keyboard.
+    pub fn accessible(mut self, role: gpui::Role, label: impl Into<gpui::SharedString>) -> Self {
+        self.accessible = Some((role, label.into()));
         self
     }
 }
@@ -454,10 +454,12 @@ impl RenderOnce for VirtualList {
                 None => this.tab_index(0),
             })
             .key_context(CONTEXT)
-            .when_some(self.grid_label, |list, label| {
-                list.role(gpui::Role::Grid)
+            .when_some(self.accessible, |list, (role, label)| {
+                list.role(role)
                     .aria_label(label)
-                    .aria_row_count(state.count())
+                    .when(role == gpui::Role::Grid, |grid| {
+                        grid.aria_row_count(state.count())
+                    })
             })
             .size_full()
             .min_h_0()
