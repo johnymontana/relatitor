@@ -111,8 +111,9 @@ fn decision_impact_refuses_a_changed_source_before_explore(cx: &mut TestAppConte
             tab.notice
         );
     });
+    assert!(demo.ui.debug_bounds("fleet-search-notice").is_some());
     demo.shell.read_with(demo.ui, |s, _| {
-        assert_eq!(s.route.scope(), Scope::Fleet);
+        assert!(showing(&s.route));
         assert!(s.workspace().is_empty());
     });
     assert!(requests.take_requests().is_empty());
