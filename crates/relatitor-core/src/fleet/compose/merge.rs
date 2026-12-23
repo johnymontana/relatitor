@@ -9,7 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::super::content::{normalize, normalize_text};
 use super::explain::{Dispute, MatchReason, Pending, short};
-use super::{AcceptedMatch, CONFLICTS, MatchEnd, ReviewedSource, SOURCES, STATUS, Status};
+use super::fields::Support;
+use super::{AcceptedMatch, CONFLICTS, MatchEnd, Plan, ReviewedSource, SOURCES, STATUS, Status};
 use crate::fleet::context::source_letters;
 use crate::ontology::{ConstraintType, GraphModel};
 use crate::result::{Map, Value, table::cell_text};
@@ -118,6 +119,7 @@ impl Rules {
 pub(super) struct OutNode {
     pub labels: Vec<String>,
     pub props: Map,
+    pub support: Support,
 }
 
 pub(super) struct OutRel {
@@ -125,6 +127,7 @@ pub(super) struct OutRel {
     pub kind: String,
     pub end: usize,
     pub props: Map,
+    pub support: Support,
 }
 
 pub(super) struct Graph {
@@ -165,23 +168,18 @@ impl Identity {
 
 /// `quorum` defaults to every store given. One store alone never agrees
 /// with anything.
-pub(super) fn merge(
-    stores: &[Store],
-    rules: &Rules,
-    quorum: Option<usize>,
-    matches: &[AcceptedMatch],
-) -> Graph {
+pub(super) fn merge(stores: &[Store], rules: &Rules, plan: &Plan) -> Graph {
     let nodes = Nodes::new(stores);
-    let (groups, missing) = identify(&nodes, stores, rules, matches);
+    let (groups, missing) = identify(&nodes, stores, rules, &plan.matches);
     let holders = holders(stores);
-    let required = Required(quorum.unwrap_or(stores.len()).max(1));
+    let required = Required(plan.quorum.unwrap_or(stores.len()).max(1));
     let letters: HashMap<usize, &str> = stores
         .iter()
         .map(|s| (s.index, s.letter.as_str()))
         .collect();
     let (rels, disputes) = merge_rels(stores, &nodes, &groups, rules, &holders, &letters, required);
     Graph {
-        nodes: merge_nodes(&nodes, &groups, &holders, &letters, required),
+        nodes: merge_nodes(&nodes, &groups, &holders, &letters, required, plan),
         rels,
         explanations: Pending {
             matches: groups.matches,
@@ -415,6 +413,7 @@ fn merge_nodes(
     holders: &Holders,
     letters: &HashMap<usize, &str>,
     required: Required,
+    plan: &Plan,
 ) -> Vec<OutNode> {
     groups
         .members
@@ -432,14 +431,17 @@ fn merge_nodes(
             let parts = group
                 .iter()
                 .map(|&k| (nodes.all[k].0, &nodes.all[k].1.props));
+            let (props, mut support) = provenance(
+                parts,
+                letters,
+                required.of(&stores),
+                groups.aliases.get(&index).map_or(&[], Vec::as_slice),
+            );
+            support.set_scope(&labels, plan);
             OutNode {
                 labels: labels.into_iter().collect(),
-                props: provenance(
-                    parts,
-                    letters,
-                    required.of(&stores),
-                    groups.aliases.get(&index).map_or(&[], Vec::as_slice),
-                ),
+                props,
+                support,
             }
         })
         .collect()
@@ -483,7 +485,7 @@ fn merge_rels(
                 let anchor = if side == Side::From { a } else { b };
                 targets.entry((side, anchor, kind)).or_default().push(index);
             }
-            let props = provenance(
+            let (props, support) = provenance(
                 parts.into_iter(),
                 letters,
                 required.of(&holders.types[kind]),
@@ -494,6 +496,7 @@ fn merge_rels(
                 kind: kind.to_owned(),
                 end: b,
                 props,
+                support,
             }
         })
         .collect::<Vec<_>>();
@@ -590,7 +593,7 @@ fn provenance<'a>(
     letters: &HashMap<usize, &str>,
     required: usize,
     aliases: &[(usize, usize)],
-) -> Map {
+) -> (Map, Support) {
     let mut sources = BTreeSet::new();
     let mut values: BTreeMap<&str, Vec<(usize, &Value)>> = BTreeMap::new();
     for (store, props) in parts {
@@ -601,14 +604,18 @@ fn provenance<'a>(
     }
     let mut props = Map::new();
     let mut conflicts = serde_json::Map::new();
+    let mut support = Support::new(&sources);
     for (key, found) in values {
         let first = canonical(found[0].1);
-        if found.iter().all(|(_, v)| canonical(v) == first)
-            || (key == NAME_PROPERTY && names_agree(&found, aliases))
-        {
+        if found.iter().all(|(_, v)| canonical(v) == first) {
+            support.equal(key, &found);
             props.insert(key.to_owned(), found[0].1.clone());
         } else {
-            let mut by_store = BTreeMap::<&str, Vec<String>>::new();
+            let mut by_store = BTreeMap::<usize, Vec<String>>::new();
+            let alias = key == NAME_PROPERTY && names_agree(&found, aliases);
+            if alias {
+                props.insert(key.to_owned(), found[0].1.clone());
+            }
             // Table text leaves quotes and map keys unescaped. Distinct
             // collections can therefore have the same display string.
             let typed = matches!(found[0].1, Value::List(_) | Value::Map(_))
@@ -616,24 +623,29 @@ fn provenance<'a>(
                     .iter()
                     .any(|(_, v)| std::mem::discriminant(*v) != std::mem::discriminant(found[0].1));
             for (store, value) in found {
-                by_store.entry(letters[&store]).or_default().push(if typed {
+                by_store.entry(store).or_default().push(if typed {
                     canonical(value)
                 } else {
                     cell_text(value)
                 });
             }
+            if alias {
+                support.variants(key, by_store, false);
+                continue;
+            }
             // Parallel edges can have more than one value in a single store.
-            let by_store = by_store
-                .into_iter()
-                .map(|(letter, values)| {
+            let json = by_store
+                .iter()
+                .map(|(store, values)| {
                     let value = match values.as_slice() {
                         [v] => serde_json::Value::String(v.clone()),
-                        _ => values.into(),
+                        _ => values.clone().into(),
                     };
-                    (letter.to_owned(), value)
+                    (letters[store].to_owned(), value)
                 })
                 .collect();
-            conflicts.insert(key.to_owned(), serde_json::Value::Object(by_store));
+            conflicts.insert(key.to_owned(), serde_json::Value::Object(json));
+            support.variants(key, by_store, true);
         }
     }
     let status = if !conflicts.is_empty() {
@@ -653,7 +665,7 @@ fn provenance<'a>(
         let text = serde_json::Value::Object(conflicts).to_string();
         props.insert(CONFLICTS.into(), Value::String(text));
     }
-    props
+    (props, support)
 }
 
 /// Typed equality: 1 and "1" differ. Maps are ordered by key.

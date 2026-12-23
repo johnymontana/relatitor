@@ -254,6 +254,8 @@ The common reader in `relatitor-core/src/fleet/compose.rs` checks each selected 
 
 `compose/write.rs` builds a temporary directory store with one graph surface (ADR-0047). Each element carries `rt_sources` and `rt_status` (`agreed`, `added` or `contradicted`). Conflicting properties are omitted and their values by source go in `rt_conflicts` as JSON text. Relate 1.6.0 refuses map properties. All disputed relationships remain in the graph. A source using a reserved property is excluded.
 
+Agreement on an element does not imply that every contributing store supplied each property. During the merge the core tracks which stores supplied each field. The temporary graph associates this evidence with the node IDs returned by its writer and the directed triples of its merged relationships. The inspector can therefore distinguish an omitted property from a missing record or a gap in coverage without reading the original stores again. This information belongs to the snapshot. A saved copy keeps the existing provenance properties and does not infer field support from `rt_sources`.
+
 `compose/semantic.rs` limits disclosure to candidate labels shared across stores. Approval covers the exact texts and model shown. Settings schema 14 stores each accepted pair under the ontology name with its label, paths, file identities and reviewed names (ADR-0051). Path-only records from an earlier draft require fresh approval. Recompose resolves both ends again and reports ambiguous or missing matches.
 
 ### Agent contexts in Fleet

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use super::fields::FieldIndex;
 use super::merge::{OutNode, OutRel};
 use super::{Composed, SOURCES};
 use crate::result::{CAPTION_KEYS, Value, fold_text};
@@ -39,6 +40,7 @@ pub struct TargetConflict {
 pub(super) struct Explanations {
     matches: HashMap<i64, Vec<MatchReason>>,
     conflicts: HashMap<String, HashMap<(bool, i64), TargetConflict>>,
+    pub fields: FieldIndex,
 }
 
 impl Composed {
@@ -78,7 +80,7 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    pub fn bind(self, nodes: &[OutNode], rels: &[OutRel], ids: &[i64]) -> Explanations {
+    pub fn bind(self, nodes: Vec<OutNode>, rels: Vec<OutRel>, ids: &[i64]) -> Explanations {
         let mut index = Explanations::default();
         for (node, reason) in self.matches {
             index.matches.entry(ids[node]).or_default().push(reason);
@@ -109,6 +111,7 @@ impl Pending {
                 TargetConflict { incoming, targets },
             );
         }
+        index.fields = FieldIndex::bind(nodes, rels, ids);
         index
     }
 }

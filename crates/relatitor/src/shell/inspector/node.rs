@@ -139,6 +139,8 @@ pub(super) struct PropertyCells {
     cells: Rc<[PropertyCell]>,
     /// Share long note text between frames. Other nodes need no copy.
     body: OnceCell<SharedString>,
+    /// Formatted once for this selection in a temporary composed graph.
+    pub(super) evidence: OnceCell<Vec<super::sources::Field>>,
 }
 
 impl PropertyCells {
@@ -148,6 +150,7 @@ impl PropertyCells {
             node: None,
             cells: cells_of(properties),
             body: OnceCell::new(),
+            evidence: OnceCell::new(),
         }
     }
 
@@ -165,6 +168,7 @@ impl PropertyCells {
             self.node = Some(node.id);
             self.cells = cells_of(&node.properties);
             self.body.take();
+            self.evidence.take();
         }
     }
 
