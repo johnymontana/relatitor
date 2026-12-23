@@ -260,6 +260,12 @@ Agreement on an element does not imply that every contributing store supplied ea
 
 The temporary composition indexes disputed properties by element and competing relationships by the constrained node, type and direction. These entries describe the entire snapshot. The shell’s Conflicts list renders visible summaries and fetches the selected entry’s evidence from memory. Store filters change the canvas only. Recompose replaces the snapshot and discards the old selection.
 
+### Local Fleet review history
+
+AF6 (#704) adds a review to `FleetPreferences` in settings schema 15. Earlier stores default to no review. A mark or a conditional clear merges independently under the settings writer lease. The canonical path and observed file ID identify the reviewed store. `fleet::review` compares existing discovery facts in memory. The logical commit marker and checkpoint LSN supply progress hints. Time alone cannot establish a change.
+
+The two explicit reads verify the checkpoint before and after a Fleet snapshot read. Marking stores the complete set of local node IDs only when bounded to 1,024 IDs. Read additions uses that set as a query parameter and captures up to 20 nodes and a truncation signal in the new snapshot. The preview links to those exact in-memory values. Moving to a different preview or replacing the observed store discards the result. No record content goes into review settings.
+
 ### Agent contexts in Fleet
 
 `fleet::impact` (#707) resolves a selected decision in its original store and traces task citations in the selected snapshots. Each store is verified independently. Missing or withdrawn stores retain their position. Only direct, release-scoped SUPERSEDES links in the selected source establish a replacement. A cycle, ambiguous key or incomplete replacement check keeps affected tasks out of the active count. The scan bounds citation paths and mentions to 256 per kind per store and checks at most 4,096 supersession links and 64 direct replacements. The desktop keeps the read-only review separate from the search results and clarification editor.

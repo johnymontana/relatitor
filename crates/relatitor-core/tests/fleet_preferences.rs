@@ -292,3 +292,42 @@ fn a_failed_queued_write_surfaces_the_settings_notice() {
     assert!(store.notice().unwrap().saves_disabled());
     assert!(store.fleet_preferences().is_err());
 }
+
+#[test]
+fn version_fourteen_fleet_rows_have_no_review_until_marked() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SettingsStore::at(dir.path());
+    let id = StoreIdentity::new(dir.path().join("run.rl"), None);
+    let mut context = Context::default();
+    context.correction = Some("Previous name".into());
+    store.save_fleet_edit(&id, &context, FleetEdit::Name);
+    store.flush().unwrap();
+    let path = store.store_path();
+    drop(store);
+    let db = Database::open(path.to_str().unwrap()).unwrap();
+    let mut conn = db.connect().unwrap();
+    let row = conn
+        .query("MATCH (d:Database) RETURN d.fleet_json")
+        .unwrap();
+    let Value::String(saved) = &row.rows[0][0] else {
+        panic!("no Fleet row")
+    };
+    let mut json: serde_json::Value = serde_json::from_str(saved).unwrap();
+    json.as_object_mut().unwrap().remove("review");
+    conn.query_with_params(
+        "MATCH (d:Database) SET d.fleet_json = $json",
+        BTreeMap::from([("json".into(), Value::String(json.to_string().into()))]),
+    )
+    .unwrap();
+    drop(conn);
+    drop(db);
+    write_version(&path, 14);
+    let reopened = SettingsStore::at(dir.path());
+    let saved = reopened.fleet_preferences().unwrap();
+    assert_eq!(read_version(&path), Value::Int(SCHEMA_VERSION as i64));
+    assert_eq!(
+        saved[&id].context.correction.as_deref(),
+        Some("Previous name")
+    );
+    assert!(saved[&id].review.is_none());
+}

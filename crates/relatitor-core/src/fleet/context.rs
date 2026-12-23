@@ -278,6 +278,18 @@ impl Context {
         self.file_id
     }
 
+    pub(super) fn observation_stamp(&self) -> u64 {
+        self.stamp
+    }
+
+    pub(super) fn review_interrupted(&self, at: SystemTime) -> bool {
+        self.arrived.is_some_and(|time| time > at)
+    }
+
+    pub(super) fn writer_after(&self, at: SystemTime) -> bool {
+        self.writer_seen.is_some_and(|time| time > at)
+    }
+
     /// A replacement at the same canonical path starts with fresh preferences.
     pub(crate) fn same_file(&self, other: &Self) -> bool {
         self.file_id == other.file_id

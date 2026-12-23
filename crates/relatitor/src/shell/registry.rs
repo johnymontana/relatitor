@@ -422,6 +422,7 @@ pub const PROVIDERS: &[Provider] = &[
     super::home::register_actions,
     super::home::table::register_actions,
     super::home::context::register_actions,
+    super::home::review::register_actions,
     super::home::demo_workspace::register_actions,
     super::home::investigation::register_actions,
     super::home::investigation::clarification::register_actions,
