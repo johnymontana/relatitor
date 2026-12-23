@@ -55,7 +55,7 @@ I want the coding agent to have the release decision before it acts on the task.
 | AF14 | check the proposed clarification against the current task and any notes already attached | I can avoid adding duplicate or obsolete guidance |
 | AF15 | review the exact changes and validation results, then commit the clarification and link together or discard both | I control what reaches the chosen database and can verify the outcome |
 
-After a successful commit I can inspect the resulting record. If the agent logs retrievals, I can check the event and its link to that record in Search contexts (AF7). Even a recorded retrieval cannot tell me whether the agent followed the guidance.
+After a successful commit I can inspect the resulting record. If the agent logs retrievals and the decision has a unique stored ID, I can check which runs retrieved that decision in Search contexts (AF7). Even a recorded retrieval cannot tell me whether the agent followed the guidance.
 
 ## Cases to try against the stories
 
