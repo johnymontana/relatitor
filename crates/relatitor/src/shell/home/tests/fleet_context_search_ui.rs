@@ -4,6 +4,7 @@ mod handoff;
 mod local_search;
 mod meaning_search;
 mod record_comparison;
+mod recorded_retrievals;
 
 use super::super::tests::{Temp, click, window};
 use super::*;

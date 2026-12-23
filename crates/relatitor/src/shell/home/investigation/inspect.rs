@@ -1,7 +1,9 @@
 //! Verify the exact snapshot used in Explore or in the destination review.
 //! A previous local id, even with a matching path, cannot select a node.
 use super::*;
+use gpui::Focusable;
 use relatitor_core::{
+    fleet::retrievals::{Mapping as EventMapping, Recording},
     result::Value,
     session::SessionKind,
     shell::{DatabaseRef, Route},
@@ -20,6 +22,16 @@ pub(super) fn unavailable(issue: Issue) -> &'static str {
 
 impl Shell {
     pub(super) fn open_record(&mut self, pick: Pick, destination: bool, cx: &mut Context<Self>) {
+        self.open_bound_record(pick, destination, None, cx)
+    }
+
+    pub(super) fn open_bound_record(
+        &mut self,
+        pick: Pick,
+        destination: bool,
+        event: Option<(Recording, EventMapping)>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.fleet.investigation_mut() else {
             return;
         };
@@ -33,8 +45,17 @@ impl Shell {
         let Value::Node(node) = record.value() else {
             return;
         };
-        let node = node.id.to_string();
-        let label = record.owner().name().to_owned();
+        let (node, label) = match &event {
+            Some((recording, mapping)) => (recording.event_id().to_string(), mapping.event.clone()),
+            None => (node.id.to_string(), record.owner().name().to_owned()),
+        };
+        let verify = {
+            let target = record.clone();
+            move |session: &relatitor_core::session::Session| match &event {
+                Some((recording, mapping)) => recording.resolve(session, &target, mapping),
+                None => target.resolve(session),
+            }
+        };
         let path = record.origin().path().to_path_buf();
         let database = DatabaseRef::from_path(&path);
         let existing = self.route.workspace().find(&path);
@@ -54,7 +75,7 @@ impl Shell {
                     }.into());
                 return;
             };
-            Some((session.snapshot_time(), record.resolve(session)))
+            Some((session.snapshot_time(), verify(session)))
         } else {
             None
         };
@@ -94,7 +115,7 @@ impl Shell {
                         "Source unavailable. Check for an active writer or a missing file."
                     }
                 })?;
-                let pending = record.resolve(&session);
+                let pending = verify(&session);
                 opened = Some((session, guardrails));
                 (None, pending)
             };
@@ -218,12 +239,12 @@ pub(in crate::shell) fn back_to_results(shell: &Shell, cx: &mut Context<Shell>) 
             |id| Button::new(id, "Back to search"),
             |s, window, cx| {
                 s.navigate(cx, Route::show_fleet);
-                if let Some((_, focus)) = s
-                    .fleet
-                    .investigation()
-                    .and_then(|tab| tab.inspect_focus.as_ref())
-                {
-                    window.focus(focus, cx);
+                if let Some(tab) = s.fleet.investigation() {
+                    if let Page::Retrievals(review) = &tab.page {
+                        window.focus(&review.filter.read(cx).focus_handle(cx), cx);
+                    } else if let Some((_, focus)) = &tab.inspect_focus {
+                        window.focus(focus, cx);
+                    }
                 }
             },
         )

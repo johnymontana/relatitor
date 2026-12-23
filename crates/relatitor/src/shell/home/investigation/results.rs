@@ -451,6 +451,21 @@ impl Investigation {
                     }
                 },
             ))
+            .child(view::button(
+                shell,
+                format!("fleet-retrievals-{suffix}"),
+                |id| {
+                    Button::new(id, "Retrievals")
+                        .aria_label(format!(
+                            "Recorded retrievals for {}",
+                            pick.record(self).title()
+                        ))
+                        .disabled(
+                            self.busy() || self.stale || self.unavailable.contains_key(&pick.db),
+                        )
+                },
+                move |s, window, cx| s.review_retrievals(pick, window, cx),
+            ))
     }
 
     pub(super) fn passage(

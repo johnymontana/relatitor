@@ -77,6 +77,11 @@ impl Investigation {
                 )
             });
         match &self.page {
+            Page::Retrievals(review) => {
+                return body
+                    .child(review.render(self, &shell, cx))
+                    .into_any_element();
+            }
             Page::Mapping(panel) => return body.child(panel.clone()).into_any_element(),
             Page::Meaning(panel) => return body.child(panel.clone()).into_any_element(),
             Page::Consent(p) => return body.child(review(p, cx)).into_any_element(),
