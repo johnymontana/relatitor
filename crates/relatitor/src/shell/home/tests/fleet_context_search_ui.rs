@@ -1,6 +1,7 @@
 //! Local synthetic snapshots and a recorded embedding. No external calls.
 
 mod handoff;
+mod impact;
 mod local_search;
 mod meaning_search;
 mod record_comparison;

@@ -429,6 +429,9 @@ impl Investigation {
         let run = self.results_id.clone();
         row()
             .child(self.inspect_button(pick, format!("fleet-inspect-{suffix}"), shell))
+            .when(pick.is_decision(self), |controls| {
+                controls.child(self.references_button(pick, &suffix, shell))
+            })
             .child(control(
                 shell,
                 format!("fleet-select-{suffix}"),

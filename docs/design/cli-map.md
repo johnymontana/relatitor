@@ -18,6 +18,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `relate query --read-only` | Search selected uncovered fields in one context with the current text (`fleet.search_fields`, #670). | Fleet |
 | `relate query --read-only` | Read mapped retrieval events for a verified source (`fleet.check_retrievals`, #705). | Fleet |
 | `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
+| `relate query --read-only` | Follow recorded replacements and task citations for a selected decision (`fleet.find_references`). | Fleet |
 | `relate query --read-only · CREATE · relate clone` | Compose (`fleet.compose`, docs/design/graph-composition). Read one snapshot of each checked store that shares a cached ontology name, preview versions and exclusions, review semantic matches before any text goes to OpenAI, then write a temporary composed store tagged with `rt_sources`, `rt_status` and `rt_conflicts` and open it as `Composed · N stores`. Recompose reuses reviewed matches; Save as .rl clones it. | Fleet |
 | `db.ontology.get` | Review the selected paths and check their stored ontology names in read-only snapshots (`fleet.check_names`, AF22). | Fleet |
 | `db.ontology.set` | `fleet.ontology` shows a separate diff before confirming one document for several stores (#82). | M5 |
