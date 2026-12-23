@@ -9,6 +9,7 @@ pub(super) mod context;
 pub(super) mod demo_workspace;
 pub(super) mod investigation;
 pub(super) mod maintenance;
+pub(super) mod review;
 mod setup;
 pub(super) mod table;
 mod view;
@@ -70,6 +71,7 @@ pub fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>) -> E 
     let this = context::on_actions(content::on_actions(this, cx), cx);
     let this = investigation::on_actions(this, cx);
     let this = demo_workspace::on_actions(this, cx);
+    let this = review::on_actions(this, cx);
     let this = compose::on_actions(this, cx);
     maintenance::on_actions(across::on_actions(this, cx), cx)
         .on_action(cx.listener(|shell, _: &WatchFolder, _, cx| shell.watch_dialog(cx)))
@@ -135,6 +137,7 @@ pub struct Fleet {
     saved: HashMap<StoreIdentity, FleetPreferences>,
     invalidated: HashSet<StoreIdentity>,
     checking: bool,
+    review: review::Panel,
     _subscriptions: Vec<Subscription>,
     sources: Sources,
     limits: Guardrails,
@@ -198,6 +201,7 @@ impl Fleet {
             saved: HashMap::new(),
             invalidated: HashSet::new(),
             checking: false,
+            review: review::Panel::default(),
             _subscriptions: vec![changed, submitted, corrected, focused],
             sources: Sources::default(),
             limits: Guardrails::default(),
@@ -220,6 +224,7 @@ impl Fleet {
 
     fn sync_list(&mut self, cx: &mut Context<Shell>) {
         let preview = self.table.preview();
+        self.review.sync(preview);
         if !preview
             .zip(self.name_for.as_ref())
             .is_some_and(|(row, before)| row.same_store(before))
@@ -307,6 +312,7 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
         if let Some(search) = fleet.investigation_mut() {
             search.leave();
         }
+        fleet.review.reset();
         fleet.watcher = None;
         fleet.poll = None;
         return;
@@ -326,7 +332,18 @@ pub fn prepare(shell: &mut Shell, cx: &mut Context<Shell>) {
                 this.update(cx, |shell, cx| {
                     let fleet = &mut shell.fleet;
                     match saved {
-                        Ok(prefs) => fleet.saved = prefs,
+                        Ok(mut prefs) => {
+                            fleet.table.restore_reviews(prefs.iter_mut().filter_map(
+                                |(id, saved)| {
+                                    if id.store_id.is_some() {
+                                        return None;
+                                    }
+                                    saved.review.take().map(|review| (id.path.clone(), review))
+                                },
+                            ));
+                            fleet.saved = prefs;
+                            fleet.sync_list(cx);
+                        }
                         Err(e) => {
                             fleet.notice = Some(format!("Could not load Fleet preferences. {e}"))
                         }

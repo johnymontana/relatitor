@@ -1787,7 +1787,7 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
     );
     let store = SettingsStore::at(dir.path());
     assert_eq!(store.notice(), None);
-    assert_eq!(SCHEMA_VERSION, 14);
+    assert_eq!(SCHEMA_VERSION, 15);
     assert_eq!(store.composition("Agent Memory").unwrap(), None);
 
     let end = |file: &str, text: &str| {
@@ -1829,7 +1829,7 @@ fn a_version_13_settings_store_migrates_and_keeps_accepted_matches() {
 
     assert_eq!(
         read_raw(&path, "MATCH (s:SettingsSchema) RETURN s.version"),
-        [[relate::Value::Int(14)]]
+        [[relate::Value::Int(15)]]
     );
     assert_eq!(
         read_raw(&path, "MATCH (c:Composition) RETURN size(keys(c))"),

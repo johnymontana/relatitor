@@ -85,8 +85,9 @@
 //! the last save (issue #386). History is capped at
 //! [`MAX_HISTORY_PER_DATABASE`] entries per database, newest kept.
 //! `fleet_json` holds the typed [`FleetPreferences`], including the file
-//! observation, check times and evidence roles. Its name, ontology check
-//! and mapping are merged independently under the lease. A `Composition` is
+//! observation, check times and evidence roles. Version 15 adds a review
+//! checkpoint and optional bounded set of local node numbers. Review, name,
+//! ontology check and mapping merge independently under the lease. A `Composition` is
 //! found by [`Composition::key`] of its ontology name, and saving one
 //! replaces its accepted matches. Each end keeps the file ID from the
 //! reviewed Fleet row. A missing or changed file ID requires another review.

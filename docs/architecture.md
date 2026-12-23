@@ -260,6 +260,12 @@ Agreement on an element does not imply that every contributing store supplied ea
 
 The temporary composition indexes disputed properties by element and competing relationships by the constrained node, type and direction. These entries describe the entire snapshot. The shell’s Conflicts list renders visible summaries and fetches the selected entry’s evidence from memory. Store filters change the canvas only. Recompose replaces the snapshot and discards the old selection.
 
+### Local Fleet review history
+
+AF6 (#704) adds a review to `FleetPreferences` in settings schema 15. Earlier stores default to no review. A mark or a conditional clear merges independently under the settings writer lease. The canonical path and observed file ID identify the reviewed store. `fleet::review` compares existing discovery facts in memory. The logical commit marker and checkpoint LSN supply progress hints. Time alone cannot establish a change.
+
+The two explicit reads verify the checkpoint before and after a Fleet snapshot read. Marking stores the complete set of local node IDs only when bounded to 1,024 IDs. Read additions uses that set as a query parameter and captures up to 20 nodes and a truncation signal in the new snapshot. The preview links to those exact in-memory values. Moving to a different preview or replacing the observed store discards the result. No record content goes into review settings.
+
 ### Agent contexts in Fleet
 
 From empty Fleet, **Try the 2.4 example** (#682) starts `fleet::demo_workspace::DemoWorkspace` on a worker. The core builds three stores in an owned temporary directory from [synthetic sources](../fixtures/README.md#agent-context-in-fleet). Local `context_search::Run` results supply the decision and task references. Only staging takes an edit lease, through the ordinary clarification preview and stage checks. The guided panel in `shell/home/demo_workspace.rs` owns the stage separately from personal editors and has no commit action. Reset drops the panel and its directory. The example never enters the settings store or Fleet watcher.

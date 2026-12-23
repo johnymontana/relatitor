@@ -18,6 +18,8 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `relate query --read-only` | Search selected uncovered fields in one context with the current text (`fleet.search_fields`, #670). | Fleet |
 | `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
 | `relate query --read-only · CREATE · relate clone` | Compose (`fleet.compose`, docs/design/graph-composition). Read one snapshot of each checked store that shares a cached ontology name, preview versions and exclusions, review semantic matches before any text goes to OpenAI, then write a temporary composed store tagged with `rt_sources`, `rt_status` and `rt_conflicts` and open it as `Composed · N stores`. Recompose reuses reviewed matches; Save as .rl clones it. | Fleet |
+| `relate query --read-only` | Mark reviewed reads the previewed store and saves its checkpoint and a bounded set of node IDs in settings (`fleet.mark_reviewed`, #704). | Fleet |
+| `relate query --read-only` | Read additions checks the previewed store for node IDs absent at review and shows evidence from the same snapshot (`fleet.read_additions`, #704). | Fleet |
 | `db.ontology.get` | Review the selected paths and check their stored ontology names in read-only snapshots (`fleet.check_names`, AF22). | Fleet |
 | `db.ontology.set` | `fleet.ontology` shows a separate diff before confirming one document for several stores (#82). | M5 |
 | `relate info` | Headline numbers when a database is opened (M1). Fleet registry (#76) and preview panel (M5). The registry reads the last checkpoint without opening a session. Its label names are limited to those in the catalog. Layout, codec, size, counts, index and constraint catalog, all read without opening the store. Counts and the catalog are there only for Parquet stores, not JSON or Markdown codec stores. Built: the Overview's headline tiles show the totals, indexes and constraints from the cold read at once, and the size on disk from file metadata; for a JSON or Markdown codec store they read "unknown" until the store is counted. | M1, M5 |
@@ -127,6 +129,8 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | `fleet.tag` | Tag selected databases | none |
 | `fleet.edit_name` | Focus the context name field for the previewed database | none |
 | `fleet.reset_name` | Return to the name suggested from the database path | none |
+| `fleet.since_review` | Hide or show rows whose checkpoint matches the last local review (#704) | none |
+| `fleet.clear_reviews` | Review the number of saved baselines before clearing local review history (#704) | none |
 | `fleet.group_filename` | Group by filename | none |
 | `fleet.group_ontology` | Group by cached ontology name and show each database’s version (#681) | none |
 | `fleet.compare_contents` | Choose fields from each loaded schema or type them. Review unobserved keys per row before comparing (#710). | none |

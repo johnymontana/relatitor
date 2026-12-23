@@ -52,6 +52,9 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
                     })),
             )
         })
+        .when(fleet.tool.is_none(), |d| {
+            d.child(super::review::controls(shell, cx))
+        })
         .child(div().flex_1())
         .child(
             Button::new("fleet-watch", "Watch folder…")
@@ -146,6 +149,9 @@ pub fn home(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .p(px(16.))
         .overflow_hidden()
         .child(title)
+        .when(fleet.tool.is_none() && fleet.review.confirming(), |d| {
+            d.child(super::review::confirmation(shell, cx))
+        })
         .when(fleet.folders_open, |d| {
             d.child(folders_and_issues(shell, cx))
         })
@@ -629,6 +635,7 @@ fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyElement {
                     ),
                 ),
         )
+        .child(super::review::preview(shell, row, cx))
         .child(SectionCaption::new("Ontology").rule())
         .child(
             SMALL
