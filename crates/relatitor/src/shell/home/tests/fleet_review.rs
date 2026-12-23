@@ -1,7 +1,7 @@
 //! #704. Exercise the actual review actions and previews at 1280 × 800.
 use super::*;
 use crate::shell::{registry::registry, tests::press};
-use relatitor_core::fleet::{Registry, review::State};
+use relatitor_core::fleet::review::State;
 
 fn action(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
     let action = registry().get(id).unwrap().action();
@@ -14,16 +14,27 @@ fn action(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
 }
 
 fn wait(shell: &Entity<Shell>, cx: &mut VisualTestContext, selector: &'static str) {
+    wait_for(shell, cx, selector, |cx| {
+        cx.debug_bounds(selector).is_some()
+    });
+}
+
+fn wait_for(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    expected: &str,
+    ready: impl Fn(&mut VisualTestContext) -> bool,
+) {
     for _ in 0..600 {
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
-        if cx.debug_bounds(selector).is_some() {
+        if ready(cx) {
             return;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!(
-        "{selector} not visible, notice {:?}",
+        "Timed out waiting for {expected}, notice {:?}",
         shell.read_with(cx, |s, _| s.fleet.notice.clone())
     );
 }
@@ -71,11 +82,18 @@ fn fleet_review_filters_without_opening_tabs_and_shows_snapshot_evidence(cx: &mu
         });
         click(cx, "fleet-since-review", false);
         write(&path, "CREATE (:Run {id:'run-2', name:'Second run'})");
-        shell.update(cx, |s, cx| {
-            let snapshot = Registry::default().scan(&s.fleet.sources);
-            s.receive_fleet(snapshot, cx);
+        // An independent scan can miss the writer seen by the watcher. Its
+        // delayed update would then correctly invalidate the evidence panel.
+        wait_for(&shell, cx, "the watched checkpoint to advance", |cx| {
+            shell.read_with(cx, |s, _| {
+                let table = &s.fleet.table;
+                table
+                    .snapshot()
+                    .rows
+                    .iter()
+                    .any(|row| row.name() == "a" && table.review_state(row) == State::Changed)
+            })
         });
-        cx.run_until_parked();
         click(cx, "fleet-cell-0-1", false);
         shell.read_with(cx, |s, _| {
             let table = &s.fleet.table;
