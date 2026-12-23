@@ -13,7 +13,7 @@ fn action(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
     cx.run_until_parked();
 }
 
-fn wait(shell: &Entity<Shell>, cx: &mut VisualTestContext, selector: &str) {
+fn wait(shell: &Entity<Shell>, cx: &mut VisualTestContext, selector: &'static str) {
     for _ in 0..600 {
         cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
