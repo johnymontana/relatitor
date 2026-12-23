@@ -307,7 +307,9 @@ impl Detail {
                 } => {
                     let side = if *incoming { "start" } else { "target" };
                     (
-                        format!("{subject} (#{anchor}) · {kind} allows only one {side}"),
+                        format!(
+                            "{subject} (#{anchor}) · {kind} allows only one {side} · Endpoint names and IDs come from the composed graph"
+                        ),
                         vec![("Record", anchor)],
                     )
                 }

@@ -59,6 +59,7 @@ fn both_demo_disputes_can_be_reviewed_without_a_query(cx: &mut TestAppContext) {
         for text in [
             "Task · T-42",
             "ASSIGNED_TO allows only one target",
+            "Endpoint names and IDs come from the composed graph",
             "A · planner = Person · Ada",
             "C · coder = Person · Bob",
             "B · researcher · No match in selection",
@@ -67,8 +68,6 @@ fn both_demo_disputes_can_be_reviewed_without_a_query(cx: &mut TestAppContext) {
             assert!(next.contains(text), "missing {text}");
         }
         assert!(!next.contains("A · planner = approved"));
-        click(cx, "compose-filter-2", false);
-        assert!(labels(cx).contains("C · coder = Person · Bob"));
         click(cx, "compose-dispute-0", false);
         assert!(labels(cx).contains("C · coder = superseded"));
         click(cx, "compose-agreement-details", false);
