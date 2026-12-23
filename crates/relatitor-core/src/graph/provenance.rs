@@ -26,11 +26,11 @@ pub const CONFLICTS: &str = "rt_conflicts";
 pub const RESERVED_MEANINGS: [(&str, &str); 3] = [
     (
         SOURCES,
-        "letters of the source stores the element came from",
+        "letters of stores holding the element. A store can omit a field. Never attribute a field value to every listed store. Return the element for inspection when field support is unknown",
     ),
     (
         STATUS,
-        "agreed (enough sources hold it), added (one source or below quorum) or contradicted (sources disagree)",
+        "agreed (enough stores hold the record, even when only one supplies a field), added (one source or below quorum) or contradicted (sources disagree)",
     ),
     (
         CONFLICTS,
