@@ -89,6 +89,11 @@ fn fleet_review_filters_without_opening_tabs_and_shows_snapshot_evidence(cx: &mu
         click(cx, "fleet-cell-1-1", false);
         assert!(cx.debug_bounds("fleet-review-properties").is_none());
         click(cx, "fleet-clear-reviews", false);
+        assert!(
+            fleet_accessibility::tree(cx)
+                .to_string()
+                .contains("including missing files")
+        );
         click(cx, "fleet-confirm-clear-reviews", false);
         shell.read_with(cx, |s, _| {
             assert!(s.fleet.table.reviews().is_empty());

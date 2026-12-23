@@ -271,15 +271,30 @@ pub(super) fn controls(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
         .into_any_element()
 }
 
+fn label(
+    id: impl Into<gpui::ElementId>,
+    text: impl Into<gpui::SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(gpui::Role::Label)
+        .aria_label(text.clone())
+        .child(text)
+}
+
 pub(super) fn confirmation(shell: &Shell, cx: &mut Context<Shell>) -> AnyElement {
     div()
         .flex()
         .items_center()
         .flex_wrap()
         .gap(px(8.))
-        .child(format!(
-            "Clear local review history for all {} databases, including missing files?",
-            shell.fleet.table.reviews().len()
+        .child(label(
+            "clear-review-scope",
+            format!(
+                "Clear local review history for all {} databases, including missing files?",
+                shell.fleet.table.reviews().len()
+            ),
         ))
         .child(
             Button::new("fleet-keep-reviews", "Cancel").on_click(cx.listener(|s, _, _, cx| {
@@ -352,11 +367,12 @@ pub(super) fn preview(shell: &Shell, row: &Row, cx: &mut Context<Shell>) -> AnyE
         .flex_none()
         .gap(px(5.))
         .child(SectionCaption::new(format!("Review · {}", state.label())).rule())
-        .child(SMALL.apply(div()).text_color(muted).child(hint))
+        .child(SMALL.apply(label("review-state", hint.clone()))
+            .aria_label(format!("Review · {} · {hint}", state.label())).text_color(muted))
         .when(can_mark, |d| {
-            d.child(SMALL.apply(div()).text_color(muted).child(
+            d.child(SMALL.apply(label("review-disclosure",
                 "Marking reads this store and saves its checkpoint and up to 1,024 node IDs locally.",
-            ))
+            )).text_color(muted))
         })
         .child(buttons)
         .when_some(panel.evidence.as_ref(), |d, e| {
@@ -379,7 +395,7 @@ fn evidence(added: &Additions, selected: Option<usize>, cx: &mut Context<Shell>)
         .flex_col()
         .flex_none()
         .gap(px(5.))
-        .child(SMALL.text(note))
+        .child(SMALL.apply(label("additions-note", note)))
         .children(added.nodes.iter().enumerate().map(|(i, node)| {
             let title = node_caption(node);
             div()
@@ -419,10 +435,9 @@ fn properties(node: &Node) -> AnyElement {
         .flex_col()
         .flex_none()
         .gap(px(3.))
-        .child(SMALL.text(format!(
-            "Node #{} · {} properties",
-            node.id,
-            node.properties.len()
+        .child(SMALL.apply(label(
+            "review-node",
+            format!("Node #{} · {} properties", node.id, node.properties.len()),
         )))
         .children(
             node.properties
@@ -435,20 +450,20 @@ fn properties(node: &Node) -> AnyElement {
                         Value::Bytes(_) | Value::Vector(_) => value.type_name().to_string(),
                         _ => collection_summary(value).unwrap_or_else(|| cell_text(value)),
                     };
+                    let line = format!(
+                        "{} · {} = {display}",
+                        field_value(name.clone(), 40),
+                        value.type_name()
+                    );
                     SMALL
-                        .apply(div().id(("review-property", i)))
+                        .apply(label(("review-property", i), line))
                         .flex_none()
                         .whitespace_nowrap()
                         .overflow_x_scroll()
-                        .child(format!(
-                            "{} · {} = {display}",
-                            field_value(name.clone(), 40),
-                            value.type_name()
-                        ))
                 }),
         )
         .when(node.properties.len() > 12, |d| {
-            d.child(SMALL.text("First 12 properties shown."))
+            d.child(SMALL.apply(label("review-more", "First 12 properties shown.")))
         })
         .into_any_element()
 }
