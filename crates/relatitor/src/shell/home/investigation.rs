@@ -6,6 +6,7 @@ pub(in crate::shell) mod fields;
 #[path = "tests/fleet_context_search_ui.rs"]
 mod fleet_context_search_ui;
 mod handoff;
+mod impact;
 mod inspect;
 mod results;
 mod view;
@@ -53,6 +54,7 @@ actions!(
         SearchLocal,
         ReviewMeaning,
         ReviewHandoff,
+        FindReferences,
         StopSearch,
         Clarify
     ]
@@ -96,6 +98,12 @@ pub(in crate::shell) fn register_actions(r: &mut ActionRegistry) -> Result<(), R
         "Stop context search",
         Fleet,
         MapsTo::AppOnly,
+    ))?;
+    r.register(ActionEntry::new::<FindReferences>(
+        "fleet.find_references",
+        "Find references to the selected decision",
+        Fleet,
+        read,
     ))
 }
 
@@ -109,6 +117,9 @@ pub(super) fn on_actions<E: InteractiveElement>(this: E, cx: &mut Context<Shell>
         .on_action(cx.listener(|s, _: &clarification::UseSelection, _, cx| s.use_selection(cx)))
         .on_action(cx.listener(|s, _: &clarification::RestoreSource, _, cx| s.restore_source(cx)))
         .on_action(cx.listener(|s, _: &StopSearch, _, cx| s.stop_search(cx)))
+        .on_action(cx.listener(|s, _: &FindReferences, window, cx| {
+            s.find_references(None, window, cx);
+        }))
 }
 
 const REVIEW_AGAIN: &str = "Search changed. Review again before sending.";
@@ -139,6 +150,7 @@ enum Page {
     Compare,
     Handoff,
     Clarification(Box<clarification::Form>),
+    Impact(impact::Review),
 }
 
 pub(super) struct Investigation {

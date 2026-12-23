@@ -253,6 +253,16 @@ Open **Conflicts** beside **Agreement** to review the whole composed snapshot, e
 
 **Partial coverage** means at least one selected store was excluded or the choice of labels restricted the read. Zero observed disputes describes the data read. A stale snapshot keeps its evidence until you recompose. Open **Conflicts** again on the new snapshot to start a fresh review.
 
+### Find references to a decision
+
+In **Search contexts**, choose **Find references** on a Decision, including one reached along an evidence path. You can also select one Decision and use **Find references to the selected decision** in the command palette. The review reads the selected stores locally. Use the arrow keys, Page Up, Page Down, Home and End to read the results. **Back to results** keeps the original search and selection.
+
+For example, D-18 for release 2.5 can replace D-17 for 2.4 through `(new:Decision)-[:SUPERSEDES]->(old:Decision)` in the selected source. A status of “superseded” alone leaves the replacement unknown. Both decisions need a unique `id`, the same `project` and explicit `release` values. A decision in another store must also match the original’s ID, project, release and text exactly.
+
+Look for `(t:Task)-[:CITES]->(old)` or `(t:Task)-[:EXTRACTED_FROM]->(:Message)-[:CITES]->(old)`. Two paths from one task count once. An active task must match the project and replacement release and have an open, active or in-progress status. The review separates closed tasks, approved exceptions (`exception = 'approved'`), other releases, uncertain citations and ID mentions in a title or text. The count covers these conventions in the stores read. **Partial coverage** explains which reads were incomplete.
+
+The review changes no records. To propose a correction, return to the results and review a clarification for one verified destination at a time.
+
 ### Add a linked clarification
 
 In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference. The draft stays in memory.
