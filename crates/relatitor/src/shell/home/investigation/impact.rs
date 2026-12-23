@@ -113,9 +113,10 @@ impl Shell {
 /// The measured list has one row per path, so even an unusually well
 /// connected task doesn't put all of its evidence in one oversized row.
 pub(super) struct Review {
+    source: Pick,
     lines: Rc<Vec<Line>>,
     list: VirtualListState,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     skipped: usize,
     summary: String,
     incomplete: bool,
@@ -180,6 +181,7 @@ impl Review {
             }
         }
         Self {
+            source: pick,
             list: VirtualListState::measured(lines.len()),
             lines: Rc::new(lines),
             focus,
@@ -187,6 +189,30 @@ impl Review {
             summary,
             incomplete,
         }
+    }
+
+    fn can_open(&self, tab: &Investigation) -> bool {
+        !tab.busy() && !tab.stale && !tab.unavailable.contains_key(&self.source.db)
+    }
+
+    fn source_link(&self, tab: &Investigation, shell: &Entity<Shell>) -> Div {
+        let lines = self.lines.clone();
+        view::control(
+            shell,
+            "fleet-reference-source",
+            "Open source in graph",
+            !self.can_open(tab),
+            move |s, cx| {
+                if showing(&s.route)
+                    && let Some(tab) = s.fleet.investigation()
+                    && let Page::Impact(review) = &tab.page
+                    && Rc::ptr_eq(&lines, &review.lines)
+                    && review.can_open(tab)
+                {
+                    s.open_record(review.source, false, cx);
+                }
+            },
+        )
     }
 
     pub(super) fn render(&self, tab: &Investigation, shell: &Entity<Shell>, cx: &App) -> Div {
@@ -228,11 +254,33 @@ impl Review {
         } else {
             self.summary.clone()
         };
+        let back = view::control(
+            shell,
+            "fleet-results-back",
+            "Back to results",
+            false,
+            |s, _| {
+                if let Some(tab) = s.fleet.investigation_mut()
+                    && matches!(tab.page, Page::Impact(_))
+                {
+                    tab.cancel_check();
+                    tab.page = Page::Results;
+                    tab.notice = None;
+                }
+            },
+        );
+        let coverage = div()
+            .id("coverage")
+            .role(Role::Status)
+            .when(changed || self.incomplete, |d| {
+                d.text_color(cx.theme().warn)
+            })
+            .aria_label(status.clone())
+            .child(status);
         column().flex_1().min_h_0()
-            .child(row().child(view::back(shell)).child(HEADING.text("Decision references"))
-                .child(div().id("coverage").role(Role::Status)
-                    .when(changed || self.incomplete, |d| d.text_color(cx.theme().warn))
-                    .aria_label(status.clone()).child(status)))
+            .child(row().child(back).child(HEADING.text("Decision references"))
+                .child(div().flex_1()).child(self.source_link(tab, shell)))
+            .child(coverage)
             .child(SMALL.text("Read-only · Each store has its own snapshot. Only explicit citations in the replacement release count toward active tasks."))
             .child(div().debug_selector(|| "fleet-reference-list".into()).flex_1().min_h_0().child(list))
     }

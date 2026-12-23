@@ -396,7 +396,7 @@ impl Investigation {
         }
         if !matches!(
             self.page,
-            Page::Compare | Page::Retrievals(_) | Page::Clarification(_)
+            Page::Compare | Page::Impact(_) | Page::Retrievals(_) | Page::Clarification(_)
         ) {
             self.page = Page::Results;
         }

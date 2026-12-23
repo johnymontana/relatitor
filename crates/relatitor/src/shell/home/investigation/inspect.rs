@@ -242,6 +242,8 @@ pub(in crate::shell) fn back_to_results(shell: &Shell, cx: &mut Context<Shell>) 
                 if let Some(tab) = s.fleet.investigation() {
                     if let Page::Retrievals(review) = &tab.page {
                         window.focus(&review.filter.read(cx).focus_handle(cx), cx);
+                    } else if let Page::Impact(review) = &tab.page {
+                        window.focus(&review.focus, cx);
                     } else if let Some((_, focus)) = &tab.inspect_focus {
                         window.focus(focus, cx);
                     }
