@@ -247,6 +247,10 @@ Overview, Query, Explore, Ask and the inspector work as on any read-only store. 
 
 In the temporary graph, select a node or relationship and inspect its fields by source. For example, three agents may all hold D-17 while only the planner records `status = approved`. The decision can be agreed with just one source for its status. A missing field on a matching record, no matching record in the selection and a store left out of the read have different meanings. Check coverage before interpreting a gap. The letters identify stores, which may be citing the same underlying evidence. Field support is available only in the temporary graph.
 
+Open **Conflicts** beside **Agreement** to review the whole composed snapshot, even with a canvas filter in effect. Select a row or use Up and Down to see the values or targets supplied by each store. Page Up, Page Down, Home and End move through longer lists. Tab to the evidence to scroll it separately. A conflicting property counts once. A relationship that allows one target but has three competing targets also counts once. A constraint at the other end is a separate rule.
+
+**Partial coverage** means at least one selected store was excluded or the choice of labels restricted the read. Zero observed disputes describes the data read. A stale snapshot keeps its evidence until you recompose. Open **Conflicts** again on the new snapshot to start a fresh review.
+
 ### Add a linked clarification
 
 In **Compare**, choose one record with **Select for citation** and one task in a different local context with **Select as task**. **Add clarification…** opens the destination as a snapshot. Choose a source property, write the guidance and edit the reference. The draft stays in memory.

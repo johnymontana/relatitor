@@ -50,7 +50,9 @@ Three agents keep memories that name their ontology "Agent Memory": the planner 
 | `Task T-42 -ASSIGNED_TO-> Person` (`max_count: 1`) | → Ada | — | → Bob | both relationships kept, both **contradicted** |
 | `Source` nodes | — | 12 | — | **added by B**. Quorum counts 1 of 1 stores with `Source` |
 
-The tab opens as `Composed · 3 stores`, coloured by status. All three agents agree on Ada and release 2.4. The researcher's sources and the shared export concept are additions. D-17 and the assignment for T-42 illustrate two different conflicts. To review both, run these queries separately.
+The tab opens as `Composed · 3 stores`, coloured by status. All three agents agree on Ada and release 2.4. The researcher's sources and the shared export concept are additions. Choose **Conflicts** to inspect D-17 and the assignment for T-42. The two competing assignments count as one dispute. The researcher knows Ada but never recorded an assignment, so only the planner supports the link to Ada. The status `superseded` is the coder’s assertion. This example has no link to a replacement decision.
+
+To inspect the underlying graph with Cypher, run these queries separately.
 
 ```cypher
 MATCH (n) WHERE n.rt_status = 'contradicted'

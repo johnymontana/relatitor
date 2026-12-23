@@ -5,6 +5,7 @@
 //! and `rt_status`, and `rt_conflicts` when values differ: the names, their
 //! meanings and their reader are in [`crate::graph::provenance`].
 
+mod conflicts;
 mod example;
 mod explain;
 mod fields;
@@ -18,6 +19,7 @@ pub use crate::graph::provenance::{
     CONFLICTS, Provenance, ProvenanceError, RESERVED, SOURCES, STATUS, Status, contributed_by,
     provenance,
 };
+pub use conflicts::{Conflict, ConflictKind};
 pub use example::Example;
 pub use explain::{MatchReason, Target, TargetConflict};
 pub use fields::{FieldEvidence, FieldState};

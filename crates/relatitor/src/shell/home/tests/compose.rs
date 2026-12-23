@@ -1,6 +1,7 @@
 //! Fleet → Compose on the worked example's three temporary stores
 //! (docs/design/graph-composition).
 mod agreement;
+mod conflicts;
 mod read_only;
 
 use super::*;

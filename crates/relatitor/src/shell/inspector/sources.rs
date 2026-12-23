@@ -137,7 +137,7 @@ pub(super) fn render(
     }))
 }
 
-pub(super) fn field_gap(state: &FieldState, store: &StorePreview) -> Option<String> {
+pub(in crate::shell) fn field_gap(state: &FieldState, store: &StorePreview) -> Option<String> {
     Some(match state {
         FieldState::Supplied(_) => return None,
         FieldState::Omitted => "Field omitted".into(),
@@ -153,7 +153,7 @@ pub(super) fn field_gap(state: &FieldState, store: &StorePreview) -> Option<Stri
 
 /// Keep an empty value or significant whitespace distinguishable from a
 /// missing value. An actual quote at the start also needs escaping.
-pub(super) fn field_value(value: String, limit: usize) -> String {
+pub(in crate::shell) fn field_value(value: String, limit: usize) -> String {
     let folded = fold_text(&value, usize::MAX, limit);
     let shown = folded.shown;
     let mut display = if shown.is_empty()
