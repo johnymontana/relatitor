@@ -8,8 +8,10 @@ This is an experimental desktop build. For a tarball built from `main`, use the 
 
 ```sh
 settings="$(mktemp -d)" || exit 1
-RELATITOR_SECRETS=memory ./Relatitor/relatitor --settings-dir "$settings"
+./Relatitor/relatitor --settings-dir "$settings"
 ```
+
+`--settings-dir` isolates the settings file. The release tarball still uses the desktop secret service. Only a debug build honours `RELATITOR_SECRETS=memory`.
 
 Use an archive built for your architecture and a compatible distribution. The archive contains the executable, embedded graph page, fonts, icons and map data, plus licence information. It links to system libraries. Install the GTK 3 and WebKitGTK 4.1 runtimes, X11 client libraries, Vulkan loader and a working Vulkan driver for your GPU. For Ubuntu 24.04 a starting point is
 

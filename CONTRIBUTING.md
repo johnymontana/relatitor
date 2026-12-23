@@ -13,7 +13,7 @@ Use a temporary settings folder and copies of test databases. For screenshots, f
 
 ## Testing a source build
 
-Use [isolated settings and in-memory credentials](README.md#build-and-run-from-source). The current source uses settings schema 15. The 0.3.1 download uses schema 13. Include **Settings → About → Build** in reports and see [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac) before switching versions.
+Use [isolated settings and in-memory credentials in debug builds](README.md#build-and-run-from-source). The current source uses settings schema 15. The 0.3.1 download uses schema 13. Include **Settings → About → Build** in reports and see [backup and rollback](docs/release.md#testing-an-alpha-on-another-mac) before switching versions.
 
 For Fleet work, the [tour](docs/tour.md#fleet-in-the-source-build) walks through the controls. The [agent evidence example](docs/agent-evidence.md) shows how to reproduce a disputed decision, an active task and recorded retrievals. Include missing or replaced stores in tests that rely on source identity.
 

@@ -101,7 +101,7 @@ The [feature inventory](AGENTS.md#what-the-app-does-today) links features to iss
 
 Install Rust through rustup (the repository pins 1.100.1), Node.js and npm. CI uses Node 22. On Linux, install the [system dependencies](docs/linux.md) first.
 
-**Use separate settings when trying `main`.** It uses settings schema 15. The 0.3.1 download uses schema 13. Both can show version 0.3.1, so check **Settings → About → Build**. To keep your existing settings and keychain separate in a POSIX shell, run the following from the repository root.
+**Use separate settings when trying `main`.** It uses settings schema 15. The 0.3.1 download uses schema 13. Both can show version 0.3.1, so check **Settings → About → Build**. For a debug build with temporary settings and credentials held in memory, run the following from the repository root in a POSIX shell.
 
 ```sh
 (cd crates/relatitor/web && npm ci && npm run build)
@@ -111,7 +111,7 @@ export RELATITOR_SECRETS=memory
 cargo run --locked -p relatitor
 ```
 
-To try the planner, researcher and coder example, quit the app and use the same shell.
+Only debug builds honour `RELATITOR_SECRETS=memory`. Release builds use the system keychain even with a separate settings folder. To try the planner, researcher and coder example, quit the app and use the same shell.
 
 ```sh
 RELATITOR_SHELL_START=compose-demo cargo run --locked -p relatitor

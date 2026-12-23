@@ -349,7 +349,7 @@ In the [desktop source build](../README.md#build-and-run-from-source), you can c
 3. Set **Agreement**. By default all participating stores must hold the record. With three stores you can lower the threshold to **2 of 3**. Only stores containing the relevant label or relationship type count towards its threshold.
 4. Choose **Compose** again to open a temporary read-only graph. Relatitor matches nodes of the same label using unique ontology keys, normalised names and any [semantic matches you approve](model-client.md#semantic-matches-in-compose). Local node numbers have meaning only within their own snapshot.
 
-Expand **Agreement** to see the counts by label and relationship type. In the demo, all three stores know Ada (`agreed`), while only the coder knows Bob (`added`). A record from one store or below the threshold is an addition. Conflicting values or competing assignments remain `contradicted` at every threshold.
+Expand **Agreement** to see the counts by label and relationship type. In the demo, all three stores know Ada (`agreed`), while only the coder knows Bob (`added`). An undisputed record from one store or below the threshold is an addition. Conflicting values or competing assignments remain `contradicted` at every threshold.
 
 ### Review conflicts
 

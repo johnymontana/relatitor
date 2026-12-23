@@ -18,7 +18,7 @@ Relatitor is a workbench for Relate, the embedded graph database.
 | SHA-256 | <checksum of the attached ZIP> |
 | Signed | <Developer ID, notarised / unsigned (ad-hoc)> |
 
-Settings → About shows the same versions and the build commit.
+Settings → About shows the Relatitor, Relate engine and NVL versions and the build commit.
 
 ## What changed
 

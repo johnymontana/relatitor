@@ -252,6 +252,8 @@ The common reader in `relatitor-core/src/fleet/compose.rs` checks each selected 
 
 `compose/merge.rs` matches nodes of the same label on complete ontology keys. A node with no complete key falls back to its normalised `name`. The merge then considers accepted semantic matches. It skips ambiguous identities and allows at most one node from each store in a group. Engine IDs have meaning only in their own snapshot.
 
+For the `name` field, `names_agree` checks whether normalisation and approved aliases explain every spelling. If so, the graph keeps one display name and the temporary inspector retains the variants by source. A key match alone cannot resolve a difference in names.
+
 By default, agreement requires every participating store that holds the label or relationship type. The quorum for each label or type is the smaller of the chosen threshold and its participating store count. Agreement always requires at least two stores. Conflicting values and competing assignments at a relationship end with `max_count: 1` take precedence at any threshold.
 
 `compose/write.rs` builds a temporary directory store with one graph surface (ADR-0047). Each element carries `rt_sources` and `rt_status` (`agreed`, `added` or `contradicted`). Conflicting properties are omitted and their values by source go in `rt_conflicts` as JSON text. Relate 1.6.0 refuses map properties. All disputed relationships remain in the graph. A source using a reserved property is excluded.
@@ -813,7 +815,7 @@ Answers use the same virtual table as Query and a separate Rust graph on the dat
 
 ### Replaying the macOS Quit check (#683)
 
-Use temporary settings, `RELATITOR_SECRETS=memory` and two separately named copies of `fixtures/out/ontology.rl`. Repeat at 1280 × 800 in dark and light themes.
+Use a debug build with temporary settings, `RELATITOR_SECRETS=memory` and two separately named copies of `fixtures/out/ontology.rl`. Repeat at 1280 × 800 in dark and light themes.
 
 1. Open the first copy, enter Edit and run `MATCH (p:Person) RETURN p LIMIT 5` in Query. Create a Person with properties `{"id":90,"name":"Person 90"}` and draw a KNOWS edge to an existing person. In the other copy, stage a single change and leave a node selected.
 2. Press ⌘Q. Check that the dialog lists two changes and one change respectively. Repeat ⌘Q and press Escape once. Verify the original selection, focus and both stages. From Fleet choose Relatitor → Quit and press Return on the default Cancel.

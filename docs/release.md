@@ -67,7 +67,7 @@ Use a disposable macOS account with an empty `~/Library/Application Support/Rela
 
 ## Testing the current source build
 
-Use copies of the [example stores](agent-evidence.md) and an isolated settings folder. Record the build, OS and theme. Repeat in both themes. These are checks for a future release candidate.
+Use copies of the [example stores](agent-evidence.md) and an isolated settings folder. Packaged release builds still use the system keychain. Use a disposable account to isolate credentials. Record the build, OS and theme and repeat in both themes. These are checks for a future release candidate.
 
 1. Open a copy of schema 13 settings in the candidate. Confirm the existing Fleet preferences survive. Mark one database reviewed and reopen the app with that same settings folder. Check the marker survives. Verify rollback with a separate copy of the original file.
 2. In [Compose](tour.md#compose-stores), inspect the D-17 dispute and the single source for its owner. Save to a fresh path. Reopen the copy and check the stored provenance. The full field breakdown belongs to the temporary graph.

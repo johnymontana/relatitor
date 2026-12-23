@@ -61,7 +61,7 @@ In **Fleet → Watch folder…**, choose the folder and check the three stores. 
 
 | Question | Action | Expected result |
 |---|---|---|
-| Where do the agents disagree? | [Compose](tour.md#compose-stores) the three stores and open **Conflicts**. Inspect D-17. | One disputed field, `status`. Policy says superseded and coder says approved. Research omits it. Only policy supplies `owner`. |
+| Where do the agents disagree? | [Compose](tour.md#compose-stores) the three stores and open **Conflicts** for the disputed status. [Select D-17 in the graph](tour.md#check-field-evidence) to inspect its owner. | One disputed field, `status`. Policy says superseded and coder says approved. Research omits it. Only policy supplies `owner`. |
 | Which tasks need review? | In **Search contexts…**, search locally for `legacy download endpoint`. On D-17 in **01-policy**, choose [Find references](tour.md#find-references-to-a-decision). | D-18 replaces D-17 for 2.5. T-42 counts once with two paths. T-71 is historical, T-72 has an approved exception and T-73 is a text mention. |
 | Which runs retrieved which record? | Back in the results, choose [Retrievals](tour.md#recorded-retrievals) on D-17 in **02-coder**. Check the defaults. Repeat on D-18 by searching for `signed download endpoint`. | Only `coder-41` retrieved D-17 in these logs. Only `coder-42` retrieved D-18. Policy has no event logging. |
 
@@ -77,7 +77,7 @@ CREATE (:Retrieval {id:'E-3', run_id:'coder-43',
                     timestamp:'2026-12-03T10:00:00Z'})-[:RETRIEVED]->(d)
 ```
 
-Wait for **Changed**. Before marking it reviewed again, choose **Read additions**. One newly observed node should appear. Inspect E-3 and check its run ID. This comparison uses local node numbers, which can be reused. A full edit or deletion history would require separate logging.
+When **02-coder** reappears as **Changed**, click its row to preview it again. Choose **Read additions** before marking it reviewed again. One newly observed node should appear. Inspect E-3 and check its run ID. This comparison uses local node numbers, which can be reused. A full edit or deletion history would require separate logging.
 
 ## Adapt an agent’s schema
 
