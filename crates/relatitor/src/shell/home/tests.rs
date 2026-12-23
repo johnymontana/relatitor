@@ -6,6 +6,7 @@ mod demo;
 mod fleet_accessibility;
 mod fleet_context_list;
 mod fleet_context_setup;
+mod fleet_review;
 mod query_across;
 
 use gpui::{Modifiers, TestAppContext, VisualTestContext, size};

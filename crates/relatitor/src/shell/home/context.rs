@@ -201,7 +201,13 @@ impl Shell {
             store.save_fleet_edit(&key, &rows[i].context, edit);
             queued = true;
         }
-        if queued && let Some(store) = self.persist.store.clone() {
+        if queued {
+            self.flush_fleet_contexts(cx);
+        }
+    }
+
+    pub(super) fn flush_fleet_contexts(&mut self, cx: &mut Context<Self>) {
+        if let Some(store) = self.persist.store.clone() {
             let flush = cx.background_spawn(async move { store.flush() });
             cx.spawn(async move |this, cx| {
                 if let Err(e) = flush.await {

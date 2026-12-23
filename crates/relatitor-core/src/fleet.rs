@@ -19,6 +19,7 @@ pub mod meaning;
 mod read;
 pub mod references;
 pub mod retrievals;
+pub mod review;
 pub mod table;
 mod watch;
 mod writers;

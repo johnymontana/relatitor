@@ -215,6 +215,16 @@ ADR-0039.
 - Fleet actions (#82). Select databases, click Actions… and choose a backup folder, a checkpoint or a YAML ontology. The preview lists destinations or individual ontology diffs and explains skipped stores. Confirm runs each action in turn and shows a result for every database. Checkpoint and ontology save each use one writer lease at a time. Saving the document leaves graph constraints unchanged.
 - **Copy ontology** (#711) opens with the destination list focused. Up and Down, Home and End switch targets. Page Up and Page Down scroll the current review. Each target keeps its position in both views. **Show line diff** shows the YAML, with − for current lines and + for proposed lines. **Next removal** returns to the grouped changes and highlights the next removal. Hover over a shortened name or path for the full text. Confirm includes every destination marked **Save** and rechecks each in turn. Unchanged and unavailable stores show a reason for skipping them. **Back** leaves every store untouched.
 
+### Since review
+
+Preview one idle database with a checkpoint and choose **Mark reviewed**. Fleet checks the file and stores its checkpoint and review time locally. If the snapshot has at most 1,024 nodes it also saves the complete set of local node numbers. No node properties are saved. Checked targets stay separate from the preview.
+
+**Since review** hides unchanged checkpoints and removes hidden targets from the selection. **New** means the path has no recorded review. **Changed** means the checkpoint advanced. **Unchanged** describes the observed checkpoint only. **Uncertain** covers a replacement, a locked file, a clock or checkpoint moving backwards, or a change that the metadata cannot explain.
+
+**Read additions** opens a fresh read-only snapshot on request. Choose a node number to inspect its properties. Up to 20 nodes with IDs absent at review are shown. An ID can be reused. This check cannot identify every creation, removal or edit, or establish when a run took place. Large reviews with no complete ID set show checkpoint status only.
+
+**Clear reviews…** asks before clearing local review history, including baselines for missing stores. Context names, tags and evidence mappings remain. Use the command palette for each action or Tab to a button and press Enter.
+
 ### Search contexts
 
 Check one database, several rows or a filtered group in Fleet. **Search contexts…** shows the names, statuses and paths before any database opens. **Search locally** or Enter reads text and connections in separate read-only snapshots. **Stop** keeps completed stores. A new selection requires another preview.

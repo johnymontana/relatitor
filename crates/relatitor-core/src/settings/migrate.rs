@@ -31,6 +31,7 @@ pub(super) const MIGRATIONS: &[Step] = &[
     to_version_12,
     to_version_13,
     to_version_14,
+    to_version_15,
 ];
 
 /// Version 0 to 1: the first shape of the settings graph. A store at version
@@ -100,6 +101,12 @@ fn to_version_14() -> Vec<Statement> {
     Vec::new()
 }
 
+/// Version 14 to 15 (#704). A missing Fleet review means never marked.
+/// Protect reviews from older writers replacing the Fleet preferences.
+fn to_version_15() -> Vec<Statement> {
+    Vec::new()
+}
+
 /// The statements that take a store at `from` to the end of `steps`, ending
 /// with the version, or nothing if it is already there.
 pub(super) fn statements(from: u64, steps: &[Step]) -> Vec<Statement> {
@@ -155,8 +162,8 @@ mod tests {
     use crate::settings::model::{Rows, read_version, run_options};
 
     #[test]
-    fn the_schema_is_at_fourteen() {
-        assert_eq!(SCHEMA_VERSION, 14);
+    fn the_schema_is_at_fifteen() {
+        assert_eq!(SCHEMA_VERSION, 15);
         for version in 0..SCHEMA_VERSION {
             assert_eq!(
                 statements(version, MIGRATIONS).len(),

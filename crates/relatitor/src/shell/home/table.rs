@@ -89,7 +89,11 @@ impl GridColumn {
                         Some(format!("{} · {}", row.context_name(), row.path.display()))
                     }
                     Data(Column::Ontology) => Some(context::details(row)),
-                    Data(Column::Status) => Some(row.status_name()),
+                    Data(Column::Status) => Some(format!(
+                        "{} · {}",
+                        row.status_name(),
+                        table.review_state(row).explanation()
+                    )),
                     _ => None,
                 }
             }
@@ -268,7 +272,18 @@ fn cell_content(table: &Table, entry: &Entry, i: usize, column: Column, cx: &App
                 })
                 .into_any_element()
         }
-        Column::Status => status(row, i).into_any_element(),
+        Column::Status => div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .child(status(row, i))
+            .child(
+                SMALL
+                    .apply(div())
+                    .text_color(theme.muted)
+                    .child(table.review_state(row).label()),
+            )
+            .into_any_element(),
         Column::Path => SMALL.text(row.path.display().to_string()),
         Column::Form => SMALL.text(row.form_name()),
         Column::Format => SMALL.text(row.format().unwrap_or_else(|| "Unknown".into())),
@@ -422,8 +437,15 @@ fn render_cell(
     let cell = if let Entry::Store(i) = entry {
         let row = &table.snapshot().rows[*i];
         let path = row.path.display();
+        let review = table.review_state(row);
         cell.aria_description(if row.context.checked_at.is_some() {
-            format!("{path} · {}", context::details(row))
+            format!(
+                "{path} · {} · Review {}",
+                context::details(row),
+                review.label()
+            )
+        } else if row.metadata.is_some() {
+            format!("{path} · Review {}", review.label())
         } else {
             path.to_string()
         })

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::catalog::ColdCatalog;
 use crate::result::table::SortDirection;
@@ -11,6 +12,7 @@ use crate::session::StoreForm;
 use super::{
     Row, Snapshot, Status,
     context::{Checked, OntologyCheck, OntologyStatus},
+    review::{self, Baseline},
 };
 use crate::ontology::Document;
 use crate::settings::StoreIdentity;
@@ -220,6 +222,8 @@ pub struct Table {
     entries: Vec<Entry>,
     sort: (Column, SortDirection),
     filter: String,
+    since_review: bool,
+    reviews: HashMap<PathBuf, Baseline>,
     tag: Option<String>,
     collapsed: BTreeSet<GroupKey>,
     selected: BTreeSet<PathBuf>,
@@ -237,6 +241,8 @@ impl Default for Table {
             entries: vec![],
             sort: (Column::Name, SortDirection::Ascending),
             filter: String::new(),
+            since_review: false,
+            reviews: HashMap::new(),
             tag: None,
             collapsed: BTreeSet::new(),
             selected: BTreeSet::new(),
@@ -454,7 +460,40 @@ impl Table {
         self.rebuild();
     }
 
+    pub fn reviews(&self) -> &HashMap<PathBuf, Baseline> {
+        &self.reviews
+    }
+
+    pub fn restore_reviews(&mut self, reviews: impl IntoIterator<Item = (PathBuf, Baseline)>) {
+        self.reviews.extend(reviews);
+        self.rebuild();
+    }
+
+    pub fn clear_reviews(&mut self) -> HashMap<PathBuf, Baseline> {
+        let old = std::mem::take(&mut self.reviews);
+        self.rebuild();
+        old
+    }
+
+    pub fn review_state(&self, row: &Row) -> review::State {
+        self.state_at(row, SystemTime::now())
+    }
+
+    fn state_at(&self, row: &Row, now: SystemTime) -> review::State {
+        review::state(row, self.reviews.get(&row.path), now)
+    }
+
+    pub fn since_review(&self) -> bool {
+        self.since_review
+    }
+
+    pub fn filter_since_review(&mut self, enabled: bool) {
+        self.since_review = enabled;
+        self.rebuild();
+    }
+
     fn rebuild(&mut self) {
+        let now = SystemTime::now();
         self.revision = self.revision.wrapping_add(1);
         let rows = &self.snapshot.rows;
         let (column, direction) = self.sort;
@@ -462,6 +501,9 @@ impl Table {
             .iter()
             .enumerate()
             .filter(|(_, row)| row.matches(&self.filter, self.tag()))
+            .filter(|(_, row)| {
+                !self.since_review || self.state_at(row, now) != review::State::Unchanged
+            })
             .map(|(i, row)| (i, column.key(row)))
             .collect();
         order.sort_by(|(i, a), (j, b)| {

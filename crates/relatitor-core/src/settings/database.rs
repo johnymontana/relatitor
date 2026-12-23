@@ -11,6 +11,7 @@ use crate::fleet::compose::AcceptedMatch;
 use crate::fleet::{
     context::{Context, State},
     evidence::Mapping,
+    review::Baseline,
 };
 use crate::graph::LABEL_SLOTS;
 use crate::result::Value;
@@ -108,6 +109,10 @@ impl StoreIdentity {
 pub struct FleetPreferences {
     pub context: Context,
     pub mapping: Option<Mapping>,
+    /// Keyed independently of the ontology check. A replacement keeps the
+    /// old marker visible as uncertain until the user explicitly reviews it.
+    #[serde(default)]
+    pub review: Option<Baseline>,
 }
 
 /// Which part of a Fleet row the user changed. A fresh check cannot turn
@@ -120,11 +125,18 @@ pub enum FleetEdit {
     Check,
     /// Confirmed evidence roles, or `None` to forget them.
     Mapping(Option<Mapping>),
+    MarkReviewed(Baseline),
+    /// Forget only the baseline seen when the user confirmed this action.
+    ForgetReview(Baseline),
 }
 
 impl FleetPreferences {
     pub(super) fn apply(&mut self, mut context: Context, edit: FleetEdit) {
-        if !self.context.same_file(&context) {
+        if !matches!(
+            edit,
+            FleetEdit::MarkReviewed(_) | FleetEdit::ForgetReview(_)
+        ) && !self.context.same_file(&context)
+        {
             self.context = context.unchecked();
             self.mapping = None;
         }
@@ -141,6 +153,12 @@ impl FleetPreferences {
                 self.context = context;
             }
             FleetEdit::Mapping(mapping) => self.mapping = mapping,
+            FleetEdit::MarkReviewed(marker) => self.review = Some(marker),
+            FleetEdit::ForgetReview(marker) => {
+                if self.review.as_ref() == Some(&marker) {
+                    self.review = None;
+                }
+            }
         }
     }
 }

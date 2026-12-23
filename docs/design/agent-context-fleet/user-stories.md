@@ -73,11 +73,16 @@ After a successful commit I can inspect the resulting record. Evidence that an a
 - **No suitable link (AF21).** I can review a proposed `Clarification` type and `CLARIFIES` relationship, decline them and keep my draft. If I approve and save an ontology change, Fleet still waits for me to review and commit the actual note.
 - **Discarded clarification (AF15, AF21).** Discard adds no note or relationship. Any separately confirmed ontology save remains in effect.
 
-## Other candidates
+## Since review
 
 | Id | I want to | So that |
 |---|---|---|
 | AF6 | return after an overnight run and see which contexts changed since my last review, with new records where the graph supports that comparison | I know where to resume without rereading every conversation |
+
+## Other candidates
+
+| Id | I want to | So that |
+|---|---|---|
 | AF7 | check whether a particular run retrieved the decision, when the agent records that link | I can distinguish a missing decision from one the agent never consulted |
 | AF9 | find other contexts that still quote a superseded decision and review a correction for each one | I can fix the affected projects while preserving historical records and exceptions |
 | AF10 | recognise which project contexts are still in use and which are old experiments before backing them up | I can clean up after a release without mistaking an idle agent for an abandoned one |
