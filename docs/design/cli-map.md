@@ -18,7 +18,7 @@ The milestone column groups work by its original plan. [Architecture](../archite
 | `relate query --read-only` | Search selected uncovered fields in one context with the current text (`fleet.search_fields`, #670). | Fleet |
 | `relate query --read-only` | Read mapped retrieval events for a verified source (`fleet.check_retrievals`, #705). | Fleet |
 | `relate query --read-only` | Check local indexes and review the OpenAI embedding request separately (`fleet.review_meaning`) before a combined search. | Fleet |
-| `relate query --read-only` | Follow recorded replacements and task citations for a selected decision (`fleet.find_references`). | Fleet |
+| `relate query --read-only` | Follow recorded replacements and task citations for a selected decision (`fleet.find_references`). Open source in graph rechecks that decision before showing it in Explore. | Fleet |
 | `relate query --read-only · CREATE · relate clone` | Compose (`fleet.compose`, docs/design/graph-composition). Read one snapshot of each checked store that shares a cached ontology name, preview versions and exclusions, review semantic matches before any text goes to OpenAI, then write a temporary composed store tagged with `rt_sources`, `rt_status` and `rt_conflicts` and open it as `Composed · N stores`. Recompose reuses reviewed matches; Save as .rl clones it. | Fleet |
 | `relate query --read-only` | Mark reviewed reads the previewed store and saves its checkpoint and a bounded set of node IDs in settings (`fleet.mark_reviewed`, #704). | Fleet |
 | `relate query --read-only` | Read additions checks the previewed store for node IDs absent at review and shows evidence from the same snapshot (`fleet.read_additions`, #704). | Fleet |

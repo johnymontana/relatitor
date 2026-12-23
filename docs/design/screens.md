@@ -267,6 +267,8 @@ Open **Conflicts** beside **Agreement** to review the whole composed snapshot, e
 
 In **Search contexts**, choose **Find references** on a Decision, including one reached along an evidence path. You can also select one Decision and use **Find references to the selected decision** in the command palette. The review reads the selected stores locally. Use the arrow keys, Page Up, Page Down, Home and End to read the results. **Back to results** keeps the original search and selection.
 
+To inspect the original decision, choose **Open source in graph**. From the list, press Shift-Tab then Enter. Fleet verifies the source file and decision in a read-only snapshot before opening Explore. If verification fails, the review stays open with an explanation. **Back to search** returns to the reference list at the same position.
+
 For example, D-18 for release 2.5 can replace D-17 for 2.4 through `(new:Decision)-[:SUPERSEDES]->(old:Decision)` in the selected source. A status of “superseded” alone leaves the replacement unknown. Both decisions need a unique `id`, the same `project` and explicit `release` values. A decision in another store must also match the original’s ID, project, release and text exactly.
 
 Look for `(t:Task)-[:CITES]->(old)` or `(t:Task)-[:EXTRACTED_FROM]->(:Message)-[:CITES]->(old)`. Two paths from one task count once. An active task must match the project and replacement release and have an open, active or in-progress status. The review separates closed tasks, approved exceptions (`exception = 'approved'`), other releases, uncertain citations and ID mentions in a title or text. The count covers these conventions in the stores read. **Partial coverage** explains which reads were incomplete.

@@ -52,6 +52,32 @@ fn decision_impact_reviews_originals_and_preserves_results(cx: &mut TestAppConte
         for word in ["Other agent", "Active task", "T-77", "CITES"] {
             assert!(bottom.contains(word), "missing {word}");
         }
+        // The task and the replacement are visible, but the link belongs
+        // to the original decision selected through the mapped evidence path.
+        let expected = demo.read(|tab| {
+            let record = tab.selected[0].record(tab);
+            assert_eq!(record.reference.as_deref(), Some("D-17"));
+            Selected::Node(record.node.id.to_string().into())
+        });
+        let source = demo.ui.debug_bounds("fleet-reference-source").unwrap();
+        assert!(source.right() <= px(1280.) && source.bottom() <= px(800.));
+        let focus = demo.ui.update(|w, cx| w.focused(cx).unwrap());
+        press("shift-tab", demo.ui);
+        assert_eq!(focused_label(demo.ui), "Open source in graph");
+        press("enter", demo.ui);
+        demo.wait();
+        let docs = dir.join("docs.rl").canonicalize().unwrap();
+        demo.shell.read_with(demo.ui, |s, _| {
+            assert_eq!(s.route.scope(), Scope::Database);
+            assert_eq!(s.route.tab(), DatabaseTab::Explore);
+            assert_eq!(s.route.mode(), Mode::ReadOnlySnapshot);
+            assert_eq!(s.route.selection(), Some(&expected));
+            assert_eq!(s.workspace().active().unwrap().database().path(), docs);
+        });
+        demo.click("fleet-graph-back");
+        demo.read(|tab| assert!(matches!(tab.page, Page::Impact(_))));
+        assert!(demo.ui.update(|w, _| focus.is_focused(w)));
+        assert!(labels(demo.ui).contains("T-77"));
         press("home", demo.ui);
         demo.click("fleet-results-back");
         demo.read(|tab| {
@@ -60,6 +86,37 @@ fn decision_impact_reviews_originals_and_preserves_results(cx: &mut TestAppConte
         });
         assert!(requests.take_requests().is_empty());
     }
+}
+
+#[gpui::test]
+fn decision_impact_refuses_a_changed_source_before_explore(cx: &mut TestAppContext) {
+    let mut demo = example(ThemeChoice::Light, cx);
+    let requests = decisions(&mut demo);
+    demo.click("fleet-references-0-0-path-0-1");
+    demo.wait();
+    change_store(
+        &demo._dir.0.join("agents/docs.rl"),
+        "MATCH (d:Decision {id:'D-17'}) SET d.text = 'Different wording after review'",
+    );
+    demo.click("fleet-reference-source");
+    demo.wait();
+    demo.read(|tab| {
+        assert!(matches!(tab.page, Page::Impact(_)));
+        assert!(tab.graph.is_none());
+        assert!(
+            [Issue::Changed, Issue::Unverifiable]
+                .into_iter()
+                .any(|issue| tab.notice.as_deref() == Some(inspect::unavailable(issue))),
+            "{:?}",
+            tab.notice
+        );
+    });
+    assert!(demo.ui.debug_bounds("fleet-search-notice").is_some());
+    demo.shell.read_with(demo.ui, |s, _| {
+        assert!(showing(&s.route));
+        assert!(s.workspace().is_empty());
+    });
+    assert!(requests.take_requests().is_empty());
 }
 
 #[gpui::test]

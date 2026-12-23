@@ -82,7 +82,11 @@ impl Investigation {
                     .child(review.render(self, &shell, cx))
                     .into_any_element();
             }
-            Page::Impact(review) => return review.render(self, &shell, cx).into_any_element(),
+            Page::Impact(review) => {
+                return body
+                    .child(review.render(self, &shell, cx))
+                    .into_any_element();
+            }
             Page::Mapping(panel) => return body.child(panel.clone()).into_any_element(),
             Page::Meaning(panel) => return body.child(panel.clone()).into_any_element(),
             Page::Consent(p) => return body.child(review(p, cx)).into_any_element(),
