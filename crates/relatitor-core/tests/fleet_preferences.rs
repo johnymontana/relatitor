@@ -305,7 +305,7 @@ fn version_fourteen_fleet_rows_have_no_review_until_marked() {
     let path = store.store_path();
     drop(store);
     let db = Database::open(path.to_str().unwrap()).unwrap();
-    let conn = db.connect().unwrap();
+    let mut conn = db.connect().unwrap();
     let row = conn
         .query("MATCH (d:Database) RETURN d.fleet_json")
         .unwrap();
