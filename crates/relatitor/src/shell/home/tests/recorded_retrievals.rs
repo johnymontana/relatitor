@@ -55,7 +55,8 @@ fn recorded_retrievals_follow_the_event_and_return_to_the_filtered_review(cx: &m
             "Docs",
             "D-17",
             "evt-1",
-            "agent-7",
+            "agent-7 (STRING)",
+            "cannot establish that an agent followed",
             "2026-12-14T12:00:00Z",
             "RETRIEVED",
         ] {
@@ -72,6 +73,7 @@ fn recorded_retrievals_follow_the_event_and_return_to_the_filtered_review(cx: &m
         demo.ui.simulate_input("8");
         demo.ui.run_until_parked();
         assert!(demo.ui.debug_bounds("fleet-retrieval-graph-0").is_none());
+        assert!(labels(&mut demo).contains("No displayed run IDs match this filter"));
         press("backspace", demo.ui);
         demo.click("fleet-retrieval-graph-0");
         demo.wait();

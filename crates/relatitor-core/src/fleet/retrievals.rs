@@ -75,7 +75,7 @@ impl Mapping {
         )
     }
 
-    fn details(&self, event: &Node) -> Option<(String, String)> {
+    fn details(&self, event: &Node) -> Option<(String, &'static str, String)> {
         let run = event.properties.get(&self.run)?;
         let time = event.properties.get(&self.timestamp)?;
         let valid = |v: &Value| matches!(v, Value::String(s) if !s.trim().is_empty() && !s.chars().any(char::is_control));
@@ -91,7 +91,7 @@ impl Mapping {
         {
             return None;
         }
-        Some((cell_text(run), cell_text(time)))
+        Some((cell_text(run), run.type_name(), cell_text(time)))
     }
 }
 
@@ -102,10 +102,16 @@ pub struct Recording {
     node: Node,
     edge: Relationship,
     pub run: String,
+    run_type: &'static str,
     pub timestamp: String,
 }
 
 impl Recording {
+    /// Preserve the type for display even when the search text is identical.
+    pub fn run_label(&self) -> String {
+        format!("{} ({})", self.run, self.run_type)
+    }
+
     pub fn event_id(&self) -> i64 {
         self.node.id
     }
@@ -260,11 +266,12 @@ fn inspect(
         if !seen.insert(event.id) {
             continue;
         }
-        if let Some((run, timestamp)) = mapping.details(&event) {
+        if let Some((run, run_type, timestamp)) = mapping.details(&event) {
             events.push(Recording {
                 node: event,
                 edge,
                 run,
+                run_type,
                 timestamp,
             });
         } else {

@@ -254,8 +254,9 @@ impl Review {
             .debug_selector(|| "fleet-retrieval-panel".into())
             .child(header)
             .child(line("source", source))
-            .child(SMALL.text(
-                "A recorded retrieval cannot establish that an agent followed the decision.",
+            .child(line(
+                "meaning",
+                "A recorded retrieval cannot establish that an agent followed the decision.".into(),
             ));
         let content = if let Some(report) = &self.report {
             self.results(report, &selected, tab.busy(), shell, cx)
@@ -414,7 +415,10 @@ impl Review {
         }
         body = body.child(bar);
         if count == 0 {
-            return body.child("No displayed run IDs match this filter.");
+            return body.child(line(
+                "no-match",
+                "No displayed run IDs match this filter.".into(),
+            ));
         }
         for (i, event) in matches.into_iter().skip(self.offset).take(PER_PAGE) {
             body = body.child(
@@ -427,7 +431,7 @@ impl Review {
                         row()
                             .child(line(
                                 "run",
-                                format!("Run {} · {}", event.run, event.timestamp),
+                                format!("Run {} · {}", event.run_label(), event.timestamp),
                             ))
                             .child(div().flex_1())
                             .child(button(
@@ -438,7 +442,7 @@ impl Review {
                                         .aria_label(format!(
                                             "Open retrieval #{} for run {} in graph",
                                             event.event_id(),
-                                            event.run
+                                            event.run_label()
                                         ))
                                         .disabled(busy)
                                 },

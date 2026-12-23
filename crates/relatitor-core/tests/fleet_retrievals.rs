@@ -62,6 +62,26 @@ const RECORDS: &str = "CREATE (d:Decision {id:'D-17'}), (other:Decision {id:'D-1
     (b)-[:RETRIEVED]->(other)";
 
 #[test]
+fn equal_search_text_keeps_distinct_run_types() {
+    let c = Context::new(
+        "CREATE (d:Decision {id:'D-17'}),
+        (:Retrieval {run_id:42,timestamp:123})-[:RETRIEVED]->(d),
+        (:Retrieval {run_id:'42',timestamp:123})-[:RETRIEVED]->(d)",
+    );
+    let report = c.check().unwrap();
+    let mut labels = report
+        .events
+        .iter()
+        .map(|e| {
+            assert_eq!(e.run, "42");
+            e.run_label()
+        })
+        .collect::<Vec<_>>();
+    labels.sort();
+    assert_eq!(labels, ["42 (INTEGER)", "42 (STRING)"]);
+}
+
+#[test]
 fn only_the_recorded_run_and_verified_event_are_shown() {
     let c = Context::new(RECORDS);
     let before = std::fs::read(&c.row.path).unwrap();
