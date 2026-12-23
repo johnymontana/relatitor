@@ -107,6 +107,8 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 
 **Ask**
 
+- Ask explains the limits of record agreement on composed graphs. The schema prompt describes field omissions without sending the inspector’s source data (#735).
+
 - Explain in Ask opens a masked, editable copy of the failed Query attempt. Review context shows the request locally. Suggest fix sends it once. EXPLAIN checks the suggestion without running it. Replace in editor is undoable. Writes still need staged review and Commit (#723).
 - Before the first question, the Ask tab offers up to three starter questions from the cached schema. Show relevant schema reveals the labels and links. Choosing a question adds it to the editable draft without sending (#722).
 - The Ask tab and rail check for a saved key locally. Add API key or Choose model focuses the missing field in Settings. Back to Ask returns to the unsent question (#699).

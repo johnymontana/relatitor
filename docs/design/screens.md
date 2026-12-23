@@ -172,6 +172,8 @@ Editing is a mode. ADR-0036, ADR-0009, ADR-0011.
 
 ## E. Ask in plain language
 
+When you ask about a composition, `rt_sources` lists the stores holding the record. Even if three stores agree on a decision, only one may supply its status. For a disputed field, check `rt_conflicts`. To see which stores supplied an agreed value, return the whole node or relationship and select it in the temporary graph’s inspector. Saved copies retain the disputed values and omit the temporary field evidence.
+
 ADR-0032, ADR-0033, ADR-0034.
 
 - A question field, one target database and the model in use. The Ask panel and tab share a thread for that database (#61). Use Query across for a Cypher read against several databases (#81).
