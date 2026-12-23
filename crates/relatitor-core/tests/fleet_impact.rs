@@ -165,10 +165,10 @@ fn withdrawn_duplicate_busy_and_changed_stores_cannot_lend_a_vote() {
     let report = find(&decision, &rows, &[4], None, &CancelToken::new()).unwrap();
     assert!(report.incomplete());
     assert_eq!(report.active(), 1);
-    for i in 2..6 {
-        assert_eq!(report.contexts[i].index, i);
-        assert!(report.contexts[i].issue.is_some());
-        assert!(report.contexts[i].tasks.is_empty());
+    for (i, context) in report.contexts.iter().enumerate().take(6).skip(2) {
+        assert_eq!(context.index, i);
+        assert!(context.issue.is_some());
+        assert!(context.tasks.is_empty());
     }
     assert_eq!(report.contexts[6].tasks[0].category, Category::Unverified);
     let cancel = CancelToken::new();
@@ -195,13 +195,20 @@ fn bounded_paths_report_partial_coverage_and_keep_each_task_once() {
         "tasks",
         &format!(
             "{CITES}; MATCH (t:Task),(d:Decision)
-        UNWIND range(1,260) AS i CREATE (t)-[:CITES {{n:i}}]->(d)"
+        UNWIND range(1,260) AS i CREATE (t)-[:CITES {{n:i}}]->(d);
+        MATCH (d:Decision) CREATE (:Task {{title:'Check D-17'}})-[:CITES]->(d)"
         ),
     );
     let report = run(&[source, tasks]);
     assert!(report.incomplete());
     assert_eq!(report.active(), 1);
     assert_eq!(report.contexts[1].tasks[0].paths.len(), 256);
+    // The second task really cites D-17, but that path is beyond the cap.
+    // The independent text scan cannot establish absence of a citation.
+    let later = &report.contexts[1].tasks[1];
+    assert_eq!(later.category, Category::Mention);
+    assert_eq!(later.category.label(), "Text match");
+    assert!(later.detail.contains("Citation unverified"));
 }
 
 #[test]

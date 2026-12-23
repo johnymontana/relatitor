@@ -39,7 +39,7 @@ impl Category {
             Self::Exception => "Approved exception",
             Self::OutsideScope => "Outside release scope",
             Self::Unverified => "Unverified citation",
-            Self::Mention => "Text mention only",
+            Self::Mention => "Text match",
         }
     }
 }
@@ -246,7 +246,10 @@ impl Candidate {
     fn explain(self, policy: &Policy, decision: &Node) -> Task {
         let t = &self.task;
         let (category, reason) = if self.paths.is_empty() {
-            (Category::Mention, "ID in title or text only")
+            (
+                Category::Mention,
+                "ID string in title or text · Citation unverified",
+            )
         } else if let Some(reason) = self.unverified {
             (Category::Unverified, reason)
         } else {
