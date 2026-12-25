@@ -13,6 +13,7 @@ let emit;
 let statements;
 let theme;
 let serial = 0;
+let pendingSize;
 
 async function copies() {
   try {
@@ -62,7 +63,7 @@ function surface(entry) {
   doc.body.style.cssText = "margin:0;overflow:hidden;font:14px system-ui";
   const canvas = doc.createElement("div");
   canvas.id = "viz";
-  canvas.style.cssText = "width:100vw;height:100vh";
+  canvas.style.cssText = "position:absolute;inset:0;contain:strict";
   doc.body.append(canvas);
   host.__RELATITOR = { theme };
   host.ipc = { postMessage: text => window.viewer.receive(entry, text) };
@@ -283,11 +284,19 @@ window.viewer = {
   place(id, left, top, width, height) {
     const host = element(id);
     host.hidden = width <= 0 || height <= 0;
-    if (!host.hidden) {
-      for (const [key, value] of Object.entries({ left, top, width, height })) {
-        host.style[key] = value + "px";
-      }
-    }
+    if (id === "viz") cancelAnimationFrame(pendingSize);
+    if (host.hidden) return;
+    host.style.left = left + "px";
+    host.style.top = top + "px";
+    const resize = () => {
+      host.style.width = width + "px";
+      host.style.height = height + "px";
+    };
+    // GPUI may be painting inside the parent ResizeObserver. Changing
+    // a child frame's dimensions there prevents its own observers from
+    // running in the same layout pass. Apply only the latest size next frame.
+    if (id === "viz" && host.style.width) pendingSize = requestAnimationFrame(resize);
+    else resize();
   },
   announce(text) {
     const output = element("status");
