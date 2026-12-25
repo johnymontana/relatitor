@@ -14,7 +14,7 @@ The example and tests share `crates/relatitor-core/tests/support/builder.rs` and
 
 - Each Cypher file runs through the engine's own script runner, `relate::run_script_wire`, which splits statements on `;` the way the CLI does: not inside strings, backtick names or comments. Each statement commits on its own.
 - The `ontology` fixture opens its store with the ontology preview and stores `src/ontology.yaml` with `CALL db.ontology.set($ontology)`, the document passed as a parameter.
-- Four extra JSON bundles support the browser tests. See [basic](#basic) below. The sizes and counts here refer to the desktop fixtures.
+- Seven extra JSON bundles support the browser tests. See [basic](#basic) and [Browser catalogues](#browser-catalogues). The sizes and counts here refer to the desktop fixtures.
 - Each `.rl` file is copied from the directory store with `relate::Database::clone`, the engine API behind `relate clone`.
 - A statement that fails stops the build with exit status 1 and a message naming the file and the statement's number in it, for example `fixtures/src/typed.cypher: statement 4 failed: ...`.
 
@@ -103,6 +103,21 @@ RELATITOR_SHELL_START='open:fixtures/out/lens,query,run:MATCH p=(:Member)-[:LINK
 ```
 
 The paths come back in one row, so the "Show first 1,000 rows" limit does not cut them. About 2.5 s after the run the graph is still spreading past the view; the 3 s timer fits it; when the layout settles, at about 5 s, the page fits it again, whole and with a margin.
+
+## Browser catalogues
+
+The standard fixture build also makes three small JSON snapshots. Their source directories are temporary. Only the `.rl` files remain in `fixtures/out/`. The browser tests read the [expected results](src/browser-catalogues.json) from source control and pass each file to an independent worker.
+
+```cypher
+MATCH (b:Book)-[r:SET_IN]->(p:Place)
+RETURN b, r, p ORDER BY p.name LIMIT 25
+```
+
+- **[A](src/browser-a.cypher)** (`browser-a.rl`) returns Earth and Mars. Red Mars has 512 pages.
+- **[B](src/browser-b.cypher)** (`browser-b.rl`) returns Earth, Mars and Mars (Planet). The same ISBN, `9780553560732`, now has 528 pages. Local node 2 is Earth in A and Mars (Planet) in B.
+- **[C](src/browser-c.cypher)** (`browser-c.rl`) returns Mars. The edge for Earth points back to the book. Two books share the ISBN, one lacks it, and the books carry two comparable vectors and one with a different dimension. Red Mars also has a boolean and a date.
+
+Adding `WHERE p.name = 'Mars'` before `RETURN` gives one row in each catalogue. The native fixture test compares nodes and directed relationships from two fresh builds. After [building the viewer](../web/README.md#build-and-run), run the worker checks alone from `web/` with `node --test --test-name-pattern="browser catalogues" browser.test.js`. They include same-name files, invalid and oversized input, write refusal, delayed and reordered replies, disconnection and cleanup.
 
 ## Agent context in Fleet
 

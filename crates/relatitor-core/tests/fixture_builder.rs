@@ -98,6 +98,35 @@ fn builds_every_fixture_with_the_readme_counts() {
     );
 }
 
+#[test]
+fn two_fresh_browser_catalogue_builds_have_the_same_graphs() {
+    use relatitor_core::engine::RelateEngine;
+    use relatitor_core::session::{Location, Params, RunOptions, Session};
+
+    let build = || {
+        let out = tempfile::tempdir().unwrap();
+        support::builder::build_browser_catalogues(&fixtures_dir().join("src"), out.path())
+            .unwrap();
+        ["browser-a.rl", "browser-b.rl", "browser-c.rl"].map(|file| {
+            let location = Location::path(out.path().join(file));
+            let session = Session::open_snapshot(&RelateEngine, &location).unwrap();
+            [
+                "MATCH (n) RETURN n ORDER BY id(n) LIMIT 25",
+                "MATCH ()-[r]->() RETURN r ORDER BY id(r) LIMIT 25",
+            ]
+            .map(|statement| {
+                let result = session
+                    .run(statement, Params::new(), RunOptions::default())
+                    .wait()
+                    .unwrap();
+                assert!(!result.rows.is_empty(), "{file}: {statement}");
+                result.rows
+            })
+        })
+    };
+    assert_eq!(build(), build());
+}
+
 /// A broken source stops the build, and the error names the file and the
 /// statement.
 #[test]

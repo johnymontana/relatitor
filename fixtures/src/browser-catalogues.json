@@ -1,0 +1,26 @@
+{
+  "A": {
+    "file": "browser-a.rl",
+    "nodes": 3,
+    "pages": 512,
+    "places": [{"id": 2, "name": "Earth"}, {"id": 1, "name": "Mars"}]
+  },
+  "B": {
+    "file": "browser-b.rl",
+    "nodes": 4,
+    "pages": 528,
+    "places": [{"id": 3, "name": "Earth"}, {"id": 1, "name": "Mars"}, {"id": 2, "name": "Mars (Planet)"}]
+  },
+  "C": {
+    "file": "browser-c.rl",
+    "nodes": 5,
+    "pages": 512,
+    "places": [{"id": 1, "name": "Mars"}],
+    "reversed": [{"id": 2, "name": "Earth"}],
+    "books": [
+      {"title": "Red Mars", "isbn": "9780553560732", "embedding": [1, 0]},
+      {"title": "Duplicate", "isbn": "9780553560732", "embedding": [0, 1]},
+      {"title": "Unknown", "isbn": null, "embedding": [1, 0, 0]}
+    ]
+  }
+}
