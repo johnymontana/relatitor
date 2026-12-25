@@ -17,7 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
-use relate::{CloneOptions, Database};
+use relate::{CloneOptions, Database, SnapshotCodecKind};
 use relate_storage::StoreSnapshot;
 
 #[path = "store.rs"]
@@ -80,6 +80,25 @@ pub fn build_all(src: &Path, out: &Path) -> Result<Vec<Built>, BuildError> {
         });
     }
     Ok(built)
+}
+
+/// These sources only need JSON bundles. Keep the intermediate directories
+/// out of Fleet discovery and leave the desktop fixture set unchanged.
+pub fn build_browser_catalogues(src: &Path, out: &Path) -> Result<(), BuildError> {
+    let sources = tempfile::tempdir_in(out)
+        .map_err(|e| BuildError(format!("cannot build catalogues in {}: {e}", out.display())))?;
+    for name in ["browser-a", "browser-b", "browser-c"] {
+        let dir = sources.path().join(name);
+        let bundle = out.join(format!("{name}.rl"));
+        build_store(src, &format!("{name}.cypher"), None, &dir)?;
+        let options = CloneOptions {
+            to_snapshot_format: Some(SnapshotCodecKind::Json),
+            ..CloneOptions::default()
+        };
+        Database::clone(uri(&dir)?, uri(&bundle)?, options)
+            .map_err(|e| BuildError(format!("{name}: cloning into {name}.rl failed: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Deletes `out` and builds every fixture into it again. Refuses any `out` that

@@ -77,6 +77,9 @@ fn every_fixture_matches_cli_metadata_and_stays_byte_identical() {
         "browser-typed.rl",
         "browser-vectors.rl",
         "browser-document.rl",
+        "browser-a.rl",
+        "browser-b.rl",
+        "browser-c.rl",
     ]
     .map(|file| root.join(file));
     assert_eq!(fleet.rows.len(), 2 * counts.len() + browser.len());
