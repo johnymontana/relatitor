@@ -77,6 +77,7 @@ fn every_fixture_matches_cli_metadata_and_stays_byte_identical() {
         "browser-typed.rl",
         "browser-vectors.rl",
         "browser-document.rl",
+        "browser-lens.rl",
         "browser-a.rl",
         "browser-b.rl",
         "browser-c.rl",
