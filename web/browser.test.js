@@ -9,7 +9,6 @@ import { installWorkerHarness, startSessions } from "./worker-harness.js";
 const content = new Map([
   ["/", ["worker-test.html", "text/html; charset=utf-8"]],
   ["/pool.js", ["pool.js", "text/javascript"]],
-  ["/catalog.js", ["catalog.js", "text/javascript"]],
   ["/worker.js", ["worker.js", "text/javascript"]],
   ["/session.js", ["session.js", "text/javascript"]],
   ["/dist/engine.js", ["dist/engine.js", "text/javascript"]],
@@ -23,6 +22,7 @@ const site = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/viewer.js", ["viewer.js", "text/javascript"]],
   ["/viewer.css", ["viewer.css", "text/css"]],
+  ["/catalog.js", ["catalog.js", "text/javascript"]],
   ["/dist/viewer.js", ["dist/viewer.js", "text/javascript"]],
   ["/dist/viewer_bg.wasm", ["dist/viewer_bg.wasm", "application/wasm"]],
   ["/dist/nvl-bundle.js", ["dist/nvl-bundle.js", "text/javascript"]],

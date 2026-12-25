@@ -241,7 +241,7 @@ impl Reads {
     }
 }
 
-pub(super) fn decode_rows(json: &str) -> Result<ResultSet, String> {
+pub(crate) fn decode_rows(json: &str) -> Result<ResultSet, String> {
     let result: ResultSet = serde_json::from_str(json).map_err(|e| e.to_string())?;
     if result.kept_rows != result.rows.len() as u64
         || result.kept_rows > result.total_rows
