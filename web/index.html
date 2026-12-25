@@ -27,6 +27,8 @@
   <dialog id="workbench" aria-labelledby="fleet-heading">
     <header class="tools">
       <h1 id="fleet-heading">Fleet</h1>
+      <button id="browse-tab" aria-pressed="true">Databases</button>
+      <button id="across-tab" aria-pressed="false">Query across</button>
       <span>Read-only · This browser</span>
       <button id="back">Back to workspace</button>
     </header>
@@ -41,6 +43,34 @@
       <div id="panes">
         <div id="roster" aria-label="Databases" role="group"></div>
         <section id="preview" aria-label="Source preview"></section>
+      </div>
+    </section>
+    <section id="across" hidden aria-label="Query across">
+      <div id="targets" aria-label="Reviewed databases"></div>
+      <form class="tools" id="across-editor">
+        <label>Cypher<textarea id="across-statement" rows="3" spellcheck="false"></textarea></label>
+        <label>Parameters · JSON object<textarea id="across-params" rows="3" spellcheck="false">{}</textarea></label>
+        <button id="across-run" type="submit">Run read-only</button>
+        <button id="stop" type="button" disabled>Stop</button>
+      </form>
+      <div id="progress" role="status"></div>
+      <div id="observations" hidden>
+        <div class="tools">
+          <select id="observation" aria-label="Result observation"></select>
+          <select id="view-mode" aria-label="Result layout">
+            <option>Grouped</option><option>Stacked</option>
+          </select>
+          <button id="copy-rows">Copy shown</button>
+          <button id="csv">CSV</button>
+          <button id="json">JSON</button>
+          <button id="retry" hidden>Retry checked failures</button>
+        </div>
+        <details id="provenance">
+          <summary>Statement and parameters for this result</summary>
+          <pre></pre>
+        </details>
+        <div id="row-detail" hidden></div>
+        <div id="answers" tabindex="0" aria-label="Query results"></div>
       </div>
     </section>
     <footer class="tools">

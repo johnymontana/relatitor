@@ -23,6 +23,7 @@ const content = new Map([
 // requested. A database always reaches the page through the File API.
 const site = new Map([
   ...content,
+  ["/query-across.js", ["query-across.js", "text/javascript"]],
   ["/fleet.js", ["fleet.js", "text/javascript"]],
   ...["relate-reader.js", "dist/relate/relate.js", "dist/relate/trap.js",
     "dist/relate/snippets/relate-wasm-790feba5c64d2149/js/opfs.js"].map(path => ["/" + path, [path, "text/javascript"]]),
@@ -1211,6 +1212,102 @@ test("Fleet separates preview, reviewed targets and scoped navigation", async t 
       await button("Close").click();
       assert.doesNotMatch(await page.textContent("#review"), /books.rl/);
       await page.keyboard.press("Escape");
+    });
+  }
+});
+
+test("Query across preserves each source, observation and visible export", async t => {
+  const {browser,url} = await start(t,true);
+  const fixtures = await Promise.all(["a","b"].map(id => readFile("../fixtures/out/browser-" + id + ".rl")));
+  const query = "MATCH (b:Book)-[r:SET_IN]->(p:Place) RETURN b, r, p ORDER BY p.name LIMIT 25";
+  for (const theme of ["light","dark"]) {
+    await t.test(theme, async context => {
+      const page = await viewerPage(browser,url,theme,context);
+      const button = name => page.getByRole("button", {name,exact:true});
+      const reads = () => page.evaluate(() => workerHarness.reads);
+      const wait = async () => page.waitForFunction(() => !document.getElementById("across-run").disabled);
+      const run = async (statement, params = "{}") => {
+        await page.fill("#across-statement",statement);
+        await page.fill("#across-params",params);
+        await page.locator("#across-statement").press("Control+Enter");
+        await wait();
+      };
+      await page.setInputFiles("#file", fixtures.map(buffer => ({name:"books.rl",buffer,mimeType:"application/octet-stream"})));
+      await page.waitForFunction(() => document.querySelectorAll(".source").length === 2 &&
+        [...document.querySelectorAll(".source span")].every(item => !item.textContent));
+      await button("Fleet").click();
+      await button("Select open").click();
+      await button("Query across").press("Enter");
+      assert.match(await page.textContent("#targets"),/A · books.rl · Ready.*B · books.rl · Ready/);
+      await run(query);
+      const groups = page.locator("#answers details");
+      const counts = () => groups.evaluateAll(list => list.map(group => group.querySelectorAll("tbody tr").length));
+      assert.deepEqual(await counts(),[2,3]);
+      await button("Inspect Place #2 in B · books.rl").click();
+      await status(page,"Mars (Planet)");
+      await button("Fleet").click();
+      assert.deepEqual(await counts(),[2,3]);
+      await button("Inspect Place #2 in A · books.rl").click();
+      await status(page,"Earth");
+      await button("Fleet").click();
+      await button("Inspect row 1 in A · books.rl").click();
+      assert.match(await page.textContent("#row-detail"),/SET_IN/);
+      await button("Close row").click();
+      const before = await reads();
+      await run("RETURN $missing", "[1,2]");
+      assert.match(await page.textContent("#progress"),/JSON object/);
+      assert.equal(await reads(),before);
+      assert.deepEqual(await counts(),[2,3]);
+      assert.match(await page.textContent("#provenance"),/SET_IN/);
+      await run(query.replace("RETURN", "WHERE p.name = $name RETURN"), '{"name":"Mars"}');
+      assert.deepEqual(await counts(),[1,1]);
+      await run("MATCH (p:Place) WHERE p.name = $name RETURN count(p) AS total", '{"name":"Mars"}');
+      assert.deepEqual(await page.locator("#answers td:last-child").allTextContents(),["1","1"]);
+      await run("CREATE (:Book)");
+      assert.match(await page.textContent("#answers"),/read.access|read-only/i);
+      const errors = await reads();
+      await page.getByLabel("Retry A · books.rl").check();
+      await button("Retry checked failures").click();
+      await wait();
+      assert.equal(await reads(),errors+1);
+      assert.equal(await groups.count(),1);
+      await run("MATCH (p:Book) RETURN count(p) AS n");
+      assert.deepEqual(await page.locator("#answers td:last-child").allTextContents(),["1","1"]);
+
+      if (theme === "dark") return;
+      await page.evaluate(() => workerHarness.hold(1));
+      await button("Run read-only").click();
+      await page.waitForFunction(() => workerHarness.pending(1) === 1);
+      await button("Stop").click();
+      await wait();
+      await page.evaluate(() => workerHarness.resume(1));
+      assert.match(await page.textContent("#answers"),/Stopped/);
+      await run("RETURN $big AS database", '{"big":9007199254740993,"unused":"sensitive"}');
+      await groups.last().locator("summary").click();
+      await page.context().grantPermissions(["clipboard-read","clipboard-write"], {origin:url});
+      await button("Copy shown").click();
+      await page.waitForFunction(() => document.querySelector("#progress").textContent.includes("Copied"));
+      const json = await page.evaluate(() => navigator.clipboard.readText());
+      assert.match(json,/9007199254740993/);
+      assert.doesNotMatch(json,/sensitive/);
+      assert.equal(JSON.parse(json).partial,true);
+      assert.deepEqual(JSON.parse(json).targets.map(t => t.rows.length),[1,0]);
+      for (const format of ["CSV","JSON"]) {
+        const [file] = await Promise.all([page.waitForEvent("download"), button(format).click()]);
+        const body = await readFile(await file.path(),"utf8");
+        assert.doesNotMatch(body,/sensitive/);
+        assert.equal(body.match(/9007199254740993/g).length,1);
+      }
+      await page.selectOption("#view-mode","Stacked");
+      assert.equal(await page.locator("#answers tbody tr").count(),2);
+      await run("UNWIND range(1,1005) AS i RETURN i LIMIT 1005");
+      assert.match(await page.textContent("#answers"), /1000 of 1005 rows · truncated/);
+      await run("MATCH (n:Absent) RETURN n LIMIT 1");
+      assert.match(await page.textContent("#answers"), /0 of 0 rows/);
+      await page.evaluate(() => workerHarness.disconnect(2));
+      await run("RETURN 3");
+      assert.match(await page.textContent("#answers"),/closed|disconnect/i);
+      assert.ok((await page.textContent("#answers")).includes("A · books.rl"));
     });
   }
 });

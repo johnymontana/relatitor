@@ -54,3 +54,24 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2p
   #panes { grid-template-columns:1fr; grid-template-rows: minmax(100px,40%) 1fr }
   #browse { padding:10px }
 }
+
+#workbench header button[aria-pressed=true], #across-run { color:var(--on-strong); background:var(--accent-strong) }
+#across:not([hidden]), #observations:not([hidden]) { display:flex; flex-direction:column; flex:1; min-height:0; gap:10px }
+#across { padding:14px 20px; overflow:auto }
+#targets { display:flex; gap:6px; flex-wrap:wrap; overflow-wrap:anywhere }
+#targets span { padding:4px 8px; background:var(--raised-2); border-radius:4px }
+#across-editor label { flex:2 1 210px; display:grid; gap:6px; font-weight:600; min-width:0 }
+#across-editor label:nth-child(2) { flex:1 1 140px }
+#across-editor textarea, #across pre { font:13px/1.4 ui-monospace,monospace; resize:vertical }
+#across pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0 }
+#answers, #row-detail, #provenance, #progress { overflow:auto; overflow-wrap:anywhere }
+#progress, #row-detail, #provenance { max-height:110px; flex-shrink:0 }
+#answers { min-height:120px; flex:1; border:1px solid var(--line); border-radius:8px }
+#row-detail { padding:8px; background:var(--raised) }
+#row-detail button { margin-right:12px }
+#answers summary, #provenance summary { cursor:pointer; font-weight:600 }
+#answers summary { padding:12px; background:var(--raised-2) }
+#answers table { width:100%; border-collapse:collapse; background:var(--raised); text-align:left }
+#answers th, #answers td { font-size:13px; border-bottom:1px solid var(--line); min-width:90px; max-width:480px; padding:6px 12px; white-space:pre-wrap }
+#answers th { background:var(--chrome); color:var(--muted) }
+#answers button { font-size:13px; text-align:left; white-space:normal; overflow-wrap:anywhere; padding:3px 6px; color:var(--accent) }
