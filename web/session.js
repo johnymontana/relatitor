@@ -5,16 +5,20 @@ export class Session {
   #next = 0;
   #pending = new Map();
 
-  constructor() {
+  constructor(onFatal) {
+    const fail = message => {
+      this.close(message);
+      onFatal?.(message);
+    };
     this.#worker.onmessage = ({ data }) => {
       const job = this.#pending.get(data.id);
       this.#pending.delete(data.id);
-      if (data.fatal) this.close(data.error);
+      if (data.fatal) fail(data.error);
       if (data.error) job?.reject(new Error(data.error));
       else job?.resolve(data.result);
     };
-    this.#worker.onerror = () => this.close("The browser engine could not start. Reload the page.");
-    this.#worker.onmessageerror = () => this.close("The browser could not receive the query result.");
+    this.#worker.onerror = () => fail("The browser engine could not start. Reload the page.");
+    this.#worker.onmessageerror = () => fail("The browser could not receive the query result.");
   }
 
   #send(action, fields = {}) {

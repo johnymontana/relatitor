@@ -8,6 +8,7 @@ import { startSessions } from "./worker-harness.js";
 
 const content = new Map([
   ["/", ["worker-test.html", "text/html; charset=utf-8"]],
+  ["/pool.js", ["pool.js", "text/javascript"]],
   ["/worker.js", ["worker.js", "text/javascript"]],
   ["/session.js", ["session.js", "text/javascript"]],
   ["/dist/engine.js", ["dist/engine.js", "text/javascript"]],
@@ -622,4 +623,60 @@ test("browser reads retain their issuing source and exact typed wire payload", a
   assert.deepEqual(events[5][1].ticket, events[0][1]);
   assert.equal(events[5][1].ticket.source.generation, 1);
   assert.equal(events[5][1].outcome.error, "late");
+});
+
+test("snapshot pool isolates failures, caps resources and releases its workers", { timeout: 60000 }, async t => {
+  const { browser, url } = await start(t);
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  await startSessions(page, url, 0);
+  const data = await Promise.all(["a", "b"].map(async name =>
+    new Uint8Array(await readFile("../fixtures/out/browser-" + name + ".rl"))));
+  const facts = await page.evaluate(async bytes => {
+    const { SnapshotPool } = await import("./pool.js");
+    const file = data => new File([data], "same.rl");
+    const files = bytes.map(file);
+    const pool = new SnapshotPool({ residents: 3, concurrent: 2 });
+    const a = pool.open(files[0]);
+    const b = pool.open(files[1]);
+    const bad = pool.open(file("corrupt"));
+    const ceiling = pool.usage;
+    const opened = await Promise.allSettled([a.ready, b.ready, bad.ready]);
+    const count = async db => (await db.run("MATCH (n) RETURN count(n)")).rows[0][0].value;
+    const totals = await Promise.all([count(a), count(b)]);
+    const live = pool.usage;
+    workerHarness.disconnect(1);
+    const afterCrash = await count(a);
+    const dead = await count(b).catch(error => error.message);
+    pool.close();
+    const limited = new SnapshotPool({ residents: 2, bytes: files[0].size + files[1].size });
+    const left = limited.open(files[0]);
+    const right = limited.open(files[1]);
+    let capacity;
+    try { limited.open(files[1]); } catch (error) { capacity = error.message; }
+    await Promise.all([left.ready, right.ready]);
+    left.close();
+    for (let i = 0; i < 3; i++) {
+      const retry = limited.open(files[0]);
+      await retry.ready;
+      retry.close();
+    }
+    const stillOpen = await count(right);
+    limited.close();
+    return {
+      ceiling, opened: opened.map(r => r.status), totals, live, afterCrash, dead, capacity, stillOpen,
+      final: limited.usage, peak: workerHarness.peak, active: workerHarness.active,
+    };
+  }, data);
+  assert.equal(facts.ceiling.busy, 2);
+  assert.deepEqual(facts.opened, ["fulfilled", "fulfilled", "rejected"]);
+  assert.deepEqual(facts.totals, [3, 4]);
+  assert.deepEqual(facts.live, { residents: 2, busy: 0, bytes: data[0].length + data[1].length });
+  assert.match(facts.dead, /closed/);
+  assert.equal(facts.afterCrash, 3);
+  assert.match(facts.capacity, /Close a database/);
+  assert.equal(facts.stillOpen, 4);
+  assert.deepEqual(facts.final, { residents: 0, bytes: 0, busy: 0 });
+  assert.ok(facts.peak <= 3);
+  assert.equal(facts.active, 0);
 });

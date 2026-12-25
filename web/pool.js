@@ -1,0 +1,151 @@
+// All workers here are owned snapshot Sessions. Host registrations must
+// never enter this pool: terminating one would kill the application's DB.
+import { Session } from "./session.js";
+
+const fileLimit = 32 << 20;
+const defaults = {
+  residents: 4,
+  concurrent: 3,
+  bytes: 64 << 20,
+  // The engine has its own 30s deadline. This catches a hung worker or
+  // missing response and includes startup and message transfer.
+  timeoutMs: 60000,
+};
+
+export class SnapshotPool {
+  #limits;
+  #next = 0;
+  #entries = new Map();
+  #waiting = [];
+  #busy = 0;
+  #reserved = 0;
+  #disposed = false;
+
+  constructor(limits = {}) {
+    this.#limits = { ...defaults, ...limits };
+    if (Object.values(this.#limits).some(n => !Number.isSafeInteger(n) || n < 1) ||
+        this.#limits.concurrent > 3) throw new Error("Invalid snapshot pool limits.");
+  }
+
+  get usage() {
+    return { residents: this.#entries.size, busy: this.#busy, bytes: this.#reserved };
+  }
+
+  #reserve(bytes) {
+    if (this.#disposed) throw new Error("The viewer has closed.");
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid snapshot size.");
+    if (bytes > fileLimit) throw new Error("Choose a JSON snapshot up to 32 MiB.");
+    if (this.#entries.size >= this.#limits.residents ||
+        this.#reserved + bytes > this.#limits.bytes) {
+      throw new Error("Snapshot capacity reached. Close a database and retry.");
+    }
+    if (this.#next >= 0xffffffff) throw new Error("Source identities exhausted. Reload the page.");
+    const source = Object.freeze({ id: ++this.#next, generation: 1 });
+    const entry = { source, bytes, queue: [], active: null, session: null };
+    this.#reserved += bytes;
+    this.#entries.set(source, entry);
+    return entry;
+  }
+
+  // Saved copies have unknown size until their worker checks OPFS. Reserve
+  // the maximum up front and return unused capacity as soon as it opens.
+  open(input) {
+    const stored = typeof input === "string";
+    const entry = this.#reserve(stored ? fileLimit : input.size);
+    const ready = this.#enqueue(entry, async session => {
+      const info = await (stored ? session.openStored(input) : session.open(input));
+      if (this.#entries.has(entry.source)) {
+        this.#reserved -= entry.bytes - info.size;
+        entry.bytes = info.size;
+      }
+      return info;
+    }, true);
+    return Object.freeze({
+      source: entry.source,
+      ready,
+      run: (statement, params) => this.#enqueue(entry, s => s.run(statement, params)),
+      runWire: statement => this.#enqueue(entry, s => s.runWire(statement)),
+      keep: () => this.#enqueue(entry, s => s.keep()),
+      close: () => this.#release(entry),
+    });
+  }
+
+  async list() {
+    // A transient worker lists filenames without opening an engine. Reuse
+    // a resident worker when possible so listing also respects the cap.
+    const existing = this.#entries.values().next().value;
+    const entry = existing ?? this.#reserve(0);
+    try {
+      return await this.#enqueue(entry, session => session.list());
+    } finally {
+      if (!existing) this.#release(entry);
+    }
+  }
+
+  #enqueue(entry, work, opening = false) {
+    if (!this.#entries.has(entry.source)) return Promise.reject(new Error("This snapshot is closed."));
+    return new Promise((resolve, reject) => {
+      entry.queue.push({ work, opening, resolve, reject });
+      if (!entry.active && entry.queue.length === 1) this.#waiting.push(entry);
+      this.#drain();
+    });
+  }
+
+  // Each ready source gets one turn before moving to the back of the
+  // queue. Never post a second operation to a busy worker.
+  #drain() {
+    while (!this.#disposed && this.#waiting.length && this.#busy < this.#limits.concurrent) {
+      const entry = this.#waiting.shift();
+      const job = entry.queue.shift();
+      entry.active = job;
+      this.#busy++;
+      job.timer = setTimeout(() => this.#release(entry, "Worker timed out. Reopen the snapshot."),
+        this.#limits.timeoutMs);
+      this.#execute(entry, job);
+    }
+  }
+
+  async #execute(entry, job) {
+    try {
+      entry.session ??= new Session(message => this.#release(entry, message));
+      const result = await job.work(entry.session);
+      if (entry.active === job) job.resolve(result);
+    } catch (error) {
+      if (entry.active !== job) return;
+      job.reject(error);
+      if (job.opening || !entry.session) this.#release(entry, error.message);
+    } finally {
+      if (entry.active === job) {
+        this.#finish(entry);
+        if (entry.queue.length) this.#waiting.push(entry);
+        this.#drain();
+      }
+    }
+  }
+
+  #finish(entry) {
+    clearTimeout(entry.active.timer);
+    entry.active = null;
+    this.#busy--;
+  }
+
+  #release(entry, message = "This snapshot is closed.") {
+    if (!this.#entries.delete(entry.source)) return;
+    this.#reserved -= entry.bytes;
+    this.#waiting = this.#waiting.filter(other => other !== entry);
+    const error = new Error(message);
+    if (entry.active) {
+      entry.active.reject(error);
+      this.#finish(entry);
+    }
+    for (const job of entry.queue.splice(0)) job.reject(error);
+    entry.session?.close(message);
+    entry.session = null;
+    this.#drain();
+  }
+
+  close() {
+    this.#disposed = true;
+    for (const entry of this.#entries.values()) this.#release(entry);
+  }
+}
