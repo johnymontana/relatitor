@@ -75,5 +75,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    if let Err(error) = builder::build_browser_catalogues(&src, &out) {
+        eprintln!("build-fixtures: {error}");
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }

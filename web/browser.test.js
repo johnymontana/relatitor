@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
+import { startSessions } from "./worker-harness.js";
 
 const content = new Map([
   ["/", ["worker-test.html", "text/html; charset=utf-8"]],
@@ -148,6 +149,120 @@ test("Relate 1.6.0 in a dedicated worker", async t => {
     assert.equal(result.total, 1001);
     await page.close();
   });
+});
+
+test("browser catalogues have independent read-only workers", { timeout: 60000 }, async t => {
+  const { browser, url } = await start(t);
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const expected = JSON.parse(await readFile("../fixtures/src/browser-catalogues.json", "utf8"));
+  const sources = ["A", "B", "C"];
+  const files = await Promise.all(sources.map(async source =>
+    new Uint8Array(await readFile("../fixtures/out/" + expected[source].file))));
+  await startSessions(page, url, 3);
+  const result = await page.evaluate(async files => {
+    const [a, b, c] = sessions;
+    const sameName = bytes => new File([bytes], "catalogue.rl");
+    const names = await Promise.all([a.open(sameName(files[0])), b.open(sameName(files[1]))]);
+    const graph = "MATCH (b:Book)-[r:SET_IN]->(p:Place) RETURN b,r,p ORDER BY p.name LIMIT 25";
+    const [first, second, invalid] = await Promise.all([
+      a.run(graph), b.run(graph), c.open(sameName("broken")).catch(error => error.message),
+    ]);
+    const oversized = await c.open(sameName(new Uint8Array((32 << 20) + 1)))
+      .catch(error => error.message);
+    await c.open(sameName(files[2]));
+    const third = await c.run(graph);
+    const reverse = await c.run("MATCH (b:Book)<-[:SET_IN]-(p:Place) RETURN p LIMIT 25");
+    const books = await c.run("MATCH (b:Book) RETURN b ORDER BY id(b) LIMIT 25");
+    const probes = await Promise.all(sessions.map(async db => {
+      const exact = await db.run(
+        "MATCH (b:Book)-[:SET_IN]->(p:Place) WHERE p.name = $name RETURN p LIMIT 25",
+        { name: { type: "STRING", value: "Mars" } });
+      const count = async () => (await db.run("MATCH (n) RETURN count(n) AS total")).rows[0][0].value;
+      const before = await count();
+      const write = await db.run("CREATE (:Place)").catch(error => error.message);
+      return { exact: exact.rows.length, before, write, after: await count() };
+    }));
+    return { names: names.map(n => n.name), invalid, oversized, probes,
+      graphs: [first.rows, second.rows, third.rows], reverse: reverse.rows, books: books.rows };
+  }, files);
+  assert.deepEqual(result.names, ["catalogue.rl", "catalogue.rl"]);
+  assert.match(result.invalid, /incomplete or damaged/);
+  assert.match(result.oversized, /too large.*32 MiB/);
+  const place = p => ({ id: p.value.id, name: p.value.properties.name.value });
+  for (const [i, source] of sources.entries()) {
+    const { exact, before, write, after } = result.probes[i];
+    assert.equal(exact, 1);
+    assert.match(write, /read access mode|read-only/);
+    assert.equal(before, expected[source].nodes);
+    assert.equal(after, before);
+    const rows = result.graphs[i];
+    assert.deepEqual(rows.map(([, , p]) => place(p)), expected[source].places);
+    for (const [book, edge, p] of rows) {
+      const { title, isbn, pages } = book.value.properties;
+      assert.equal(title.value, "Red Mars");
+      assert.equal(isbn.value, "9780553560732");
+      assert.deepEqual(pages, { type: "INTEGER", value: expected[source].pages });
+      assert.equal(edge.value.start, book.value.id);
+      assert.equal(edge.value.end, p.value.id);
+    }
+  }
+  const nodeTwo = rows => rows.map(([, , p]) => place(p)).find(p => p.id === 2)?.name;
+  assert.equal(nodeTwo(result.graphs[0]), "Earth");
+  assert.equal(nodeTwo(result.graphs[1]), "Mars (Planet)");
+  assert.deepEqual(result.reverse.map(([p]) => place(p)), expected.C.reversed);
+  assert.deepEqual(result.books.map(([book]) => {
+    const { title, isbn, embedding } = book.value.properties;
+    assert.equal(embedding.type, "VECTOR");
+    return { title: title.value, isbn: isbn?.value ?? null, embedding: embedding.value.coordinates };
+  }), expected.C.books);
+  const typed = result.books[0][0].value.properties;
+  assert.deepEqual(typed.catalogued, { type: "DATE", value: { year: 2024, month: 3, day: 1 } });
+  assert.deepEqual(typed.available, { type: "BOOLEAN", value: true });
+
+  await exerciseWorkerLifecycle(page);
+});
+
+async function exerciseWorkerLifecycle(page) {
+  // Deliver two real replies in reverse order and disconnect B during a read.
+  await page.evaluate(() => {
+    workerHarness.hold(0);
+    workerHarness.hold(1);
+    window.delivery = [];
+    window.replies = Promise.all(["RETURN 1", "RETURN 2"].map(async statement => {
+      const result = await sessions[0].run(statement);
+      delivery.push(statement);
+      return result.rows[0][0].value;
+    }));
+    window.interrupted = sessions[1].run("RETURN 3").catch(error => error.message);
+  });
+  await page.waitForFunction(() => workerHarness.pending(0) === 2 && workerHarness.pending(1) === 1);
+  const lifecycle = await page.evaluate(async () => {
+    workerHarness.release(0, 1);
+    workerHarness.resume(0);
+    workerHarness.disconnect(1);
+    const answers = await replies;
+    const error = await interrupted;
+    workerHarness.resume(1);
+    const stillOpen = (await sessions[0].run("RETURN 4")).rows[0][0].value;
+    sessions.forEach(db => db.close());
+    const { created, active, terminated, peak } = workerHarness;
+    return { answers, delivery, error, stillOpen, created, active, terminated, peak };
+  });
+  assert.match(lifecycle.error, /could not start|closed/);
+  assert.deepEqual(lifecycle.answers, [1, 2]);
+  assert.deepEqual(lifecycle.delivery, ["RETURN 2", "RETURN 1"]);
+  assert.equal(lifecycle.stillOpen, 4);
+  assert.equal(lifecycle.created, 3);
+  assert.equal(lifecycle.peak, 3);
+  assert.equal(lifecycle.terminated, 3);
+  assert.equal(lifecycle.active, 0);
+}
+
+test("the staged viewer excludes fixtures and worker test helpers", async () => {
+  const files = await readdir("dist/site", { recursive: true });
+  const privateFiles = /\.(rl|cypher)$|fixtures|browser-catalogues|worker-harness/;
+  assert.deepEqual(files.filter(path => privateFiles.test(path)), []);
 });
 
 async function viewerPage(browser, url, colorScheme, t) {
