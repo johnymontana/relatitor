@@ -33,6 +33,7 @@ export class SnapshotPool {
 
   #reserve(bytes) {
     if (this.#disposed) throw new Error("The viewer has closed.");
+    if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid snapshot size.");
     if (bytes > fileLimit) throw new Error("Choose a JSON snapshot up to 32 MiB.");
     if (this.#entries.size >= this.#limits.residents ||
         this.#reserved + bytes > this.#limits.bytes) {
@@ -63,7 +64,7 @@ export class SnapshotPool {
       source: entry.source,
       ready,
       run: (statement, params) => this.#enqueue(entry, s => s.run(statement, params)),
-      runWire: (statement, params) => this.#enqueue(entry, s => s.runWire(statement, params)),
+      runWire: statement => this.#enqueue(entry, s => s.runWire(statement)),
       keep: () => this.#enqueue(entry, s => s.keep()),
       close: () => this.#release(entry),
     });

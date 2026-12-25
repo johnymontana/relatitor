@@ -58,3 +58,20 @@ console.log(result.rows[0][0]); // { type: "INTEGER", value: 42 }
 ```
 
 Read-only access, safe mode, a 30 second statement timeout and the default 1,000 row display limit come from the core. JavaScript receives structured typed results with BigInt for integers beyond its safe number range. Use current Chrome on localhost or HTTPS for worker-only OPFS access. Other browsers have not been verified. See [the engine notes](../docs/architecture.md#the-browser-dependency) for limits and dependency provenance.
+
+### Worker ownership and limits
+
+The viewer uses `SnapshotPool` from `pool.js` to own local sessions. Call
+`pool.open(file)` or `pool.open(savedName)` to reserve capacity. The returned
+handle has a source identity, a `ready` promise, queued reads and `close()`.
+A failed open, disconnected worker or 60 s worker watchdog releases the
+reservation. Closing a handle cancels queued work and terminates its worker.
+Keep the original File to retry with a new source identity. Call `pool.close()`
+on final teardown.
+
+The initial limits are four resident workers, three concurrent operations
+and 64 MiB of aggregate snapshot input. Each source gets one turn at a time.
+A saved copy reserves 32 MiB until the worker reports its actual size.
+A capacity error asks you to release a source and retry. These limits bound
+input and scheduling only. Decoded graphs and rendered results use additional
+memory. The engine's 30 s statement timeout still applies.
