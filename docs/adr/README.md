@@ -139,3 +139,4 @@ For the current behavior behind the Fleet records, see [discovery](../architectu
 | [ADR-0055](ADR/0055-basemap-tier-format.md) | Basemap tiers ship as a topological binary format with shared arcs, read by a small Rust reader | map |
 | [ADR-0056](ADR/0056-map-detail.md) | Keep the Map lens offline at world to metropolitan scale (proposed) | map |
 | [ADR-0057](ADR/0057-composing-stores-explicit-provenance-tagged-identity.md) | Composing stores: an explicit, provenance-tagged identity across one ontology group (proposed amendment to ADR-0039) | fleet |
+| [ADR-0058](ADR/0058-browser-fleet.md) | Read-only browser Fleet and temporary comparison surfaces (proposed amendment to ADR-0013 and ADR-0047) | web, fleet, graph-surface |

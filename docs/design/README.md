@@ -7,6 +7,7 @@ Draft 6 was approved on 11 Dec 2026. These notes preserve that brief and documen
 | [screens.md](screens.md) | Screen layouts, controls and keyboard navigation in the desktop app |
 | [Agent context in Fleet](agent-context-fleet/design.md) | Search, evidence, retrievals, references and clarifications, with [user stories](agent-context-fleet/user-stories.md) |
 | [Graph composition](graph-composition/design.md) | Matching, agreement, conflicts and evidence by field, with [user stories](graph-composition/user-stories.md) |
+| [Browser Fleet](browser-fleet.md) | Proposed read-only browser sources, comparisons and live inspection |
 | [Open from Finder](finder-open-rl/design.md) | How the macOS bundle handles local `.rl` files |
 | [tokens.md](tokens.md) | Brand colours, role tokens for both themes, label colours, scales, fonts |
 | [basemap.md](basemap.md) | Natural Earth layers, features by zoom, tier sizes, what is not yet done |

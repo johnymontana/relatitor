@@ -30,3 +30,4 @@ The web build opens a dropped `.rl` file or a database kept in browser storage, 
 - The engine runs in a worker and the core talks to it through the same trait as the native engine.
 - The web build comes last in the build order (ADR-0042) and has not been tested.
 - 2026-12-11, the core is ready for a second engine: the `Engine` and `EngineSession` traits in `relatitor_core::engine` (#5, PR #112) and the engine-free result types in `relatitor_core::result` (#6, PR #108). Relate's WebAssembly build (`relate-wasm`) is not published, so the web build needs a git dependency or a published package (`docs/architecture.md`, #89).
+- 2026-12-25, proposed ADR-0058 extends the viewer to read-only Fleet and opt-in live inspection. Editing and Fleet maintenance stay on desktop.
