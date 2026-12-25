@@ -43,3 +43,33 @@ export class Session {
     this.#pending.clear();
   }
 }
+
+// Pair each completion with the ticket issued before dispatch, including
+// failures. The worker's typed result remains a string even over JSON-only
+// transports so its integer values never pass through JS numbers.
+export class SnapshotReads {
+  #run = 0;
+  constructor(source, emit) {
+    this.source = Object.freeze({ ...source });
+    this.emit = emit;
+  }
+
+  beginRun() {
+    const run = ++this.#run;
+    let request = 0;
+    return async (operation, read) => {
+      const ticket = { source: this.source, run, request: ++request, operation };
+      this.emit("begin", JSON.stringify(ticket));
+      const started = performance.now();
+      let outcome;
+      try {
+        outcome = { rows: await read() };
+      } catch (error) {
+        outcome = { error: error.message || String(error) };
+      }
+      const elapsedMs = Math.round(performance.now() - started);
+      this.emit("reply", JSON.stringify({ ticket, elapsedMs, outcome }));
+      return !("error" in outcome);
+    };
+  }
+}

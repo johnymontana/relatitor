@@ -208,10 +208,10 @@ impl Viewer {
             let mut cells = div().flex().border_b_1().border_color(self.theme.line);
             for (j, value) in row.iter().enumerate() {
                 let target = match value {
-                    Value::Node(n) => Some(Selection::of_nodes([n.id.to_string()])),
-                    Value::Relationship(r) => Some(Selection {
-                        relationships: vec![r.id.to_string()],
-                        ..Default::default()
+                    Value::Node(n) => self.db.source.map(|source| source.node(n.id)),
+                    Value::Relationship(r) => self.db.source.map(|source| {
+                        let [_, edge, _] = source.relationship(r);
+                        edge
                     }),
                     _ => None,
                 };
@@ -223,8 +223,12 @@ impl Viewer {
                             cell.text_color(self.theme.accent)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.inspect(s.clone());
-                                    cx.notify();
+                                    if let Some(selection) =
+                                        v.db.source.and_then(|owner| s.selection(owner))
+                                    {
+                                        v.inspect(selection);
+                                        cx.notify();
+                                    }
                                 }))
                         }),
                 );

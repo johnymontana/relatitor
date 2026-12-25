@@ -21,6 +21,7 @@ use relatitor_core::graph::bridge::{Popup, Target};
 use relatitor_core::graph::{GraphModel, Selection};
 use relatitor_core::result::{Graph, ResultSet, Value};
 use relatitor_core::shell::{DatabaseTab as Tab, Viewport, Viewports};
+use relatitor_core::viewer::source::{Operation, Reads, Routed, Source};
 use relatitor_core::viewer::{self, Dot, Lenses};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -105,6 +106,8 @@ impl Data {
 
 #[derive(Default)]
 struct Database {
+    source: Option<Source>,
+    reads: Option<Reads>,
     store: Option<Store>,
     nodes: Option<i64>,
     edges: Option<i64>,
@@ -300,118 +303,162 @@ impl Viewer {
         }
     }
 
-    fn receive(&mut self, kind: &str, payload: &str) -> Result<bool, serde_json::Error> {
+    fn receive(&mut self, kind: &str, payload: &str) -> Result<bool, Box<dyn std::error::Error>> {
         match kind {
             "open" => {
+                let open: Routed<Store> = serde_json::from_str(payload)?;
                 self.dismiss();
                 self.db = Database {
-                    store: Some(serde_json::from_str(payload)?),
+                    store: Some(open.body),
+                    source: Some(open.source),
+                    reads: Some(Reads::new(open.source)),
                     ..Database::default()
                 };
                 self.command(GraphModel::new().snapshot());
             }
             "notice" => self.notice = payload.into(),
-            "nodes" | "relationships" => {
-                let result: ResultSet = serde_json::from_str(payload)?;
-                if let Some(Value::Integer(n)) = result.rows.first().and_then(|row| row.first()) {
-                    if kind == "nodes" {
-                        self.db.nodes = Some(*n);
-                    } else {
-                        self.db.edges = Some(*n);
-                    }
+            "begin" => {
+                let ticket = serde_json::from_str(payload)?;
+                if let Some(reads) = &mut self.db.reads {
+                    reads.begin(ticket);
                 }
+                return Ok(false);
             }
-            "sample" | "result" => {
-                let data = Data::new(serde_json::from_str(payload)?);
-                if kind == "sample" {
-                    self.db.sample = Some(data);
-                } else {
-                    self.db.viewports.forget(Tab::Query);
-                    self.db.viewports.forget(Tab::Explore);
-                    self.db.result = Some(data);
-                    self.db.tab = Tab::Query;
-                }
-                self.notice.clear();
-                self.show();
-            }
-            "bridge" => match serde_json::from_str(payload)? {
-                FromPage::Ready { version, .. } => {
-                    self.ready = version == BRIDGE_VERSION;
-                    if self.ready {
-                        self.command(ToPage::SetTheme {
-                            theme: page::theme_colours(&self.theme),
-                        });
-                        self.command(ToPage::SetStyle {
-                            style: Default::default(),
-                        });
-                        self.show();
-                    } else {
-                        self.notice = "Graph version mismatch. Reload the viewer.".into();
+            "reply" => {
+                let Some(reads) = &mut self.db.reads else {
+                    return Ok(false);
+                };
+                let Some(done) = reads.finish(serde_json::from_str(payload)?)? else {
+                    return Ok(false);
+                };
+                let result = match done.result {
+                    Ok(rows) => rows,
+                    Err(message) => {
+                        self.notice = message;
+                        return Ok(true);
                     }
-                }
-                FromPage::Viewport {
-                    set_graph,
-                    zoom,
-                    pan_x,
-                    pan_y,
-                } => {
-                    self.db
-                        .viewports
-                        .record(set_graph, Viewport { zoom, pan_x, pan_y });
-                    return Ok(false);
-                }
-                FromPage::LayoutPositions {
-                    set_graph,
-                    positions,
-                } => {
-                    self.db.viewports.record_positions(set_graph, &positions);
-                    return Ok(false);
-                }
-                FromPage::ContextMenu { at, target, .. } => {
-                    if let Some(data) = self.data()
-                        && data.lens == Lens::Graph
-                        && match &target {
-                            Some(Target::Node { id }) => data.model.node(id).is_some(),
-                            Some(Target::Relationship { id }) => {
-                                data.model.relationship(id).is_some()
+                };
+                match done.ticket.operation {
+                    op @ (Operation::Nodes | Operation::Relationships) => {
+                        if let Some(Value::Integer(n)) =
+                            result.rows.first().and_then(|row| row.first())
+                        {
+                            if op == Operation::Nodes {
+                                self.db.nodes = Some(*n);
+                            } else {
+                                self.db.edges = Some(*n);
                             }
-                            None => true,
                         }
-                    {
-                        self.next_popup = self.next_popup.wrapping_add(1);
-                        let popup =
-                            Popup::graph_menu(self.next_popup, at, target.as_ref(), false, false);
-                        self.popup = Some((popup.clone(), target));
-                        self.command(ToPage::SetPopup { popup: Some(popup) });
                     }
+                    op => {
+                        let data = Data::new(result);
+                        if op == Operation::Sample {
+                            self.db.sample = Some(data);
+                        } else {
+                            self.db.viewports.forget(Tab::Query);
+                            self.db.viewports.forget(Tab::Explore);
+                            self.db.result = Some(data);
+                            self.db.tab = Tab::Query;
+                        }
+                        self.notice.clear();
+                        self.show();
+                    }
+                }
+            }
+            "bridge" => {
+                let event: Routed<FromPage> = serde_json::from_str(payload)?;
+                if Some(event.source) != self.db.source {
                     return Ok(false);
                 }
-                FromPage::PopupResult { id, action, values } => self.answer(id, action, &values),
-                FromPage::SelectionChanged { selection, .. } => {
-                    if let Some(data) = self.data_mut()
-                        && data.lens == Lens::Graph
-                    {
-                        let changed = data.model.record_selection(selection);
-                        // A table row can inspect an edge without visible
-                        // endpoints. Clearing it on an already empty graph
-                        // selection must still redraw the inspector.
-                        let refresh = changed || data.inspected != *data.model.selection();
-                        data.inspected = data.model.selection().clone();
-                        return Ok(refresh);
-                    }
+                return Ok(self.graph_event(event.body));
+            }
+            "ready" => {
+                let event: FromPage = serde_json::from_str(payload)?;
+                if matches!(event, FromPage::Ready { .. }) {
+                    return Ok(self.graph_event(event));
                 }
-                FromPage::NodesMoved { positions, .. } => {
-                    if let Some(data) = self.data_mut() {
-                        data.model.record_moves(&positions);
-                    }
-                    return Ok(false);
-                }
-                FromPage::Error { message } => self.notice = format!("Graph error. {message}"),
-                _ => return Ok(false),
-            },
+                return Ok(false);
+            }
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    fn graph_event(&mut self, event: FromPage) -> bool {
+        match event {
+            FromPage::Ready { version, .. } => {
+                self.ready = version == BRIDGE_VERSION;
+                if self.ready {
+                    self.command(ToPage::SetTheme {
+                        theme: page::theme_colours(&self.theme),
+                    });
+                    self.command(ToPage::SetStyle {
+                        style: Default::default(),
+                    });
+                    self.show();
+                } else {
+                    self.notice = "Graph version mismatch. Reload the viewer.".into();
+                }
+            }
+            FromPage::Viewport {
+                set_graph,
+                zoom,
+                pan_x,
+                pan_y,
+            } => {
+                self.db
+                    .viewports
+                    .record(set_graph, Viewport { zoom, pan_x, pan_y });
+                return false;
+            }
+            FromPage::LayoutPositions {
+                set_graph,
+                positions,
+            } => {
+                self.db.viewports.record_positions(set_graph, &positions);
+                return false;
+            }
+            FromPage::ContextMenu { at, target, .. } => {
+                if let Some(data) = self.data()
+                    && data.lens == Lens::Graph
+                    && match &target {
+                        Some(Target::Node { id }) => data.model.node(id).is_some(),
+                        Some(Target::Relationship { id }) => data.model.relationship(id).is_some(),
+                        None => true,
+                    }
+                {
+                    self.next_popup = self.next_popup.wrapping_add(1);
+                    let popup =
+                        Popup::graph_menu(self.next_popup, at, target.as_ref(), false, false);
+                    self.popup = Some((popup.clone(), target));
+                    self.command(ToPage::SetPopup { popup: Some(popup) });
+                }
+                return false;
+            }
+            FromPage::PopupResult { id, action, values } => self.answer(id, action, &values),
+            FromPage::SelectionChanged { selection, .. } => {
+                if let Some(data) = self.data_mut()
+                    && data.lens == Lens::Graph
+                {
+                    let changed = data.model.record_selection(selection);
+                    // A table row can inspect an edge without visible
+                    // endpoints. Clearing it on an already empty graph
+                    // selection must still redraw the inspector.
+                    let refresh = changed || data.inspected != *data.model.selection();
+                    data.inspected = data.model.selection().clone();
+                    return refresh;
+                }
+            }
+            FromPage::NodesMoved { positions, .. } => {
+                if let Some(data) = self.data_mut() {
+                    data.model.record_moves(&positions);
+                }
+                return false;
+            }
+            FromPage::Error { message } => self.notice = format!("Graph error. {message}"),
+            _ => return false,
+        }
+        true
     }
 }
 

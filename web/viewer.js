@@ -1,11 +1,13 @@
 // Native File, OPFS and textarea controls sit outside the graph. GPUI owns
 // each rectangle. The same unmodified NVL bundle runs on desktop and web.
 import init from "./dist/viewer.js";
-import { Session } from "./session.js";
+import { Session, SnapshotReads } from "./session.js";
 
 const element = id => document.getElementById(id);
 const session = new Session();
 let busy = false;
+let reads;
+let generation = 0;
 let emit;
 let statements;
 
@@ -41,11 +43,13 @@ function open(read) {
     const info = await read();
     // The worker leaves the previous session in place on a failed open.
     // A successful open always retires old results, even if sampling fails.
-    emit("open", JSON.stringify(info));
+    reads = new SnapshotReads({ id: 1, generation: ++generation }, emit);
+    emit("open", JSON.stringify({ source: reads.source, body: info }));
     element("statement").value = statements.sample;
     element("keep").hidden = info.stored;
+    const run = reads.beginRun();
     for (const [key, statement] of Object.entries(statements)) {
-      emit(key, await session.runWire(statement));
+      if (!await run(key, () => session.runWire(statement))) break;
     }
   });
 }
@@ -73,7 +77,7 @@ function listen() {
   element("query").onsubmit = event => {
     event.preventDefault();
     const text = element("statement").value;
-    job("Running with a 30 s timeout…", async () => emit("result", await session.runWire(text)));
+    job("Running with a 30 s timeout…", () => reads.beginRun()("query", () => session.runWire(text)));
   };
   element("statement").onkeydown = event => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -104,7 +108,11 @@ window.viewer = {
     listen();
     copies();
     window.__RELATITOR = { theme: options.theme };
-    window.ipc = { postMessage: text => emit("bridge", text) };
+    window.ipc = { postMessage(text) {
+      const body = JSON.parse(text);
+      if (body.t === "ready") emit("ready", text);
+      else if (reads) emit("bridge", JSON.stringify({ source: reads.source, body }));
+    } };
     const script = document.createElement("script");
     script.src = "./dist/nvl-bundle.js";
     script.onerror = () => emit("notice", "The graph bundle could not load. Reload this page.");
