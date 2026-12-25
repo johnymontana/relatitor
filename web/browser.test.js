@@ -484,3 +484,27 @@ test("NVL canvas gestures report proposals in page and layout coordinates", asyn
     });
   }
 });
+
+test("browser reads retain their issuing source and exact typed wire payload", async () => {
+  const { SnapshotReads } = await import("./session.js");
+  const events = [];
+  const emit = (kind, json) => events.push([kind, JSON.parse(json)]);
+  const source = { id: 1, generation: 1 };
+  const first = new SnapshotReads(source, emit);
+  const { promise, resolve } = Promise.withResolvers();
+  const outstanding = first.beginRun()("query", () => promise);
+  source.generation++;
+  const next = new SnapshotReads(source, emit).beginRun();
+  const wire = '{"rows":[[{"type":"INTEGER","value":9007199254740993}]]}';
+  await next("sample", async () => wire);
+  await next("nodes", async () => wire);
+  resolve(Promise.reject(new Error("late")));
+  await outstanding;
+  assert.deepEqual(events.map(([kind]) => kind), ["begin", "begin", "reply", "begin", "reply", "reply"]);
+  assert.deepEqual(events[2][1].ticket, events[1][1]);
+  assert.equal(events[2][1].outcome.rows, wire);
+  assert.equal(events[4][1].ticket.request, 2);
+  assert.deepEqual(events[5][1].ticket, events[0][1]);
+  assert.equal(events[5][1].ticket.source.generation, 1);
+  assert.equal(events[5][1].outcome.error, "late");
+});

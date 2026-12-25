@@ -1,6 +1,8 @@
 //! Read-only browser views (#90). The worker runs the same guarded statements
 //! as Query. Every lens and the inspector refer to the same returned nodes.
 
+pub mod source;
+
 use crate::explore::projection::{self, Property};
 use crate::geo;
 use crate::result::{Date, Graph, Value};
