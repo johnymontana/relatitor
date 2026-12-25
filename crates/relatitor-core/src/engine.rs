@@ -22,6 +22,7 @@ pub mod convert;
 mod embedded;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod generated;
+pub mod wasm_wire;
 #[cfg(target_arch = "wasm32")]
 pub use embedded::BrowserEngine;
 #[cfg(not(target_arch = "wasm32"))]

@@ -96,3 +96,24 @@ A saved copy reserves 32 MiB until the worker reports its actual size.
 A capacity error asks you to release a source and retry. These limits bound
 input and scheduling only. Decoded graphs and rendered results use additional
 memory. The engine's 30 s statement timeout still applies.
+
+## Published binding
+
+The worker adapter for named stores uses the Apache-2.0 npm package
+[@relate/relate-wasm 1.6.0](https://www.npmjs.com/package/@relate/relate-wasm/v/1.6.0).
+The lockfile pins the tarball integrity. The site bundles its JS, trap detector,
+storage snippet and Wasm under `dist/relate/`. File sessions do not import it.
+
+The binding consumes ordinary JSON. Use tagged INTEGER, FLOAT, BOOLEAN, STRING,
+NULL, LIST and MAP parameters. Construct other types in Cypher. The adapter
+rejects unsupported inputs. Rust reads the raw envelope before JS can round
+an ID. Column hints distinguish temporal values, UUIDs and paths. Nested
+values without a domain tag, such as a date inside a list, retain their wire
+representation (a string). Use a separate typed column to preserve that type.
+A missing or unrecognized plan is an error on Explain.
+
+A parse or read error and a 30 s timeout leave the session usable. A trap
+requires a fresh worker. Both worker paths reject results exceeding 8 MiB
+before transfer. For the published binding the raw envelope also has this
+limit. Neither the transfer budget nor the first 1,000 displayed rows limits
+the engine's allocations.

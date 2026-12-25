@@ -10,6 +10,7 @@ await rm(new URL("./dist/site", import.meta.url), { recursive: true, force: true
 const site = new URL("./dist/site/", import.meta.url);
 await mkdir(new URL("dist/", site), { recursive: true });
 for (const name of [
+  "response.js", "relate-reader.js",
   "index.html", "viewer.css", "viewer.js", "worker.js", "session.js", "pool.js",
   "dist/engine.js", "dist/engine_bg.wasm", "dist/viewer.js", "dist/viewer_bg.wasm",
 ]) {
@@ -27,4 +28,12 @@ for (const [source, name] of [
   ["crates/relatitor/web/node_modules/@neo4j-nvl/interaction-handlers/LICENSE.txt", "NVL-interaction-handlers-LICENSE.txt"],
 ]) {
   await copyFile(new URL("../" + source, import.meta.url), new URL(name, site));
+}
+
+// Keep the published binding local and off the snapshot path.
+const binding = new URL("dist/relate/", site);
+const snippet = "snippets/relate-wasm-790feba5c64d2149/js/";
+await mkdir(new URL(snippet, binding), { recursive: true });
+for (const name of ["relate.js", "relate_bg.wasm", "trap.js", snippet + "opfs.js"]) {
+  await copyFile(new URL("./node_modules/@relate/relate-wasm/" + name, import.meta.url), new URL(name, binding));
 }

@@ -9,6 +9,7 @@ import { installWorkerHarness, startSessions } from "./worker-harness.js";
 const content = new Map([
   ["/", ["worker-test.html", "text/html; charset=utf-8"]],
   ["/pool.js", ["pool.js", "text/javascript"]],
+  ["/response.js", ["response.js", "text/javascript"]],
   ["/worker.js", ["worker.js", "text/javascript"]],
   ["/session.js", ["session.js", "text/javascript"]],
   ["/dist/engine.js", ["dist/engine.js", "text/javascript"]],
@@ -19,6 +20,9 @@ const content = new Map([
 // requested. A database always reaches the page through the File API.
 const site = new Map([
   ...content,
+  ...["relate-reader.js", "dist/relate/relate.js", "dist/relate/trap.js",
+    "dist/relate/snippets/relate-wasm-790feba5c64d2149/js/opfs.js"].map(path => ["/" + path, [path, "text/javascript"]]),
+  ["/dist/relate/relate_bg.wasm", ["dist/relate/relate_bg.wasm", "application/wasm"]],
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/viewer.js", ["viewer.js", "text/javascript"]],
   ["/viewer.css", ["viewer.css", "text/css"]],
@@ -809,3 +813,89 @@ async function exerciseBackgroundClose(page, a, b) {
   assert.equal(await b.getAttribute("aria-pressed"), "true");
   assert.equal(await page.inputValue("#statement"), "CREATE (:Person)");
 }
+
+test("published Relate binding conforms to the worker result contract", async t => {
+  const { browser, url } = await start(t, true);
+  const page = await browser.newPage();
+  const loaded = [];
+  page.on("request", request => loaded.push(request.url()));
+  await page.goto(url);
+  const file = new Uint8Array(await readFile("../fixtures/out/browser-a.rl"));
+  const seed = await readFile("../fixtures/src/browser-a.cypher", "utf8");
+  const query = "MATCH path=(b:Book)-[r:SET_IN]->(p:Place) RETURN path,b,r,p,$i AS i, null AS n, " +
+    "[1.0, {x: true}] AS xs, date('2024-01-02') AS d, point({x:1,y:2}) AS pt ORDER BY p.name LIMIT 10";
+  const parameters = '{"i":{"type":"INTEGER","value":9007199254740993}}';
+  const snapshot = await page.evaluate(async ({ file, query, parameters }) => {
+    const { Session } = await import("./session.js");
+    const session = new Session();
+    try {
+      await session.open(new File([file], "books.rl"));
+      return await session.runWire(query, parameters);
+    } finally { session.close(); }
+  }, { file, query, parameters });
+  assert.equal(loaded.some(path => path.includes("/dist/relate/")), false);
+  const result = await page.evaluate(async input => {
+    async function probe({ origin, seed, query, parameters }) {
+      const core = await import(origin + "/dist/engine.js");
+      const binding = await import(origin + "/dist/relate/relate.js");
+      const { reader } = await import(origin + "/relate-reader.js");
+      await core.default();
+      await binding.default();
+      const db = new binding.RelateDb();
+      const created = JSON.parse(db.execute(seed));
+      if (created.error) throw new Error(created.error);
+      const owner = reader(db);
+      const check = action => {
+        try { action(); return "unexpected success"; } catch (e) { return String(e); }
+      };
+      const run = statement => owner.run(statement, "{}");
+      const count = () => JSON.parse(run("MATCH (n) RETURN count(n) AS total")).rows[0][0].value;
+      const before = count();
+      const failures = [
+        check(() => run("CREATE (:Book)")),
+        check(() => run("RETURN 1; CREATE (:Book)")),
+        check(() => run("RETURN +")),
+        check(() => reader(new binding.RelateDb(true, undefined, {safeMode: true})).run("MATCH (n) RETURN n", "{}")),
+        check(() => owner.run("RETURN $x", '{"x":{"type":"BYTES","value":"ff"}}')),
+        check(() => core.binding_result('{"columns":["a","a"],"columnTypes":["ANY","ANY"],"error":null}', false)),
+        check(() => core.binding_result('{"columns":[],"columnTypes":[],"error":null,"rows":[1]}', false)),
+      ];
+      const wire = owner.run(query, parameters);
+      const plan = JSON.parse(owner.explain(query, parameters)).plan.root.name;
+      const after = count();
+      const timer = reader({
+        setStatementTimeout(ms) { if (ms !== 30000) throw new Error("Bad timeout"); },
+        execute() { return '{"error":"TimedOut"}'; },
+      });
+      const trap = reader({
+        setStatementTimeout() {},
+        execute() { throw new WebAssembly.RuntimeError("unreachable"); },
+      });
+      failures.push(check(() => timer.run("RETURN 1", "{}")),
+        check(() => trap.run("RETURN 1", "{}")), check(() => trap.run("RETURN 1", "{}")));
+      owner.free();
+      return { before, after, wire, failures, plan };
+    }
+    const script = "onmessage = e => (" + probe.toString() +
+      ")(e.data).then(value => postMessage(value), err => postMessage({error:String(err)}))";
+    const url = URL.createObjectURL(new Blob([script], {type:"text/javascript"}));
+    const worker = new Worker(url);
+    try {
+      return await new Promise((resolve, reject) => {
+        worker.onmessage = e => e.data.error ? reject(Error(e.data.error)) : resolve(e.data);
+        worker.onerror = e => reject(Error(e.message));
+        worker.postMessage({origin: location.origin, ...input});
+      });
+    } finally { worker.terminate(); URL.revokeObjectURL(url); }
+  }, { seed, query, parameters });
+  assert.equal(result.before, 3);
+  assert.equal(result.after, 3);
+  assert.ok(result.plan);
+  assert.match(result.wire, /9007199254740993/);
+  for (const part of ["columns", "rows"]) {
+    assert.deepEqual(JSON.parse(result.wire)[part], JSON.parse(snapshot)[part]);
+  }
+  const errors = [/read access|read.only/i, /parse|syntax/i, /parse|syntax/i,
+    /safe mode/i, /Unsupported BYTES/, /Ambiguous/, /Malformed/, /timed out/, /trapped/, /stopped/];
+  errors.forEach((expected, i) => assert.match(result.failures[i], expected));
+});

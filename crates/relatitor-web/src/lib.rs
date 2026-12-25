@@ -45,3 +45,16 @@ impl Snapshot {
         serde_json::to_string(&plan).map_err(message)
     }
 }
+
+#[wasm_bindgen]
+pub fn binding_params(parameters: &str) -> Result<String, JsValue> {
+    let params = serde_json::from_str(parameters).map_err(message)?;
+    let plain = relatitor_core::engine::wasm_wire::parameters(params).map_err(message)?;
+    Ok(plain.to_string())
+}
+
+#[wasm_bindgen]
+pub fn binding_result(text: &str, explain: bool) -> Result<String, JsValue> {
+    let result = relatitor_core::engine::wasm_wire::result(text, explain).map_err(message)?;
+    serde_json::to_string(&result).map_err(message)
+}

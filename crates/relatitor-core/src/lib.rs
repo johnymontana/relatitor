@@ -93,3 +93,9 @@ pub mod settings;
 #[cfg(target_arch = "wasm32")]
 #[path = "catalog/model.rs"]
 pub mod catalog;
+
+#[cfg(target_arch = "wasm32")]
+pub mod query {
+    mod params;
+    pub use params::*;
+}
