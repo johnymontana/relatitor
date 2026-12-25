@@ -1,19 +1,20 @@
 // Native File, OPFS and textarea controls sit outside the graph. GPUI owns
 // each rectangle. The same unmodified NVL bundle runs on desktop and web.
 import init from "./dist/viewer.js";
-import { Session, SnapshotReads } from "./session.js";
+import { SnapshotPool } from "./pool.js";
+import { SnapshotReads } from "./session.js";
 
 const element = id => document.getElementById(id);
-const session = new Session();
+const pool = new SnapshotPool();
+let session;
 let busy = false;
 let reads;
-let generation = 0;
 let emit;
 let statements;
 
 async function copies() {
   try {
-    const names = await session.list();
+    const names = await pool.list();
     element("saved").replaceChildren(...names.map(name => new Option(name, name)));
     element("saved").hidden = element("reopen").hidden = !names.length;
   } catch {
@@ -38,12 +39,15 @@ async function job(message, task) {
   }
 }
 
-function open(read) {
+function open(input) {
   return job("Opening a read-only snapshot…", async () => {
-    const info = await read();
+    const pending = pool.open(input);
+    const info = await pending.ready;
     // The worker leaves the previous session in place on a failed open.
     // A successful open always retires old results, even if sampling fails.
-    reads = new SnapshotReads({ id: 1, generation: ++generation }, emit);
+    session?.close();
+    session = pending;
+    reads = new SnapshotReads(session.source, emit);
     emit("open", JSON.stringify({ source: reads.source, body: info }));
     element("statement").value = statements.sample;
     element("keep").hidden = info.stored;
@@ -59,15 +63,15 @@ function listen() {
   element("drop").addEventListener("drop", event => {
     event.preventDefault();
     const file = event.dataTransfer.files[0];
-    if (file) open(() => session.open(file));
+    if (file) open(file);
   });
   element("choose").onclick = () => element("file").click();
   element("file").onchange = event => {
     const file = event.target.files[0];
     event.target.value = "";
-    if (file) open(() => session.open(file));
+    if (file) open(file);
   };
-  element("reopen").onclick = () => open(() => session.openStored(element("saved").value));
+  element("reopen").onclick = () => open(element("saved").value);
   element("keep").onclick = () => job("Saving a local copy…", async () => {
     const name = await session.keep();
     element("keep").hidden = true;
@@ -92,7 +96,7 @@ function listen() {
       element(id).addEventListener(type, event => event.stopPropagation());
     }
   }
-  addEventListener("pagehide", event => { if (!event.persisted) session.close(); });
+  addEventListener("pagehide", event => { if (!event.persisted) pool.close(); });
 }
 
 // Rust callbacks are asynchronous to avoid re-entering GPUI while painting.

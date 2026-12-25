@@ -7,6 +7,7 @@ import { chromium } from "playwright-core";
 
 const content = new Map([
   ["/", ["worker-test.html", "text/html; charset=utf-8"]],
+  ["/pool.js", ["pool.js", "text/javascript"]],
   ["/worker.js", ["worker.js", "text/javascript"]],
   ["/session.js", ["session.js", "text/javascript"]],
   ["/dist/engine.js", ["dist/engine.js", "text/javascript"]],
