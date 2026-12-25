@@ -1,6 +1,6 @@
 # Relatitor in a browser
 
-The read-only viewer (#90) uses GPUI on the page and Relate in a dedicated worker (#89). It loads JSON `.rl` snapshots up to 32 MiB. Files stay on the device. The viewer has no account, API key entry or model calls. Use desktop to convert other formats or to edit a store.
+The read-only viewer (#90) uses GPUI on the page and Relate in a dedicated worker (#89). It opens multiple JSON `.rl` snapshots up to 32 MiB each within the [worker limits](#worker-ownership-and-limits). Files stay on the device. The viewer has no account, API key entry or model calls. Use desktop to convert other formats or to edit a store.
 
 ![In Chrome, the browser viewer links Kim Stanley Robinson to three books and eight places. Five SET_IN arrows leave Red Mars.](../docs/screenshots/browser-query.png)
 
@@ -14,6 +14,27 @@ RETURN a, w, b, s, p LIMIT 25
 To try the viewer without the archive, build the fixtures below and drop `fixtures/out/browser.rl` into the page. For your own data, use **Operate → Back up and convert** on the desktop. Choose a new `.rl` file and JSON, then check that the copy fits the 32 MiB limit. Fleet, editing and model features require the desktop app.
 
 For [multi-agent review](../docs/tour.md#fleet-in-the-source-build), use the desktop source build. If you convert a saved composition to a JSON snapshot, you can query its stored `rt_sources`, `rt_status` and `rt_conflicts` properties in the viewer. The conflict list, field evidence and links to the original databases belong to the desktop workflow.
+
+## Switch between databases
+
+Choose or drop several files at once. Each gets a letter, even if two filenames match.
+Select a database in the strip or focus its button and use Left, Right, Home or End.
+Use Delete on that button or choose × to close it. A failed open has its own reason
+and Retry button. Close a database to free a slot, then retry the waiting file.
+
+Try `browser-a.rl` and `browser-b.rl` from the generated fixtures.
+In **Query**, enter the following statement and put
+`{"id":{"type":"INTEGER","value":2}}` in **Typed parameters**.
+
+```cypher
+MATCH (p:Place) WHERE id(p) = $id RETURN p LIMIT 1
+```
+
+Run it separately in each database. The inspector shows Earth in A and Mars (Planet)
+in B. Switch back to restore the editor draft, parameters, last successful result,
+lens and graph selection. A query can finish while you inspect another database.
+Closing a database releases its worker and discards these session details.
+Only **Keep a copy in this browser** persists a dropped file.
 
 ## Build and run
 

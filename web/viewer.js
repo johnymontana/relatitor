@@ -1,16 +1,18 @@
-// Native File, OPFS and textarea controls sit outside the graph. GPUI owns
-// each rectangle. The same unmodified NVL bundle runs on desktop and web.
+// GPUI owns the workspace and its layout. A native control strip owns the
+// File references, per-source editor drafts and the lifetime of each DOM host.
 import init from "./dist/viewer.js";
 import { SnapshotPool } from "./pool.js";
 import { SnapshotReads } from "./session.js";
 
 const element = id => document.getElementById(id);
 const pool = new SnapshotPool();
-let session;
-let busy = false;
-let reads;
+const entries = [];
+let active;
+let preferred;
 let emit;
 let statements;
+let theme;
+let serial = 0;
 
 async function copies() {
   try {
@@ -18,115 +20,264 @@ async function copies() {
     element("saved").replaceChildren(...names.map(name => new Option(name, name)));
     element("saved").hidden = element("reopen").hidden = !names.length;
   } catch {
-    // OPFS may be disabled. File drops and queries remain available.
     element("saved").hidden = element("reopen").hidden = true;
   }
 }
 
-async function job(message, task) {
-  if (busy || !emit) return;
-  busy = true;
-  const controls = document.querySelectorAll("#files button, #files select, #query button, #statement");
-  controls.forEach(control => control.disabled = true);
-  emit("notice", message);
+function notify(entry, body) {
+  if (entries.includes(entry)) emit("notice", JSON.stringify({ source: entry.session.source, body }));
+}
+
+function controls() {
+  element("keep").hidden = !active || active.stored;
+  element("keep").disabled = !!active?.busy;
+  for (const id of ["run", "statement", "parameters"]) element(id).disabled = !active || active.busy;
+}
+
+async function job(entry, message, task) {
+  if (!entry || entry.busy) return;
+  entry.busy = true;
+  entry.status.textContent = message;
+  controls();
+  notify(entry, message);
   try {
     await task();
   } catch (error) {
-    emit("notice", error.message);
+    notify(entry, error.message);
   } finally {
-    controls.forEach(control => control.disabled = false);
-    busy = false;
+    entry.status.textContent = "";
+    entry.busy = false;
+    controls();
   }
 }
 
-function open(input) {
-  return job("Opening a read-only snapshot…", async () => {
-    const pending = pool.open(input);
-    const info = await pending.ready;
-    // The worker leaves the previous session in place on a failed open.
-    // A successful open always retires old results, even if sampling fails.
-    session?.close();
-    session = pending;
-    reads = new SnapshotReads(session.source, emit);
-    emit("open", JSON.stringify({ source: reads.source, body: info }));
-    element("statement").value = statements.sample;
-    element("keep").hidden = info.stored;
-    const run = reads.beginRun();
-    for (const [key, statement] of Object.entries(statements)) {
-      if (!await run(key, () => session.runWire(statement))) break;
+// NVL owns document-level listeners and a global bridge. Give each visited
+// database its own same-origin document. Removing the frame drops them all.
+function surface(entry) {
+  const frame = document.createElement("iframe");
+  frame.title = "Graph for " + entry.label;
+  element("viz").append(frame);
+  const host = frame.contentWindow;
+  const doc = frame.contentDocument;
+  doc.body.style.cssText = "margin:0;overflow:hidden;font:14px system-ui";
+  const canvas = doc.createElement("div");
+  canvas.id = "viz";
+  canvas.style.cssText = "width:100vw;height:100vh";
+  doc.body.append(canvas);
+  host.__RELATITOR = { theme };
+  host.ipc = { postMessage: text => window.viewer.receive(entry, text) };
+  host.addEventListener("drop", drop);
+  const script = doc.createElement("script");
+  script.src = new URL("./dist/nvl-bundle.js", import.meta.url).href;
+  script.onerror = () => notify(entry, "The graph bundle could not load. Reopen this file.");
+  doc.head.append(script);
+  return frame;
+}
+
+function activate(entry, focus = false) {
+  if (focus) preferred = null;
+  if (entry !== active) {
+    if (active) {
+      active.statement = element("statement").value;
+      active.parameters = element("parameters").value;
+      active.frame.hidden = true;
+      active.button.setAttribute("aria-pressed", "false");
     }
-  });
+    active = entry;
+    element("statement").value = entry.statement;
+    element("parameters").value = entry.parameters;
+    entry.button.setAttribute("aria-pressed", "true");
+    emit("activate", JSON.stringify(entry.session.source));
+    entry.frame ??= surface(entry);
+    entry.frame.hidden = false;
+    if (entry.ready) {
+      window.viewer.receive(entry, entry.ready);
+      entry.ready = null;
+    }
+    controls();
+  }
+  if (focus) entry.button.focus();
+  entry.button.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
+function close(entry) {
+  const index = entries.indexOf(entry);
+  if (index < 0) return;
+  entries.splice(index, 1);
+  entry.item.remove();
+  entry.frame?.remove();
+  entry.session?.close();
+  if (entry.opened) emit("close", JSON.stringify(entry.session.source));
+  if (entry === active) {
+    active = null;
+    const neighbor = entries.slice(index).find(e => e.opened) ?? entries.slice(0, index).findLast(e => e.opened);
+    if (neighbor) activate(neighbor, true);
+    else {
+      element("statement").value = element("parameters").value = "";
+      element("choose").focus();
+    }
+  } else {
+    (active?.button ?? element("choose")).focus();
+  }
+  controls();
+  if (!entries.length) emit("files", "false");
+}
+
+async function open(entry, batch, index) {
+  entry.button.disabled = true;
+  entry.button.textContent = entry.label;
+  entry.status.textContent = "Opening…";
+  try {
+    const session = pool.open(entry.input);
+    entry.session = session;
+    const info = await session.ready;
+    if (!entries.includes(entry)) return;
+    entry.opened = true;
+    entry.stored = info.stored;
+    entry.button.disabled = false;
+    entry.button.setAttribute("aria-pressed", "false");
+    entry.button.onclick = () => activate(entry, true);
+    entry.reads = new SnapshotReads(session.source, emit);
+    emit("open", JSON.stringify({ source: session.source, body: info }));
+    if (!active || (batch === preferred && index < batch.selected)) {
+      batch.selected = index;
+      activate(entry);
+    }
+    await job(entry, "Reading overview…", async () => {
+      const run = entry.reads.beginRun();
+      for (const [key, statement] of Object.entries(statements)) {
+        if (!await run(key, () => session.runWire(statement))) break;
+      }
+    });
+  } catch (error) {
+    if (!entries.includes(entry)) return;
+    entry.button.disabled = false;
+    entry.button.textContent = "Retry " + entry.label;
+    entry.status.textContent = error.message;
+    entry.button.onclick = () => {
+      preferred = { selected: Infinity };
+      open(entry, preferred, 0);
+    };
+  }
+}
+
+function add(inputs) {
+  const batch = { selected: Infinity };
+  preferred = batch;
+  for (const [index, input] of Array.from(inputs).entries()) {
+    const name = typeof input === "string" ? input : input.name;
+    const number = serial++;
+    const label = (number < 26 ? String.fromCharCode(65 + number) : String(number + 1)) + " · " + name;
+    const item = document.createElement("div");
+    item.className = "source";
+    const button = document.createElement("button");
+    button.title = label;
+    const status = document.createElement("span");
+    status.setAttribute("role", "status");
+    const remove = document.createElement("button");
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "Close " + label);
+    const entry = { input, label, item, button, status, statement: statements.sample, parameters: "" };
+    remove.onclick = () => close(entry);
+    item.append(button, status, remove);
+    element("sources").append(item);
+    entries.push(entry);
+    if (entries.length === 1) emit("files", "true");
+    open(entry, batch, index);
+  }
+}
+
+function drop(event) {
+  event.preventDefault();
+  add(event.dataTransfer.files);
 }
 
 function listen() {
   addEventListener("dragover", event => event.preventDefault());
-  element("drop").addEventListener("drop", event => {
-    event.preventDefault();
-    const file = event.dataTransfer.files[0];
-    if (file) open(file);
-  });
+  element("drop").addEventListener("drop", drop);
   element("choose").onclick = () => element("file").click();
   element("file").onchange = event => {
-    const file = event.target.files[0];
+    add(event.target.files);
     event.target.value = "";
-    if (file) open(file);
   };
-  element("reopen").onclick = () => open(element("saved").value);
-  element("keep").onclick = () => job("Saving a local copy…", async () => {
-    const name = await session.keep();
-    element("keep").hidden = true;
-    await copies();
-    emit("notice", "Saved " + name + " in this browser.");
-  });
+  element("reopen").onclick = () => add([element("saved").value]);
+  element("keep").onclick = () => {
+    const entry = active;
+    job(entry, "Saving a local copy…", async () => {
+      const name = await entry.session.keep();
+      entry.stored = true;
+      notify(entry, "Saved " + name + " in this browser.");
+      await copies();
+    });
+  };
   element("query").onsubmit = event => {
     event.preventDefault();
+    const entry = active;
     const text = element("statement").value;
-    job("Running with a 30 s timeout…", () => reads.beginRun()("query", () => session.runWire(text)));
+    const params = element("parameters").value.trim() || "{}";
+    job(entry, "Running with a 30 s timeout…", () =>
+      entry.reads.beginRun()("query", () => entry.session.runWire(text, params)));
   };
-  element("statement").onkeydown = event => {
+  element("query").onkeydown = event => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       element("query").requestSubmit();
     }
   };
-  // Native text editing and browser file controls keep their keys. There
-  // are no page-wide plain-key bindings.
-  for (const id of ["files", "query"]) {
+  element("sources").onkeydown = event => {
+    const open = entries.filter(e => e.opened);
+    const i = open.findIndex(e => e.button === event.target);
+    if (i < 0) return;
+    const next = { ArrowRight: (i + 1) % open.length, ArrowLeft: (i + open.length - 1) % open.length,
+      Home: 0, End: open.length - 1 }[event.key];
+    if (next !== undefined) {
+      event.preventDefault();
+      activate(open[next], true);
+    } else if (event.key === "Delete") {
+      event.preventDefault();
+      close(open[i]);
+    }
+  };
+  for (const id of ["files", "sources", "query"]) {
     for (const type of ["keydown", "keyup", "paste", "copy", "cut"]) {
       element(id).addEventListener(type, event => event.stopPropagation());
     }
   }
-  addEventListener("pagehide", event => { if (!event.persisted) pool.close(); });
+  addEventListener("pagehide", event => {
+    if (!event.persisted) pool.close();
+  });
 }
 
-// Rust callbacks are asynchronous to avoid re-entering GPUI while painting.
 window.viewer = {
   mount(callback, config) {
     emit = (kind, text) => queueMicrotask(() => callback(kind, text));
     const options = JSON.parse(config);
     statements = options.statements;
+    theme = options.theme;
     for (const [name, colour] of Object.entries(options.roles)) {
       document.documentElement.style.setProperty(name, colour);
     }
     element("loading").remove();
     listen();
     copies();
-    window.__RELATITOR = { theme: options.theme };
-    window.ipc = { postMessage(text) {
-      const body = JSON.parse(text);
-      if (body.t === "ready") emit("ready", text);
-      else if (reads) emit("bridge", JSON.stringify({ source: reads.source, body }));
-    } };
-    const script = document.createElement("script");
-    script.src = "./dist/nvl-bundle.js";
-    script.onerror = () => emit("notice", "The graph bundle could not load. Reload this page.");
-    document.head.append(script);
   },
-  send(json) {
+  receive(entry, text) {
+    if (!entries.includes(entry)) return;
+    const body = JSON.parse(text);
+    if (entry !== active) {
+      if (body.t === "ready") entry.ready = text;
+      return;
+    }
+    emit("bridge", JSON.stringify({ source: entry.session.source, body }));
+  },
+  send(source, json) {
+    const { id, generation } = JSON.parse(source);
+    const entry = entries.find(e => e.session?.source.id === id && e.session.source.generation === generation);
+    if (!entry?.frame) return;
     try {
-      window.nvlBridge.receive(JSON.parse(json));
+      entry.frame.contentWindow.nvlBridge.receive(JSON.parse(json));
     } catch (error) {
-      emit("notice", "Graph error. " + error.message);
+      notify(entry, "Graph error. " + error.message);
     }
   },
   place(id, left, top, width, height) {

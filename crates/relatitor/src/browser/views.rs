@@ -47,6 +47,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let t = &self.theme;
+        let owner = self.db.source;
         div()
             .id(title)
             .flex_none()
@@ -58,8 +59,10 @@ impl Viewer {
             .cursor_pointer()
             .child(title)
             .on_click(cx.listener(move |view, _, _, cx| {
-                click(view);
-                cx.notify();
+                if owner == view.db.source {
+                    click(view);
+                    cx.notify();
+                }
             }))
     }
 
@@ -277,6 +280,17 @@ impl Render for Viewer {
             );
         }
         root = root.child(top.child(div().flex_1().h_full().child(slot("files"))));
+        if self.has_files {
+            root = root.child(
+                div()
+                    .flex_none()
+                    .h(px(42.))
+                    .bg(t.raised)
+                    .child(slot("sources")),
+            );
+        } else {
+            place("sources", 0., 0., 0., 0.);
+        }
         let data = self.data();
         if data.is_none_or(|d| d.lens != Lens::Graph) {
             place("viz", 0., 0., 0., 0.);
@@ -317,12 +331,12 @@ impl Render for Viewer {
         } else {
             root=root.child(div().flex().flex_col().items_center().justify_center().flex_1().gap(px(12.))
                 .child(CAPTION.text("Read-only viewer"))
-                .child(HEADING.text("Drop a .rl file here"))
-                .child("Choose a Relate JSON snapshot up to 32 MiB, or open a saved browser copy.")
+                .child(HEADING.text("Drop .rl files here"))
+                .child("Choose Relate JSON snapshots up to 32 MiB each, or open a saved browser copy.")
                 .child(SMALL.apply(div()).text_color(t.muted).child("Your file stays on this device. Only Keep a copy saves it in browser storage.")));
         }
-        let status = if !self.notice.is_empty() {
-            self.notice.clone()
+        let status = if !self.db.notice.is_empty() {
+            self.db.notice.clone()
         } else if let Some(d) = data {
             format!(
                 "{} · {} of {} rows · {} nodes in view · {} selected · Safe mode · 30 s timeout · Show first 1,000 rows",
@@ -335,7 +349,13 @@ impl Render for Viewer {
         } else {
             "Local browser session · No API keys or uploads".into()
         };
-        announce(&status);
+        if let Some(node) =
+            data.and_then(|d| d.inspected.nodes.first().and_then(|id| d.model.node(id)))
+        {
+            announce(&format!("{status} · {}", short(&node.caption, 80)));
+        } else {
+            announce(&status);
+        }
         root.child(
             SMALL
                 .apply(div())
