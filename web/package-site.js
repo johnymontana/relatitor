@@ -10,6 +10,7 @@ await rm(new URL("./dist/site", import.meta.url), { recursive: true, force: true
 const site = new URL("./dist/site/", import.meta.url);
 await mkdir(new URL("dist/", site), { recursive: true });
 for (const name of [
+  "storage.js",
   "response.js", "relate-reader.js",
   "index.html", "viewer.css", "viewer.js", "worker.js", "session.js", "pool.js",
   "dist/engine.js", "dist/engine_bg.wasm", "dist/viewer.js", "dist/viewer_bg.wasm",
@@ -34,6 +35,8 @@ for (const [source, name] of [
 const binding = new URL("dist/relate/", site);
 const snippet = "snippets/relate-wasm-790feba5c64d2149/js/";
 await mkdir(new URL(snippet, binding), { recursive: true });
-for (const name of ["relate.js", "relate_bg.wasm", "trap.js", snippet + "opfs.js"]) {
+for (const name of ["relate.js", "relate_bg.wasm", "trap.js"]) {
   await copyFile(new URL("./node_modules/@relate/relate-wasm/" + name, import.meta.url), new URL(name, binding));
 }
+// Upstream prepareOpfs always passes create:true. Ship our non-creating imports.
+await copyFile(new URL("./readonly-opfs.js", import.meta.url), new URL(snippet + "opfs.js", binding));

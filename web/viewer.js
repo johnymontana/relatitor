@@ -15,11 +15,14 @@ let theme;
 let serial = 0;
 let pendingSize;
 
+let candidates = [];
 async function copies() {
   try {
-    const names = await pool.list();
-    element("saved").replaceChildren(...names.map(name => new Option(name, name)));
-    element("saved").hidden = element("reopen").hidden = !names.length;
+    candidates = await pool.discover();
+    element("saved").replaceChildren(...candidates.map(({ name, kind, error }, i) =>
+      new Option((kind === "opfs" ? "OPFS · " : "Copy · ") + name + (error ? " (unavailable)" : ""), String(i))));
+    element("saved").hidden = element("reopen").hidden = !candidates.length;
+    element("reopen").textContent = candidates.some(c => c.kind === "opfs") ? "Open stored" : "Open copy";
   } catch {
     element("saved").hidden = element("reopen").hidden = true;
   }
@@ -201,7 +204,7 @@ function listen() {
     add(event.target.files);
     event.target.value = "";
   };
-  element("reopen").onclick = () => add([element("saved").value]);
+  element("reopen").onclick = () => add([candidates[element("saved").selectedIndex]]);
   element("keep").onclick = () => {
     const entry = active;
     job(entry, "Saving a local copy…", async () => {

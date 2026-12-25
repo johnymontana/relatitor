@@ -31,6 +31,8 @@ export class Session {
   }
 
   open(file) { return this.#send("drop", { file }); }
+  discover() { return this.#send("discover"); }
+  openCandidate(candidate) { return this.#send("candidate", { candidate }); }
   list() { return this.#send("list"); }
   openStored(name) { return this.#send("stored", { name }); }
   keep() { return this.#send("keep"); }

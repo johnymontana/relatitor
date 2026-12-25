@@ -8,10 +8,18 @@ const limits = Object.freeze({
   safeMode: true, expressionMemoryLimit: 16 << 20, logicalGraphSizeLimit: 128 << 20,
 });
 
-export async function openReader(uri) {
+import { select, release } from "./dist/relate/snippets/relate-wasm-790feba5c64d2149/js/opfs.js";
+
+export async function openReader(candidate) {
   await init();
-  const db = await RelateDb.open(uri, true, undefined, limits);
-  return reader(db);
+  select(candidate);
+  try {
+    return reader(await RelateDb.open("opfs://" + candidate.name, true, undefined, limits));
+  } catch (error) {
+    release();
+    if (isWasmTrap(error)) throw new WebAssembly.RuntimeError("Relate open trapped.");
+    throw error;
+  }
 }
 
 // Takes ownership. Only the two read operations and disposal cross this boundary.

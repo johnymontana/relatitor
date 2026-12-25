@@ -1,6 +1,7 @@
 // The only owner of the WASM session, original bytes and OPFS handles (#89).
 import init, { Snapshot } from "./dist/engine.js";
 
+import { discover, verify, storage } from "./storage.js";
 import { bounded } from "./response.js";
 
 let current;
@@ -21,10 +22,7 @@ function checkName(name) {
 }
 
 async function directory(create = false) {
-  if (!navigator.storage?.getDirectory) {
-    throw new Error("Browser storage is unavailable. Use HTTPS or localhost, or drop a file.");
-  }
-  const root = await navigator.storage.getDirectory();
+  const root = await storage();
   return root.getDirectoryHandle("relatitor", { create });
 }
 
@@ -43,11 +41,12 @@ async function listStores() {
   return names.sort();
 }
 
-async function readStore(name) {
+async function readStore(name, candidate) {
   checkName(name);
-  const handle = await (await directory()).getFileHandle(name);
+  const handle = candidate ? await verify(candidate) : await (await directory()).getFileHandle(name);
   const input = await handle.createSyncAccessHandle();
   try {
+    if (candidate) await verify(candidate);
     const size = input.getSize();
     checkSize(size);
     const bytes = new Uint8Array(size);
@@ -104,9 +103,19 @@ function typed(key, value, context) {
   return value;
 }
 
-async function dispatch({ action, file, name, statement, params, parameters }) {
+async function dispatch({ action, file, name, statement, params, parameters, candidate }) {
+  if (action === "discover") return discover();
   if (action === "list") return listStores();
   await (ready ??= init());
+  if (action === "candidate") {
+    if (candidate.kind === "copy") return open(candidate.name, await readStore(candidate.name, candidate), true);
+    if (current) throw new Error("Open an OPFS database in a fresh worker.");
+    await verify(candidate);
+    const { openReader } = await import("./relate-reader.js");
+    const session = await openReader(candidate);
+    current = { name: candidate.name, session };
+    return { name: candidate.name, version: Snapshot.version(), size: 0, stored: true };
+  }
   if (action === "drop") {
     checkName(file?.name);
     checkSize(file.size);
@@ -134,6 +143,7 @@ self.onmessage = ({ data }) => {
     } catch (error) {
       const fatal = error instanceof WebAssembly.RuntimeError;
       let message = error.message ?? String(error);
+      if (error.name === "NotFoundError") message = "Storage entry missing. Refresh Fleet and select again.";
       if (fatal) message = "The WebAssembly session stopped. Reload and try a smaller store or query.";
       if (error.name === "QuotaExceededError") message = "Not enough space in browser storage.";
       self.postMessage({ id: data.id, error: message, fatal });
