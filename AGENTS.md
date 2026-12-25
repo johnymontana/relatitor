@@ -4,7 +4,7 @@ Guidance for coding agents, and for people, working in this repository.
 
 ## What this is
 
-Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. The desktop app opens several databases, lets you explore, query and edit one at a time, and manages recent and watched databases as a fleet. The browser viewer opens a local JSON snapshot read-only.
+Relatitor is a Rust and GPUI workbench for [Relate](https://relatedb.ai), an embedded openCypher graph database. The desktop app opens several databases, lets you explore, query and edit one at a time, and manages recent and watched databases as a fleet. The browser viewer opens multiple local JSON snapshots read-only.
 
 ## Where things stand
 
@@ -191,7 +191,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - **macOS.** The desktop app has had hands-on checks with the graph in WKWebView.
 - **Windows.** The app builds and passes tests in CI. Running the WebView2 child window interactively remains unverified (#37).
 - **Linux.** WebKitGTK on X11 or XWayland. The experimental tarball has automated graph checks. A hands-on input pass is outstanding (#75). See [Linux](docs/linux.md).
-- **Web.** The [browser viewer](web/README.md) uses GPUI and the NVL page with Relate in a worker (#89, #90). Chrome has been tested with local JSON `.rl` snapshots. The input limit is 32 MiB. Explore covers the overview sample or the last query's nodes. There is no model access, editing or Fleet.
+- **Web.** The [browser viewer](web/README.md) uses GPUI and the NVL page with Relate in a worker (#89, #90). Chrome has been tested with local JSON `.rl` snapshots. Each snapshot has its own worker, editor and graph (#755–#757). The input limit is 32 MiB per file and 64 MiB across resident snapshots. Explore covers the overview sample or the last query's nodes. There is no model access, editing or Fleet.
 
 The macOS graph self-test covers copy, cut, paste, select all, undo and redo in page and GPUI fields using a private clipboard (#120). The external keyboard pass remains in the #119 checklist. See “Not yet confirmed” in `docs/architecture.md`.
 

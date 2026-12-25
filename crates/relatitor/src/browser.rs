@@ -21,7 +21,7 @@ use relatitor_core::graph::bridge::{Popup, Target};
 use relatitor_core::graph::{GraphModel, Selection};
 use relatitor_core::result::{Graph, ResultSet, Value};
 use relatitor_core::shell::{DatabaseTab as Tab, Viewport, Viewports};
-use relatitor_core::viewer::source::{Operation, Reads, Routed, Source};
+use relatitor_core::viewer::source::{Operation, Reads, Reply, Request, Routed, Source};
 use relatitor_core::viewer::{self, Dot, Lenses};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -33,7 +33,7 @@ extern "C" {
     #[wasm_bindgen(js_namespace = viewer)]
     fn mount(callback: &Closure<dyn FnMut(String, String)>, config: &str);
     #[wasm_bindgen(js_namespace = viewer)]
-    fn send(json: &str);
+    fn send(source: &str, json: &str);
     #[wasm_bindgen(js_namespace = viewer)]
     fn place(id: &str, left: f32, top: f32, width: f32, height: f32);
     #[wasm_bindgen(js_namespace = viewer)]
@@ -106,6 +106,9 @@ impl Data {
 
 #[derive(Default)]
 struct Database {
+    notice: String,
+    ready: bool,
+    needs_snapshot: bool,
     source: Option<Source>,
     reads: Option<Reads>,
     store: Option<Store>,
@@ -120,8 +123,8 @@ struct Database {
 struct Viewer {
     theme: Theme,
     db: Database,
-    notice: String,
-    ready: bool,
+    parked: BTreeMap<Source, Database>,
+    has_files: bool,
     request: u64,
     next_popup: u32,
     popup: Option<(Popup, Option<Target>)>,
@@ -153,7 +156,7 @@ impl Viewer {
                         Ok(false) => return,
                         Ok(true) => {}
                         Err(error) => {
-                            view.notice = format!("Cannot read the browser response. {error}")
+                            view.db.notice = format!("Cannot read the browser response. {error}")
                         }
                     }
                     cx.notify();
@@ -165,8 +168,8 @@ impl Viewer {
         Self {
             theme,
             db: Database::default(),
-            notice: String::new(),
-            ready: false,
+            parked: BTreeMap::new(),
+            has_files: false,
             request: 0,
             next_popup: 0,
             popup: None,
@@ -200,10 +203,16 @@ impl Viewer {
         }
     }
 
+    fn send(&self, json: &str) {
+        if let Some(source) = self.db.source {
+            send(&serde_json::to_string(&source).expect("source"), json);
+        }
+    }
+
     fn command(&self, body: ToPage) {
-        if self.ready && !body.is_debug_only() {
+        if self.db.ready && !body.is_debug_only() {
             let command = Command { req_id: None, body };
-            send(&serde_json::to_string(&command).expect("typed graph command"));
+            self.send(&serde_json::to_string(&command).expect("typed graph command"));
         }
     }
 
@@ -215,15 +224,17 @@ impl Viewer {
 
     fn show(&mut self) {
         self.dismiss();
-        if !self.ready {
+        if !self.db.ready {
             return;
         }
         // A not-yet-ready page gets the latest complete snapshot at Ready,
         // including any selection or user-pinned positions.
-        let Some(data) = self.data().filter(|d| d.lens == Lens::Graph) else {
+        if self.data().is_none_or(|d| d.lens != Lens::Graph) {
             return;
-        };
+        }
         let tab = self.db.tab;
+        self.db.needs_snapshot = false;
+        let data = self.data().expect("visible graph");
         let (viewport, positions) = self
             .db
             .viewports
@@ -239,7 +250,7 @@ impl Viewer {
             req_id: Some(self.request),
             body,
         };
-        send(&serde_json::to_string(&command).expect("typed graph snapshot"));
+        self.send(&serde_json::to_string(&command).expect("typed graph snapshot"));
         if let Some(Viewport { zoom, pan_x, pan_y }) = viewport {
             self.command(ToPage::SetViewport { zoom, pan_x, pan_y });
         }
@@ -267,7 +278,7 @@ impl Viewer {
     }
 
     fn switch(&mut self, tab: Tab) {
-        self.notice.clear();
+        self.db.notice.clear();
         self.db.tab = tab;
         if tab == Tab::Overview {
             if let Some(data) = self.data_mut()
@@ -285,7 +296,7 @@ impl Viewer {
     }
 
     fn lens(&mut self, lens: Lens) {
-        self.notice.clear();
+        self.db.notice.clear();
         if let Some(data) = self.data_mut() {
             if lens == Lens::Vectors && data.plot.is_none() {
                 data.plot = Some(data.lenses.project(&data.graph));
@@ -303,39 +314,94 @@ impl Viewer {
         }
     }
 
+    fn database(&mut self, source: Source) -> Option<&mut Database> {
+        if self.db.source == Some(source) {
+            Some(&mut self.db)
+        } else {
+            self.parked.get_mut(&source)
+        }
+    }
+
     fn receive(&mut self, kind: &str, payload: &str) -> Result<bool, Box<dyn std::error::Error>> {
         match kind {
+            "files" => self.has_files = serde_json::from_str(payload)?,
             "open" => {
                 let open: Routed<Store> = serde_json::from_str(payload)?;
-                self.dismiss();
-                self.db = Database {
-                    store: Some(open.body),
-                    source: Some(open.source),
-                    reads: Some(Reads::new(open.source)),
-                    ..Database::default()
-                };
-                self.command(GraphModel::new().snapshot());
+                if self.db.source != Some(open.source) {
+                    self.parked.entry(open.source).or_insert_with(|| Database {
+                        store: Some(open.body),
+                        source: Some(open.source),
+                        reads: Some(Reads::new(open.source)),
+                        ..Database::default()
+                    });
+                }
+                return Ok(false);
             }
-            "notice" => self.notice = payload.into(),
+            "activate" => {
+                let source = serde_json::from_str::<Source>(payload)?;
+                let Some(next) = self.parked.remove(&source) else {
+                    return Ok(false);
+                };
+                self.dismiss();
+                let previous = std::mem::replace(&mut self.db, next);
+                if let Some(key) = previous.source {
+                    self.parked.insert(key, previous);
+                }
+                // A visited surface retains its live camera, including any
+                // pan still waiting for a debounced viewport report.
+                if self.db.needs_snapshot {
+                    self.show();
+                }
+            }
+            "close" => {
+                let source: Source = serde_json::from_str(payload)?;
+                if self.db.source == Some(source) {
+                    self.dismiss();
+                    self.db = Database::default();
+                } else {
+                    self.parked.remove(&source);
+                    return Ok(false);
+                }
+            }
+            "notice" => {
+                let message: Routed<String> = serde_json::from_str(payload)?;
+                if let Some(db) = self.database(message.source) {
+                    db.notice = message.body;
+                }
+                return Ok(self.db.source == Some(message.source));
+            }
             "begin" => {
-                let ticket = serde_json::from_str(payload)?;
-                if let Some(reads) = &mut self.db.reads {
+                let ticket: Request = serde_json::from_str(payload)?;
+                if let Some(reads) = self
+                    .database(ticket.source)
+                    .and_then(|db| db.reads.as_mut())
+                {
                     reads.begin(ticket);
                 }
                 return Ok(false);
             }
             "reply" => {
-                let Some(reads) = &mut self.db.reads else {
+                let reply: Reply = serde_json::from_str(payload)?;
+                let active = self.db.source == Some(reply.ticket.source);
+                let Some(db) = self.database(reply.ticket.source) else {
                     return Ok(false);
                 };
-                let Some(done) = reads.finish(serde_json::from_str(payload)?)? else {
+                let Some(reads) = &mut db.reads else {
                     return Ok(false);
+                };
+                let done = match reads.finish(reply) {
+                    Ok(Some(done)) => done,
+                    Ok(None) => return Ok(false),
+                    Err(error) => {
+                        db.notice = format!("Cannot read the browser response. {error}");
+                        return Ok(active);
+                    }
                 };
                 let result = match done.result {
                     Ok(rows) => rows,
                     Err(message) => {
-                        self.notice = message;
-                        return Ok(true);
+                        db.notice = message;
+                        return Ok(active);
                     }
                 };
                 match done.ticket.operation {
@@ -344,26 +410,30 @@ impl Viewer {
                             result.rows.first().and_then(|row| row.first())
                         {
                             if op == Operation::Nodes {
-                                self.db.nodes = Some(*n);
+                                db.nodes = Some(*n);
                             } else {
-                                self.db.edges = Some(*n);
+                                db.edges = Some(*n);
                             }
                         }
                     }
                     op => {
                         let data = Data::new(result);
                         if op == Operation::Sample {
-                            self.db.sample = Some(data);
+                            db.sample = Some(data);
                         } else {
-                            self.db.viewports.forget(Tab::Query);
-                            self.db.viewports.forget(Tab::Explore);
-                            self.db.result = Some(data);
-                            self.db.tab = Tab::Query;
+                            db.viewports.forget(Tab::Query);
+                            db.viewports.forget(Tab::Explore);
+                            db.result = Some(data);
+                            db.tab = Tab::Query;
                         }
-                        self.notice.clear();
-                        self.show();
+                        db.notice.clear();
+                        db.needs_snapshot = !active;
+                        if active {
+                            self.show();
+                        }
                     }
                 }
+                return Ok(active);
             }
             "bridge" => {
                 let event: Routed<FromPage> = serde_json::from_str(payload)?;
@@ -371,13 +441,6 @@ impl Viewer {
                     return Ok(false);
                 }
                 return Ok(self.graph_event(event.body));
-            }
-            "ready" => {
-                let event: FromPage = serde_json::from_str(payload)?;
-                if matches!(event, FromPage::Ready { .. }) {
-                    return Ok(self.graph_event(event));
-                }
-                return Ok(false);
             }
             _ => return Ok(false),
         }
@@ -387,8 +450,8 @@ impl Viewer {
     fn graph_event(&mut self, event: FromPage) -> bool {
         match event {
             FromPage::Ready { version, .. } => {
-                self.ready = version == BRIDGE_VERSION;
-                if self.ready {
+                self.db.ready = version == BRIDGE_VERSION;
+                if self.db.ready {
                     self.command(ToPage::SetTheme {
                         theme: page::theme_colours(&self.theme),
                     });
@@ -397,7 +460,7 @@ impl Viewer {
                     });
                     self.show();
                 } else {
-                    self.notice = "Graph version mismatch. Reload the viewer.".into();
+                    self.db.notice = "Graph version mismatch. Reload the viewer.".into();
                 }
             }
             FromPage::Viewport {
@@ -455,7 +518,7 @@ impl Viewer {
                 }
                 return false;
             }
-            FromPage::Error { message } => self.notice = format!("Graph error. {message}"),
+            FromPage::Error { message } => self.db.notice = format!("Graph error. {message}"),
             _ => return false,
         }
         true

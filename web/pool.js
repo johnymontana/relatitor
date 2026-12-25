@@ -64,7 +64,7 @@ export class SnapshotPool {
       source: entry.source,
       ready,
       run: (statement, params) => this.#enqueue(entry, s => s.run(statement, params)),
-      runWire: statement => this.#enqueue(entry, s => s.runWire(statement)),
+      runWire: (statement, parameters) => this.#enqueue(entry, s => s.runWire(statement, parameters)),
       keep: () => this.#enqueue(entry, s => s.keep()),
       close: () => this.#release(entry),
     });

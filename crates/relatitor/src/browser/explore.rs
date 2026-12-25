@@ -8,6 +8,7 @@ use relatitor_core::result::node_caption;
 
 impl Viewer {
     pub(super) fn explore(&self, data: &Data, cx: &mut Context<Self>) -> Div {
+        let owner = self.db.source;
         let frame = div()
             .flex()
             .flex_col()
@@ -53,6 +54,9 @@ impl Viewer {
                                 ),
                             )
                             .on_click(cx.listener(move |v, _, _, cx| {
+                                if owner != v.db.source {
+                                    return;
+                                }
                                 v.inspect(selection.clone());
                                 cx.notify();
                             })),
@@ -118,6 +122,9 @@ impl Viewer {
                                 .text_color(self.theme.accent)
                                 .child(HEADING.text(node_caption(node)))
                                 .on_click(cx.listener(move |v, _, _, cx| {
+                                    if owner != v.db.source {
+                                        return;
+                                    }
                                     v.inspect(selection.clone());
                                     cx.notify();
                                 })),
@@ -148,6 +155,9 @@ impl Viewer {
                                 .cursor_pointer()
                                 .child(SMALL.text(format!("{} · {}", r.rel_type, n.caption)))
                                 .on_click(cx.listener(move |v, _, _, cx| {
+                                    if owner != v.db.source {
+                                        return;
+                                    }
                                     v.inspect(selection.clone());
                                     cx.notify();
                                 })),
@@ -167,6 +177,7 @@ impl Viewer {
     }
 
     fn plot(&self, data: &Data, dots: &[Dot], cx: &mut Context<Self>) -> Div {
+        let owner = self.db.source;
         let geo = data.lens == Lens::Map;
         let (sea, land) = (self.theme.m_sea, self.theme.m_land);
         let mut chart = div()
@@ -226,6 +237,9 @@ impl Viewer {
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(move |v, _, _, cx| {
+                        if owner != v.db.source {
+                            return;
+                        }
                         v.inspect(selection.clone());
                         cx.notify();
                     })),

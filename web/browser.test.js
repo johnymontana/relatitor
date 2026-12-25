@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
-import { startSessions } from "./worker-harness.js";
+import { installWorkerHarness, startSessions } from "./worker-harness.js";
 
 const content = new Map([
   ["/", ["worker-test.html", "text/html; charset=utf-8"]],
@@ -274,18 +274,27 @@ async function viewerPage(browser, url, colorScheme, t) {
   page.on("request", request => {
     if (!request.url().startsWith(url + "/")) errors.push("Unexpected request " + request.url());
   });
+  await installWorkerHarness(page);
   await page.goto(url);
-  await page.waitForFunction(() => window.nvlBridge && !document.querySelector("#files").hidden);
+  await page.waitForFunction(() => !document.querySelector("#files").hidden);
   await page.evaluate(() => {
     // Observe normal messages without replacing any part of the graph.
-    const post = window.ipc.postMessage;
+    const post = window.viewer.receive;
     window.renders = [];
+    window.viewports = [];
+    const send = window.viewer.send;
+    window.viewer.send = (source, json) => {
+      const command = JSON.parse(json);
+      if (command.cmd === "setGraph") window.lastGraph = command.reqId;
+      send(source, json);
+    };
     window.popups = [];
-    window.ipc.postMessage = text => {
+    window.viewer.receive = (entry, text) => {
       const message = JSON.parse(text);
       if (message.t === "rendered" || message.t === "error") window.renders.push(message);
+      if (message.t === "viewport") window.viewports.push({ label: entry.label, ...message });
       if (message.t === "popupResult") window.popups.push(message);
-      post(text);
+      post(entry, text);
     };
   });
   t.after(async () => {
@@ -324,7 +333,7 @@ test("GPUI viewer with the desktop NVL page in a DOM slot", async t => {
         const root = await navigator.storage.getDirectory();
         return (await Array.fromAsync(root.keys())).length;
       }), 0);
-      await page.mouse.click(130, 78); // Query in GPUI
+      await page.mouse.click(130, 120); // Query in GPUI
       await page.fill("#statement", "MATCH (p:Person) RETURN p LIMIT 1");
       await page.click("#run");
       await status(page, "1 of 1 rows");
@@ -339,11 +348,11 @@ test("GPUI viewer with the desktop NVL page in a DOM slot", async t => {
       await page.fill("#statement", "MATCH (a)-[r]->(b) RETURN r, a LIMIT 2");
       await page.click("#run");
       await status(page, "2 of 2 rows");
-      await page.mouse.click(360, 78);
+      await page.mouse.click(360, 120);
       await status(page, "Table ·");
-      await page.mouse.click(95, 248);
+      await page.mouse.click(95, 290);
       await status(page, "1 selected");
-      await page.mouse.click(296, 78);
+      await page.mouse.click(296, 120);
       await status(page, "Graph ·");
       await page.mouse.click(rect.x + 15, rect.y + 15);
       await status(page, "0 selected");
@@ -370,15 +379,15 @@ test("GPUI viewer with the desktop NVL page in a DOM slot", async t => {
       ]) {
         await page.setInputFiles("#file", "../fixtures/out/browser-" + file + ".rl");
         await status(page, count + " nodes in view");
-        await page.mouse.click(203, 78); // Explore
-        await page.mouse.click(360, 78); // Table
+        await page.mouse.click(203, 120); // Explore
+        await page.mouse.click(360, 120); // Table
         await status(page, "Table ·");
         for (const [lens, x] of choices) {
-          await page.mouse.click(x, 78);
+          await page.mouse.click(x, 120);
           await status(page, lens + " ·");
           assert.equal(await page.isVisible("#viz"), false);
         }
-        await page.mouse.click(296, 78); // Graph
+        await page.mouse.click(296, 120); // Graph
         await status(page, "Graph ·");
       }
     });
@@ -386,7 +395,8 @@ test("GPUI viewer with the desktop NVL page in a DOM slot", async t => {
 });
 
 async function graphMenus(page, rect) {
-  const panel = page.locator("#graph-popup");
+  const frame = page.frameLocator("#viz iframe:not([hidden])");
+  const panel = frame.locator("#graph-popup");
   const x = rect.x + rect.width / 2;
   const y = rect.y + rect.height / 2;
   const background = () => page.mouse.click(rect.x + 26, rect.y + 25, { button: "right" });
@@ -394,13 +404,13 @@ async function graphMenus(page, rect) {
   await status(page, "0 selected");
   await page.mouse.click(x, y, { button: "right" });
   await panel.waitFor();
-  assert.equal(await page.getByRole("menuitem").textContent(), "Show in Inspector");
+  assert.equal(await frame.getByRole("menuitem").textContent(), "Show in Inspector");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await status(page, "1 selected");
   await background();
   await panel.waitFor();
-  assert.equal(await page.getByRole("menuitem").textContent(), "Fit graph");
+  assert.equal(await frame.getByRole("menuitem").textContent(), "Fit graph");
   // The outside press only closes the menu and does not clear the selection.
   await page.mouse.click(rect.x + 32, rect.y + rect.height - 36);
   await panel.waitFor({ state: "hidden" });
@@ -422,7 +432,8 @@ async function graphMenus(page, rect) {
 // viewer itself never offers an edit. A synthetic clipboard is local to
 // this document. No clipboard permission, platform read or write is used.
 async function isolatedField(page) {
-  await page.evaluate(() => {
+  const frame = page.frameLocator("#viz iframe:not([hidden])");
+  await frame.locator("body").evaluate(() => {
     window.nvlBridge.receive({
       cmd: "setPopup", reqId: null,
       popup: {
@@ -432,7 +443,7 @@ async function isolatedField(page) {
       },
     });
   });
-  const input = page.getByRole("dialog").locator("input");
+  const input = frame.getByRole("dialog").locator("input");
   await input.waitFor();
   const value = await input.evaluate(field => {
     const memory = new DataTransfer();
@@ -680,3 +691,121 @@ test("snapshot pool isolates failures, caps resources and releases its workers",
   assert.ok(facts.peak <= 3);
   assert.equal(facts.active, 0);
 });
+
+test("independent database tabs restore editor, lens and graph ownership", { timeout: 120000 }, async t => {
+  const { browser, url } = await start(t, true);
+  const bytes = await Promise.all(["a", "b"].map(async id =>
+    new Uint8Array(await readFile("../fixtures/out/browser-" + id + ".rl"))));
+  for (const theme of ["light", "dark"]) {
+    await t.test(theme, async t => {
+      const page = await viewerPage(browser, url, theme, t);
+      const tab = name => page.getByRole("button", { name, exact: true });
+      const a = tab("A · books.rl");
+      const b = tab("B · books.rl");
+      const files = [...bytes, new Uint8Array([0])];
+      if (theme === "light") {
+        await page.setInputFiles("#file", files.map(buffer => ({
+          name: "books.rl", mimeType: "application/octet-stream", buffer: Buffer.from(buffer),
+        })));
+      } else {
+        await page.evaluate(files => {
+          const transfer = new DataTransfer();
+          for (const bytes of files) transfer.items.add(new File([bytes], "books.rl"));
+          document.body.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer }));
+        }, files);
+      }
+      await status(page, "3 nodes in view");
+      await page.locator("#sources").getByText(/incomplete or damaged/).waitFor();
+      await tab("Close C · books.rl").click();
+      await page.waitForFunction(() => [...document.querySelectorAll(".source span")].every(s => !s.textContent));
+      assert.equal(await a.getAttribute("aria-pressed"), "true");
+      await page.mouse.click(130, 120);
+      const statement = "MATCH (p:Place) WHERE id(p) = $id RETURN p LIMIT 1";
+      const parameters = '{"id":{"type":"INTEGER","value":2}}';
+      await page.fill("#statement", statement);
+      await page.fill("#parameters", parameters);
+      await page.click("#run");
+      await status(page, "1 of 1 rows");
+      await page.waitForFunction(() => renders.some(e => e.nodeCount === 1 && e.nonBlank));
+      const graph = page.locator("#viz");
+      const rect = await graph.boundingBox();
+      await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await status(page, "1 selected");
+      await status(page, "Earth");
+      // Wait for the initial fit animation to settle before changing its camera.
+      await page.waitForFunction(() => viewports.some(v => v.setGraph === lastGraph));
+      await page.evaluate(() => {
+        const host = document.querySelector("#viz iframe:not([hidden])").contentWindow;
+        window.late = host.ipc.postMessage;
+        host.nvlBridge.receive({ cmd: "setViewport", reqId: null, zoom: 1.25, panX: 25, panY: 0 });
+      });
+      await page.waitForFunction(() => viewports.some(v => v.label === "A · books.rl" && v.panX === 25));
+      await b.click();
+      await status(page, "4 nodes in view");
+      await page.mouse.click(130, 120);
+      await page.fill("#statement", "MATCH (p:Place) WHERE id(p) = 2 RETURN p LIMIT 1");
+      await page.click("#run");
+      await status(page, "1 of 1 rows");
+      await page.evaluate(() => late(JSON.stringify({
+        t: "selectionChanged", source: "click", selection: { nodes: ["2"], relationships: [] },
+      })));
+      await status(page, "0 selected");
+      await page.mouse.click(360, 120);
+      await status(page, "Table ·");
+      await page.mouse.click(95, 290);
+      await status(page, "Mars (Planet)");
+      await b.press("ArrowLeft");
+      await status(page, "Earth");
+      assert.equal(await page.inputValue("#statement"), statement);
+      assert.equal(await page.inputValue("#parameters"), parameters);
+      // Ask the original canvas to report its current camera without changing scale.
+      await page.evaluate(() => {
+        window.viewports = [];
+        const host = document.querySelector("#viz iframe:not([hidden])").contentWindow;
+        host.nvlBridge.receive({ cmd: "zoomBy", reqId: null, factor: 1 });
+      });
+      await page.waitForFunction(() => viewports.some(v => v.label === "A · books.rl" && v.panX === 25 && v.zoom === 1.25));
+      await a.press("ArrowRight");
+      await status(page, "Table ·");
+      assert.equal(await page.inputValue("#parameters"), "");
+      await page.fill("#statement", "CREATE (:Person)");
+      await page.click("#run");
+      await page.waitForFunction(() => /read access mode|read-only/.test(document.querySelector("#status").textContent));
+      await a.click();
+      await status(page, "1 selected");
+      await page.setViewportSize({ width: 1000, height: 650 });
+      await exerciseBackgroundClose(page, a, b);
+      await tab("Close B · books.rl").click();
+      await page.waitForFunction(() => !document.querySelector("#viz iframe") && !workerHarness.active);
+      await status(page, "Local browser session");
+      await page.setInputFiles("#file", "../fixtures/out/browser-a.rl");
+      await status(page, "3 nodes in view");
+      await page.setInputFiles("#file", "../fixtures/out/browser-a.rl");
+      await tab("E · browser-a.rl").click();
+      assert.equal(await page.locator("#sources button[aria-pressed]").count(), 2);
+    });
+  }
+});
+
+async function exerciseBackgroundClose(page, a, b) {
+  // Initial metadata listing uses worker 0, then A and B use workers 1 and 2.
+  await page.evaluate(() => workerHarness.hold(1));
+  await page.fill("#statement", "RETURN 42");
+  await page.click("#run");
+  await page.waitForFunction(() => workerHarness.pending(1) === 1);
+  await b.click();
+  await page.evaluate(() => workerHarness.resume(1));
+  await page.waitForFunction(() => !document.querySelector(".source span").textContent);
+  assert.equal(await b.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.inputValue("#statement"), "CREATE (:Person)");
+  await a.click();
+  await status(page, "Table · 1 of 1 rows");
+  await page.evaluate(() => workerHarness.hold(1));
+  await page.click("#run");
+  await page.waitForFunction(() => workerHarness.pending(1) === 1);
+  await a.press("Delete");
+  await page.evaluate(() => workerHarness.resume(1));
+  await page.waitForFunction(() => document.querySelectorAll("#viz iframe").length === 1);
+  assert.equal(await b.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.inputValue("#statement"), "CREATE (:Person)");
+}
