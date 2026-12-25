@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { readFile, readdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { acrossTests } from "./across.test.js";
 import { chromium } from "playwright-core";
 import { installWorkerHarness, startSessions } from "./worker-harness.js";
 
@@ -13,6 +14,7 @@ const content = new Map([
   ["/session.js", ["session.js", "text/javascript"]],
   ["/dist/engine.js", ["dist/engine.js", "text/javascript"]],
   ["/dist/engine_bg.wasm", ["dist/engine_bg.wasm", "application/wasm"]],
+  ["/across.js", ["across.js", "text/javascript"]],
 ]);
 
 // Test the exact staged viewer artifact. Only its public files can be
@@ -46,6 +48,8 @@ async function start(t, viewer = false) {
   t.after(() => browser.close());
   return { browser, url: "http://127.0.0.1:" + server.address().port };
 }
+
+acrossTests(start);
 
 async function drop(page, data) {
   await page.evaluate(bytes => {

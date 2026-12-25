@@ -80,3 +80,25 @@ test("budget rejections allocate nothing and timeout settles queued work", async
   assert.throws(() => pool.open(file("a")), /closed/);
   assert.ok(slots.every(slot => slot.closed));
 });
+
+test("Stop withdraws queued Query across work without interrupting other requests", async t => {
+  const { started, workers: slots } = workers(t);
+  const pool = new SnapshotPool({ concurrent: 1 });
+  const a = pool.open(file("a"));
+  slots[0].answer();
+  await a.ready;
+  const first = a.runWire("unrelated");
+  const controller = new AbortController();
+  const queued = a.runWire("cancelled", "{}", { signal: controller.signal });
+  const stale = a.runWire("replaced", "{}", { current: () => false });
+  const remaining = a.runWire("later");
+  controller.abort();
+  await assert.rejects(queued, /abort/i);
+  slots[0].answer();
+  await first;
+  await assert.rejects(stale, /closed/);
+  slots[0].answer();
+  await remaining;
+  assert.deepEqual(started, ["a.rl", "unrelated", "later"]);
+  pool.close();
+});

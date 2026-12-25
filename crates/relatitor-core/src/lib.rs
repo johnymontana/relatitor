@@ -7,6 +7,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod about;
+pub mod across;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ask;
 #[cfg(not(target_arch = "wasm32"))]
@@ -93,3 +94,9 @@ pub mod settings;
 #[cfg(target_arch = "wasm32")]
 #[path = "catalog/model.rs"]
 pub mod catalog;
+
+#[cfg(target_arch = "wasm32")]
+pub mod query {
+    mod params;
+    pub use params::*;
+}
