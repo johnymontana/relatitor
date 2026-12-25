@@ -230,17 +230,7 @@ impl Reads {
                 return Err("Missing error message".into());
             }
             Outcome::Error(message) => Err(message),
-            Outcome::Rows(json) => {
-                let result: ResultSet = serde_json::from_str(&json).map_err(|e| e.to_string())?;
-                if result.kept_rows != result.rows.len() as u64
-                    || result.kept_rows > result.total_rows
-                    || result.truncated != (result.kept_rows < result.total_rows)
-                    || result.rows.iter().any(|r| r.len() != result.columns.len())
-                {
-                    return Err("Invalid row coverage".into());
-                }
-                Ok(result)
-            }
+            Outcome::Rows(json) => Ok(decode_rows(&json)?),
         };
         self.pending.remove(&ticket.request);
         Ok(Some(Completed {
@@ -249,6 +239,18 @@ impl Reads {
             result,
         }))
     }
+}
+
+pub(super) fn decode_rows(json: &str) -> Result<ResultSet, String> {
+    let result: ResultSet = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    if result.kept_rows != result.rows.len() as u64
+        || result.kept_rows > result.total_rows
+        || result.truncated != (result.kept_rows < result.total_rows)
+        || result.rows.iter().any(|r| r.len() != result.columns.len())
+    {
+        return Err("Invalid row coverage".into());
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

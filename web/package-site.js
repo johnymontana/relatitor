@@ -11,6 +11,7 @@ const site = new URL("./dist/site/", import.meta.url);
 await mkdir(new URL("dist/", site), { recursive: true });
 for (const name of [
   "index.html", "viewer.css", "viewer.js", "worker.js", "session.js", "pool.js",
+  "catalog.js",
   "dist/engine.js", "dist/engine_bg.wasm", "dist/viewer.js", "dist/viewer_bg.wasm",
 ]) {
   await copyFile(new URL(name, import.meta.url), new URL(name, site));

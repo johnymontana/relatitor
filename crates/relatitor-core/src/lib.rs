@@ -91,5 +91,13 @@ pub mod shell {
 pub mod settings;
 
 #[cfg(target_arch = "wasm32")]
-#[path = "catalog/model.rs"]
-pub mod catalog;
+pub mod catalog {
+    mod model;
+    pub(crate) mod reads;
+    pub use model::*;
+}
+
+#[cfg(target_arch = "wasm32")]
+pub mod inspect {
+    pub mod statements;
+}

@@ -14,7 +14,7 @@ The example and tests share `crates/relatitor-core/tests/support/builder.rs` and
 
 - Each Cypher file runs through the engine's own script runner, `relate::run_script_wire`, which splits statements on `;` the way the CLI does: not inside strings, backtick names or comments. Each statement commits on its own.
 - The `ontology` fixture opens its store with the ontology preview and stores `src/ontology.yaml` with `CALL db.ontology.set($ontology)`, the document passed as a parameter.
-- Seven extra JSON bundles support the browser tests. See [basic](#basic) and [Browser catalogues](#browser-catalogues). The sizes and counts here refer to the desktop fixtures.
+- Eight extra JSON bundles support the browser tests. See [basic](#basic) and [Browser catalogues](#browser-catalogues). The sizes and counts here refer to the desktop fixtures.
 - Each `.rl` file is copied from the directory store with `relate::Database::clone`, the engine API behind `relate clone`.
 - A statement that fails stops the build with exit status 1 and a message naming the file and the statement's number in it, for example `fixtures/src/typed.cypher: statement 4 failed: ...`.
 
@@ -36,7 +36,7 @@ The counts are what `relate info --database fixtures/out/<name>` reports, for th
 
 Source: [`src/basic.cypher`](src/basic.cypher).
 
-- The build also makes `fixtures/out/browser.rl`, a JSON snapshot of the same graph for the browser worker (#89). Browser viewer checks use the same JSON conversion of `typed`, `vectors` and `document`, under `browser-typed.rl`, `browser-vectors.rl` and `browser-document.rl` (#90).
+- The build also makes `fixtures/out/browser.rl`, a JSON snapshot of the same graph for the browser worker (#89). Browser viewer checks use the same JSON conversion of `typed`, `vectors`, `document` and `lens`, under `browser-typed.rl`, `browser-vectors.rl`, `browser-document.rl` and `browser-lens.rl` (#90, #760).
 - Labels: `Person` (30), `Company` (10), `City` (10).
 - Relationships: `WORKS_AT` (30, with `since`), `LIVES_IN` (30), `KNOWS` (60, with `weight`).
 - Range index `company_name` on `:Company(name)`.

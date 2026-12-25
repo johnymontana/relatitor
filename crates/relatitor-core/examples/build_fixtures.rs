@@ -65,6 +65,7 @@ fn main() -> ExitCode {
         ("typed", "browser-typed.rl"),
         ("vectors", "browser-vectors.rl"),
         ("document", "browser-document.rl"),
+        ("lens", "browser-lens.rl"),
     ] {
         if let Err(error) = RelateEngine.clone_store(
             &Location::path(out.join(graph)),
