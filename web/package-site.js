@@ -13,7 +13,7 @@ for (const name of [
   "storage.js",
   "response.js", "relate-reader.js",
   "index.html", "viewer.css", "viewer.js", "worker.js", "session.js", "pool.js",
-  "catalog.js",
+  "catalog.js", "fleet.js",
   "dist/engine.js", "dist/engine_bg.wasm", "dist/viewer.js", "dist/viewer_bg.wasm",
 ]) {
   await copyFile(new URL(name, import.meta.url), new URL(name, site));

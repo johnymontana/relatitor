@@ -5,6 +5,7 @@ export async function installWorkerHarness(page) {
   await page.addInitScript(() => {
     const slots = [];
     const counters = {
+      opens: 0, reads: 0,
       created: 0, active: 0, peak: 0, terminated: 0,
       hold(i) { slots[i].held = true; },
       pending(i) { return slots[i].replies.length; },
@@ -29,6 +30,12 @@ export async function installWorkerHarness(page) {
       constructor(url, options) {
         super(url, options);
         if (!new URL(url, location.href).pathname.endsWith("/worker.js")) return;
+        const send = this.postMessage.bind(this);
+        this.postMessage = (message, ...args) => {
+          if (["stored", "drop", "candidate"].includes(message.action)) counters.opens++;
+          if (["run", "wire"].includes(message.action)) counters.reads++;
+          return send(message, ...args);
+        };
         const slot = { worker: this, replies: [], held: false };
         slots.push(slot);
         counters.created++;

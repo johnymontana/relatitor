@@ -23,7 +23,9 @@ use relatitor_core::graph::bridge::{Popup, Target};
 use relatitor_core::graph::{GraphModel, Selection};
 use relatitor_core::result::{Graph, ResultSet, Value};
 use relatitor_core::shell::{DatabaseTab as Tab, Viewport, Viewports};
-use relatitor_core::viewer::source::{Operation, Reads, Reply, Request, Routed, Source};
+use relatitor_core::viewer::source::{
+    Element as ScopedElement, Operation, Reads, Reply, Request, Routed, Source,
+};
 use relatitor_core::viewer::{self, Dot, Lenses};
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -117,6 +119,7 @@ struct Database {
     nodes: Option<i64>,
     edges: Option<i64>,
     sample: Option<Data>,
+    inspection: Option<Data>,
     result: Option<Data>,
     tab: Tab,
     viewports: Viewports,
@@ -190,6 +193,9 @@ impl Viewer {
     }
 
     fn data(&self) -> Option<&Data> {
+        if self.db.tab == Tab::Overview && self.db.inspection.is_some() {
+            return self.db.inspection.as_ref();
+        }
         if self.use_result() {
             self.db.result.as_ref()
         } else {
@@ -198,6 +204,9 @@ impl Viewer {
     }
 
     fn data_mut(&mut self) -> Option<&mut Data> {
+        if self.db.tab == Tab::Overview && self.db.inspection.is_some() {
+            return self.db.inspection.as_mut();
+        }
         if self.use_result() {
             self.db.result.as_mut()
         } else {
@@ -280,6 +289,7 @@ impl Viewer {
     }
 
     fn switch(&mut self, tab: Tab) {
+        self.db.inspection = None;
         self.db.notice.clear();
         self.db.tab = tab;
         if tab == Tab::Overview {
@@ -364,6 +374,36 @@ impl Viewer {
                     self.parked.remove(&source);
                     return Ok(false);
                 }
+            }
+            "overview" => {
+                let source = serde_json::from_str::<Source>(payload)?;
+                if self.db.source != Some(source) {
+                    return Ok(false);
+                }
+                self.switch(Tab::Overview);
+            }
+            "inspect" => {
+                #[derive(Deserialize)]
+                struct Focus {
+                    element: ScopedElement,
+                    rows: String,
+                }
+                let focus: Focus = serde_json::from_str(payload)?;
+                let Some(source) = self.db.source else {
+                    return Ok(false);
+                };
+                let Some(selection) = focus.element.selection(source) else {
+                    return Ok(false);
+                };
+                let rows: ResultSet = serde_json::from_str(&focus.rows)?;
+                if rows.rows.is_empty() || rows.rows.len() > 50 {
+                    return Ok(false);
+                }
+                self.db.tab = Tab::Overview;
+                self.db.inspection = Some(Data::new(rows));
+                self.db.notice = "Fleet inspection · choose Overview to restore the sample".into();
+                self.show();
+                self.inspect(selection);
             }
             "notice" => {
                 let message: Routed<String> = serde_json::from_str(payload)?;

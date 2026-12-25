@@ -21,6 +21,7 @@ const content = new Map([
 // requested. A database always reaches the page through the File API.
 const site = new Map([
   ...content,
+  ["/fleet.js", ["fleet.js", "text/javascript"]],
   ...["relate-reader.js", "dist/relate/relate.js", "dist/relate/trap.js",
     "dist/relate/snippets/relate-wasm-790feba5c64d2149/js/opfs.js"].map(path => ["/" + path, [path, "text/javascript"]]),
   ["/dist/relate/relate_bg.wasm", ["dist/relate/relate_bg.wasm", "application/wasm"]],
@@ -1158,5 +1159,54 @@ test("files work with storage disabled and failed Keep cleans up on quota errors
     assert.equal(result[1], 3);
     assert.equal((await inventory(page))["/relatitor/quota.rl"], undefined);
     await page.close();
+  }
+});
+
+test("Fleet separates preview, reviewed targets and scoped navigation", async t => {
+  const {browser,url} = await start(t, true);
+  const data = await Promise.all(["a","b"].map(id => readFile("../fixtures/out/browser-" + id + ".rl")));
+  for (const theme of ["light","dark"]) {
+    await t.test(theme, async t => {
+      const page = await viewerPage(browser, url, theme, t);
+      const counts = () => page.evaluate(() => [workerHarness.opens,workerHarness.reads]);
+      const button = name => page.getByRole("button", {name, exact:true});
+      assert.equal(await writer(page,"example"),"ready");
+      await button("Fleet").click();
+      await button("Refresh storage").click();
+      const db = page.getByRole("button", {name:/Preview .*example/});
+      await db.waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id),"refresh");
+      await db.hover();
+      await db.press("Enter");
+      assert.deepEqual(await counts(), [0,0]);
+      await button("Open").click();
+      await page.locator("#preview").getByText(/1 nodes · 0 relationships/).waitFor();
+      assert.equal((await counts())[0],1);
+      await button("Back to workspace").click();
+      await page.setInputFiles("#file", data.map(buffer => ({ name:"books.rl", mimeType:"application/octet-stream", buffer })));
+      await page.waitForFunction(() => document.querySelectorAll("#sources .source").length === 3 &&
+        [...document.querySelectorAll("#sources .source span")].every(span => !span.textContent));
+      await button("Fleet").click();
+      const before = await counts();
+      await page.getByLabel("Select B · books.rl").press("Space");
+      await page.getByLabel("Select C · books.rl").check();
+      await page.getByRole("button", {name:/Preview C · books/}).click();
+      assert.match(await page.textContent("#review"), /B · books.rl, C · books.rl/);
+      await page.fill("#filter", "B ·");
+      assert.equal(await page.textContent("#review"), "Selected (1) · B · books.rl");
+      assert.deepEqual(await counts(), before);
+      await page.locator("#preview select").selectOption("2");
+      await button("Inspect").click();
+      await page.locator("#fleet-inspector").getByText(/Earth/).waitFor();
+      await page.locator("#fleet-inspector button").filter({hasText:"SET_IN"}).first().click();
+      await page.locator("#fleet-inspector").getByText(/Red Mars/).waitFor();
+      await button("Inspect in graph").click();
+      await status(page, "Fleet inspection · choose Overview to restore the sample · Red Mars");
+      assert.equal(await button("B · books.rl").getAttribute("aria-pressed"), "true");
+      await button("Fleet").click();
+      await button("Close").click();
+      assert.doesNotMatch(await page.textContent("#review"), /books.rl/);
+      await page.keyboard.press("Escape");
+    });
   }
 });

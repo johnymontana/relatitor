@@ -23,3 +23,34 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2p
 .source [role=status]:empty { display: none }
 #query #parameters { flex: 0 1 25% }
 #viz iframe { width: 100%; height: 100%; border: 0 }
+
+#workbench { width:min(1140px,94vw); height:88vh; padding:0; background:var(--ground); color:var(--text); border:1px solid var(--line-strong); border-radius:12px }
+#workbench[open], #browse:not([hidden]) { display:flex; flex-direction:column; overflow:hidden }
+#workbench::backdrop { background:color-mix(in srgb,var(--shadow) 65%,transparent) }
+#workbench header, #workbench footer { padding:14px 20px; background:var(--chrome) }
+#workbench header { border-bottom:1px solid var(--line) }
+#workbench footer { border-top:1px solid var(--line) }
+#workbench h1, #workbench h2 { font-size:20px; margin:0; overflow-wrap:anywhere }
+#workbench h2 { font-size:17px }
+#workbench .tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px }
+#workbench #back { margin-left:auto }
+#browse { flex:1; padding:16px 20px; gap:12px }
+#workbench input { font:inherit; color:var(--text); accent-color:var(--accent-strong) }
+#workbench input[type=search] { flex:1; min-width:180px; padding:7px 12px; background:var(--raised); border:1px solid var(--line-strong); border-radius:6px }
+#workbench input:focus-visible { outline:2px solid var(--accent) }
+#panes { display:grid; grid-template-columns:minmax(300px, 38%) 1fr; flex:1; min-height:0; gap:16px }
+#roster, #preview { overflow:auto; padding:12px; background:var(--raised); border:1px solid var(--line); border-radius:8px; overflow-wrap:anywhere }
+#roster > div { display:flex; align-items:center; gap:8px; margin:0 0 6px }
+#roster button { text-align:left; flex:1; white-space:normal; overflow-wrap:anywhere; font-weight:600; padding:12px }
+#roster small { display:block; margin-top:5px; color:var(--muted); font-size:13px; font-weight:400 }
+#roster button[aria-pressed=true] { background:var(--raised-2); border-color:var(--accent) }
+#review { flex:1; max-height:72px; overflow:auto; overflow-wrap:anywhere }
+#preview details, #fleet-inspector:not(:empty) { margin-top:14px; padding-top:12px; border-top:1px solid var(--line) }
+#preview details > div { padding:4px 16px }
+#preview summary { font-weight:600; cursor:pointer; margin-bottom:6px }
+#fleet-inspector button { white-space:normal; margin:2px }
+#storage-error:empty { display:none }
+@media(max-width:720px) {
+  #panes { grid-template-columns:1fr; grid-template-rows: minmax(100px,40%) 1fr }
+  #browse { padding:10px }
+}

@@ -11,7 +11,7 @@ MATCH (a:Author {name: 'Kim Stanley Robinson'})<-[w:WRITTEN_BY]-(b:Book)-[s:SET_
 RETURN a, w, b, s, p LIMIT 25
 ```
 
-To try the viewer without the archive, build the fixtures below and drop `fixtures/out/browser.rl` into the page. For your own data, use **Operate → Back up and convert** on the desktop. Choose a new `.rl` file and JSON, then check that the copy fits the 32 MiB limit. Fleet, editing and model features require the desktop app.
+To try the viewer without the archive, build the fixtures below and drop `fixtures/out/browser.rl` into the page. For your own data, use **Operate → Back up and convert** on the desktop. Choose a new `.rl` file and JSON, then check that the copy fits the 32 MiB limit. Editing and model features require the desktop app.
 
 For [multi-agent review](../docs/tour.md#fleet-in-the-source-build), use the desktop source build. If you convert a saved composition to a JSON snapshot, you can query its stored `rt_sources`, `rt_status` and `rt_conflicts` properties in the viewer. The conflict list, field evidence and links to the original databases belong to the desktop workflow.
 
@@ -134,3 +134,19 @@ the existing catalog and all 64 slots, requests read-only sync handles and
 refuses writes, truncation and flush. A missing or damaged store is never
 initialized or repaired. Closing the dedicated worker releases its handles.
 The unmodified storage writer is served only by the test server.
+
+## Browser Fleet
+
+Choose **Fleet** and **Refresh storage** to discover saved copies and named OPFS stores.
+Listing, filtering, previewing and checking rows do not start database reads. Choose
+**Open** to load one source. Use **Refresh catalog** to observe its counts, labels,
+relationship types and schema facts again. Each fact reports its own coverage. A
+failed refresh can leave a stale fact with its original observation time.
+
+Choose **View sample graph** for the 200-row overview, or select a sample node
+and **Inspect**. Follow a directed edge to inspect the neighbor. **Inspect in graph**
+uses that source's own graph and inspector. Choose Overview to return to the sample.
+
+Check open databases to review their letters and names. Filtering a checked
+database out removes it from the selection. Reopening the same filename creates
+a new session and requires selecting it again.
