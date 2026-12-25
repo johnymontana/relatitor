@@ -487,7 +487,12 @@ test("GPUI viewer with the desktop NVL page in a DOM slot", async t => {
       ]) {
         await page.setInputFiles("#file", "../fixtures/out/browser-" + file + ".rl");
         await status(page, count + " nodes in view");
+        // Explore removes the Overview counts strip and adds lens buttons.
+        // GPUI commits both changes on the next paint. A click in the
+        // previous frame hits the empty part of the Overview toolbar.
+        const overviewTop = (await page.locator("#viz").boundingBox()).y;
         await page.mouse.click(203, 120); // Explore
+        await page.waitForFunction(y => document.querySelector("#viz").getBoundingClientRect().top < y, overviewTop);
         await page.mouse.click(360, 120); // Table
         await status(page, "Table ·");
         for (const [lens, x] of choices) {
