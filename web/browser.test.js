@@ -384,7 +384,7 @@ async function viewerPage(browser, url, colorScheme, t) {
   page.setDefaultTimeout(16000);
   page.on("pageerror", error => errors.push(error.message));
   page.on("request", request => {
-    if (!request.url().startsWith(url + "/")) errors.push("Unexpected request " + request.url());
+    if (new URL(request.url()).origin !== url) errors.push("Unexpected request " + request.url());
   });
   await installWorkerHarness(page);
   await page.goto(url);
