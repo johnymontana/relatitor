@@ -7,7 +7,8 @@ use std::collections::BTreeSet;
 
 use serde::{Serialize, Serializer, ser::SerializeMap};
 
-use super::{Entry, Progress, Stack, Target, stack::unique_title};
+use super::{Entry, Progress, Stack, Target};
+use crate::across::unique_title;
 use crate::result::{
     Value,
     table::{cell_text, csv_field, tsv_cell},
@@ -24,11 +25,6 @@ impl Target {
 }
 
 impl Stack {
-    pub fn partial(&self) -> bool {
-        let counts = self.totals();
-        counts.succeeded < self.targets().len() || (counts.shown as u64) < counts.total
-    }
-
     fn data_columns(&self) -> &[String] {
         &self.columns()[1..]
     }
