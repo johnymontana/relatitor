@@ -40,7 +40,8 @@ pub enum CatalogSource {
 }
 
 /// Whether an index or a constraint is on nodes or on relationships.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum EntityKind {
     Node,
     Relationship,
@@ -49,7 +50,6 @@ pub enum EntityKind {
 impl EntityKind {
     /// From the `entityType` column of `SHOW INDEXES` and `SHOW CONSTRAINTS`:
     /// `RELATIONSHIP` is a relationship, anything else a node.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn from_show(entity_type: &str) -> Self {
         if entity_type.eq_ignore_ascii_case("RELATIONSHIP") {
             Self::Relationship

@@ -1,6 +1,7 @@
 //! Read-only browser views (#90). The worker runs the same guarded statements
 //! as Query. Every lens and the inspector refer to the same returned nodes.
 
+pub mod catalog;
 pub mod source;
 
 use crate::explore::projection::{self, Property};
@@ -11,8 +12,7 @@ use std::collections::BTreeMap;
 
 /// Headline counts cover the full store. The initial view keeps isolated
 /// nodes as well as edges, and is explicitly described as a sample.
-pub const NODE_COUNT: &str = "MATCH (n) RETURN count(n) AS count";
-pub const EDGE_COUNT: &str = "MATCH ()-[r]->() RETURN count(r) AS count";
+pub use crate::catalog::reads::{EDGE_COUNT, NODE_COUNT};
 pub const SAMPLE: &str = "MATCH (n) OPTIONAL MATCH (n)-[r]->(m) RETURN n, r, m LIMIT 200";
 
 /// A WGS-84 position or projected vector in the unit square.

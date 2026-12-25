@@ -37,6 +37,7 @@ mod headline;
 mod load;
 mod model;
 mod profile;
+pub(crate) mod reads;
 mod scan;
 mod schema_graph;
 mod state;
@@ -58,7 +59,6 @@ pub use findings::{
 pub use headline::{Headline, format_size, headline, indexes_by_kind, size_on_disk};
 pub use load::CATALOG_TIMEOUT;
 pub(crate) use load::{ComparedCatalog, load_for_comparison};
-pub(crate) use load::{NODE_PROPERTIES, node_properties};
 pub use model::{
     CatalogSource, ColdCatalog, ConstraintEntry, ConstraintKind, Count, EntityKind, IndexEntry,
     IndexKind, LabelEntry, PropertyEntry, RelationshipTypeEntry,
@@ -69,6 +69,7 @@ pub use profile::{
     profile_details, profile_statements, property_rows, range_text, reads_as_date, share_text,
     vector_profile,
 };
+pub(crate) use reads::{NODE_PROPERTIES, node_properties};
 pub use scan::{FINDINGS_BUDGET, FINDINGS_SAMPLE, FindingGroup, FindingsReport, scan_findings};
 #[cfg(test)]
 pub(crate) use schema_graph::OBSERVED;

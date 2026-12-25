@@ -27,6 +27,7 @@ const site = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/viewer.js", ["viewer.js", "text/javascript"]],
   ["/viewer.css", ["viewer.css", "text/css"]],
+  ["/catalog.js", ["catalog.js", "text/javascript"]],
   ["/dist/viewer.js", ["dist/viewer.js", "text/javascript"]],
   ["/dist/viewer_bg.wasm", ["dist/viewer_bg.wasm", "application/wasm"]],
   ["/dist/nvl-bundle.js", ["dist/nvl-bundle.js", "text/javascript"]],
@@ -270,6 +271,100 @@ async function exerciseWorkerLifecycle(page) {
   assert.equal(lifecycle.peak, 3);
   assert.equal(lifecycle.terminated, 3);
   assert.equal(lifecycle.active, 0);
+}
+
+test("catalog totals, schema, source identity and bounded one-hop navigation", async t => {
+  const { browser, url } = await start(t, true);
+  await t.test("worker reads in the packaged viewer", async context => {
+    await checkCatalog(browser, url, context);
+  });
+});
+
+async function checkCatalog(browser, url, t) {
+  const page = await viewerPage(browser, url, "light", t);
+  const files = await Promise.all(["browser-a", "browser-b", "browser", "browser-lens"]
+    .map(async name => new Uint8Array(await readFile("../fixtures/out/" + name + ".rl"))));
+  const results = await page.evaluate(async files => {
+    const { SnapshotPool } = await import("./pool.js");
+    const { Catalog } = await import("./catalog.js");
+    const pool = new SnapshotPool();
+    const summaries = [];
+    for (const bytes of files) {
+      const db = pool.open(new File([bytes], "catalogue.rl"));
+      await db.ready;
+      const reader = new Catalog(db);
+      summaries.push(await reader.refresh());
+      reader.close();
+      db.close();
+    }
+
+    const db = pool.open(new File([files[3]], "large.rl"));
+    await db.ready;
+    const source = db.source;
+    const reader = new Catalog(db);
+    const sample = await reader.sample();
+    const sampleRows = JSON.parse(sample.rows).rows;
+    const sampled = new Set(sampleRows.flatMap(([n, , m]) => [n.value.id, m.value?.id]));
+    const hub = { source, kind: "node", id: "2036" };
+    const hop = await reader.neighbors(hub);
+    const edges = JSON.parse(hop.rows).rows;
+    const outside = edges.find(([, , m]) => !sampled.has(m.value.id));
+    const inspect = async (kind, id) => {
+      const answer = await reader.inspect({ source, kind, id: String(id) });
+      return JSON.parse(answer.rows).rows[0][0].value.id;
+    };
+    const inspected = await inspect("node", outside[2].value.id);
+    const rel = await inspect("relationship", outside[1].value.id);
+    const wrong = await reader.inspect({ ...hub, source: summaries[0].source })
+      .catch(error => error.message);
+    const mutable = { source, runWire: db.runWire };
+    const partial = new Catalog(mutable);
+    const previous = await partial.refresh();
+    mutable.runWire = statement => {
+      if (statement === "SHOW INDEXES") throw new Error("Unavailable");
+      return db.runWire(statement);
+    };
+    const next = await partial.refresh();
+    const retained = next.indexes.coverage === "stale" && next.indexes.error === "Unavailable" &&
+      next.indexes.observedAt === previous.indexes.observedAt && next.nodes.coverage === "exact";
+    partial.close();
+    mutable.runWire = db.runWire;
+    const replaced = new Catalog(mutable);
+    const pending = replaced.refresh().catch(error => error.message);
+    mutable.source = { ...source, generation: source.generation + 1 };
+    const dropped = await pending;
+    replaced.close();
+    reader.close();
+    pool.close();
+    return { summaries, retained, sampleSize: sampleRows.length, coverage: sample.coverage,
+      center: edges[0][0].value.id, size: edges.length, wrong, dropped,
+      found: inspected === outside[2].value.id && rel === outside[1].value.id };
+  }, files);
+  const [a, b, basic, large] = results.summaries;
+  for (const [source, count] of [[a, 2], [b, 3]]) {
+    assert.equal(source.nodes.value, count + 1, source.nodes.error);
+    assert.equal(source.relationships.value, count, source.relationships.error);
+    assert.deepEqual(source.types.value, [{ name: "SET_IN", count }], source.types.error);
+    assert.deepEqual(source.labels.value, [{ name: "Book", count: 1 }, { name: "Place", count }],
+      source.labels.error);
+    assert.equal(source.labels.coverage, "exact");
+    assert.ok(source.labels.observedAt > 0);
+    assert.ok(source.nodeProperties.value?.some(p => p.key === "isbn" && p.owner === "Book" &&
+      p.types.some(type => type.includes("STRING"))), source.nodeProperties.error);
+  }
+  assert.equal(basic.indexes.value?.length, 2, basic.indexes.error);
+  assert.equal(basic.constraints.value?.length, 1, basic.constraints.error);
+  assert.ok(basic.relationshipProperties.value?.some(p => p.key === "since"), basic.relationshipProperties.error);
+  assert.equal(large.nodes.value, 2037);
+  assert.equal(large.relationships.value, 4163);
+  assert.equal(results.retained, true);
+  assert.equal(results.sampleSize, 200);
+  assert.equal(results.coverage, "sampled");
+  assert.equal(results.center, 2036);
+  assert.equal(results.size, 50);
+  assert.equal(results.found, true);
+  assert.match(results.wrong, /another source/);
+  assert.match(results.dropped, /no longer open/);
 }
 
 test("the staged viewer excludes fixtures and worker test helpers", async () => {
