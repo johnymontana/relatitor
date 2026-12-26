@@ -12,6 +12,8 @@ pub mod typography;
 mod catalog;
 #[path = "browser/explore.rs"]
 mod explore;
+#[path = "browser/matching.rs"]
+mod matching;
 #[path = "browser/views.rs"]
 mod views;
 

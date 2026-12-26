@@ -2,6 +2,7 @@
 //! as Query. Every lens and the inspector refer to the same returned nodes.
 
 pub mod catalog;
+pub mod matching;
 pub mod source;
 
 use crate::explore::projection::{self, Property};
