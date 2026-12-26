@@ -8,6 +8,8 @@ pub mod page;
 pub mod theme;
 pub mod typography;
 
+#[path = "browser/catalog.rs"]
+mod catalog;
 #[path = "browser/explore.rs"]
 mod explore;
 #[path = "browser/views.rs"]

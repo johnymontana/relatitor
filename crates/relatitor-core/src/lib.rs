@@ -69,6 +69,11 @@ pub mod explore {
     pub mod projection;
 }
 
+#[cfg(target_arch = "wasm32")]
+pub mod inspect {
+    pub mod statements;
+}
+
 pub mod viewer;
 
 // Only the three read-only tabs are built for the browser. A surface keeps
@@ -92,7 +97,7 @@ pub mod shell {
 pub mod settings;
 
 #[cfg(target_arch = "wasm32")]
-#[path = "catalog/model.rs"]
+#[path = "catalog/browser.rs"]
 pub mod catalog;
 
 #[cfg(target_arch = "wasm32")]
