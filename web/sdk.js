@@ -1,3 +1,4 @@
+import { createChanges } from "./sdk-changes.js";
 // Development-only, no engine or renderer imports. The app initializes the
 // pinned binding and supplies Rust's wire adapters in its dedicated worker.
 import { ticket, serve } from "./protocol.js";
@@ -29,11 +30,14 @@ function ownerBridge(inspect, kind) {
   let revision = 0;
   const trace = workerTrace(event => port.postMessage({type:"trace",event,grant:active,revision}));
   const observers = [];
+  let changes;
+  observers.push({observe:record => changes?.observe(record)});
 
   function deactivate() {
     active = null;
     trace.detach();
     queue.clear();
+    changes = null;
     clearTimeout(timer);
     timer = null;
   }
@@ -71,6 +75,7 @@ function ownerBridge(inspect, kind) {
       if (data.kind !== kind) return close();
       deactivate();
       active = data.grant;
+      if (data.changes) changes = createChanges(event => emit("change",event));
       return;
     }
     if (data.grant !== active) return;
@@ -227,6 +232,16 @@ function registration(port, source, unregister) {
 
   const pending = new Map();
   let serial = 0, grant, connection;
+  let retry;
+
+  // Keep only the latest invalidation while the port's delivery window
+  // is full. A sequence gap is surfaced explicitly by the viewer.
+  function publish(event) {
+    clearTimeout(retry);
+    if (connection && !connection.change(source,event)) {
+      retry = setTimeout(() => publish(event),100);
+    }
+  }
 
   function read(request,signal) {
     if (!grant || signal.aborted) throw fail("cancelled");
@@ -262,7 +277,7 @@ function registration(port, source, unregister) {
       return;
     }
     if (data.type === "change") {
-      connection.change(source,data.event);
+      if (source.capabilities.includes("change")) publish(data.event);
       return;
     }
     pending.get(data.id)?.(data.code,data.wire);
@@ -273,6 +288,7 @@ function registration(port, source, unregister) {
     if (!grant) return;
     for (const finish of pending.values()) finish("closed");
     port.postMessage({type:"detach",grant:grant.connection});
+    clearTimeout(retry);
     grant = connection = null;
   }
   return {
@@ -311,6 +327,7 @@ export function createRegistry() {
     if (!validKind(kind) || !within(name,256) || !name.trim() ||
         !(port instanceof MessagePort) || claimed.has(port)) throw fail("unsupported");
     const capabilities = ["read","safe"];
+    if (changes === true) capabilities.push("change");
     if (explain) capabilities.push("explain");
     if (trace === true) capabilities.push("trace");
     const source = Object.freeze({id:crypto.randomUUID(),generation:++generation,
