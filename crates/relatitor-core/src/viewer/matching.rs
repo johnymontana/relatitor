@@ -25,12 +25,13 @@ pub(crate) fn normalize(value: &Value) -> Option<String> {
 
 /// [`normalize`] for text that is not a property value.
 pub(crate) fn normalize_text(text: &str) -> Option<String> {
-    let name = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    (!name.is_empty()).then_some(name)
+    let mut words = text.split_whitespace();
+    let mut name = String::from(words.next()?);
+    for word in words {
+        name.push(' ');
+        name.push_str(word);
+    }
+    Some(name.to_lowercase())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -55,7 +56,6 @@ pub struct Side {
     pub complete: bool,
     pub error: Option<String>,
     pub rules: Vec<Rule>,
-    #[serde(default)]
     pub rows: Vec<Vec<Value>>,
 }
 
@@ -252,29 +252,30 @@ fn index_nodes(
             .iter()
             .enumerate()
             .filter(|(_, r)| node.labels.contains(&r.label));
-        let (rule, result) = match (rules.next(), rules.next()) {
-            (None, _) => (None, Err("No label mapping.")),
-            (Some((i, r)), None) => (Some(i), key(&node, r)),
-            _ => (None, Err("Multiple label mappings.")),
+        let result = match (rules.next(), rules.next()) {
+            (None, _) => Err((None, Status::Unknown, "No label mapping.")),
+            (Some((i, r)), None) => key(&node, r)
+                .map(|value| (i, value))
+                .map_err(|reason| (Some(i), Status::Unknown, reason)),
+            _ => Err((None, Status::Ambiguous, "Multiple label mappings.")),
         };
         let member = Member {
             element: side.source.node(node.id),
             value: Value::Node(node),
         };
         match result {
-            Ok(value) => {
-                let i = rule.expect("a key has a rule");
+            Ok((i, value)) => {
                 let group = index.entry((i, encoded(&value)?)).or_insert_with(|| {
                     let reason = match side.rules[i].mode {
                         Mode::Exact => "Exact typed key.",
                         Mode::Normalized => "Normalized name.",
                     };
-                    Group::new(Status::Unchanged, reason, rule, Some(value))
+                    Group::new(Status::Unchanged, reason, Some(i), Some(value))
                 });
                 group.push(candidate, member);
             }
-            Err(reason) => {
-                let mut group = Group::new(Status::Unknown, reason, rule, None);
+            Err((rule, status, reason)) => {
+                let mut group = Group::new(status, reason, rule, None);
                 group.push(candidate, member);
                 unresolved.push(group);
             }
@@ -349,6 +350,24 @@ fn graph(side: &Side) -> Result<Graph, String> {
     Ok(graph)
 }
 
+// In-memory captures may bypass the Wasm JSON entry point. Check their
+// serialized budget without allocating another copy of either observation.
+struct Budget(usize);
+
+impl std::io::Write for Budget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(bytes.len())
+            .ok_or_else(|| std::io::Error::other("Narrow the comparison to 16 MiB of results."))?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn validate(input: &Input) -> Result<(), String> {
     let a = &input.baseline.rules;
     let b = &input.candidate.rules;
@@ -371,7 +390,7 @@ fn validate(input: &Input) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    serde_json::to_writer(Budget(MAX_BYTES), input).map_err(|e| e.to_string())
 }
 
 /// Compare the graphs returned in the two sets of rows. The caller chooses
@@ -470,3 +489,6 @@ pub fn compare(input: &Input) -> Result<Report, String> {
         relationships,
     })
 }
+
+#[cfg(test)]
+mod tests;

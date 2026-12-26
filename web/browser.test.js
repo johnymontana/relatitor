@@ -75,6 +75,41 @@ async function drop(page, data) {
   }, data);
 }
 
+test("Graph matching preserves typed keys and source versions through Wasm", async t => {
+  const { browser, url } = await start(t, true);
+  await t.test("exact integers and partial observations", async context => {
+    const page = await viewerPage(browser, url, "light", context);
+    const { shared, unknown, error } = await page.evaluate(async () => {
+      const { compare_graphs } = await import("./dist/viewer.js");
+      const { stringifyWire } = await import("./across.js");
+      const side = (id, version) => ({
+        source: { id: 3, generation: 2 }, label: "A", version, complete: true,
+        rules: [{ label: "Book", property: "isbn", mode: "exact" }],
+        rows: [[{ type: "NODE", value: {
+          id, labels: ["Book"], properties: { isbn: { type: "INTEGER", value: 9007199254740993n } },
+        } }]],
+      });
+      const input = { baseline: side(9007199254740993n, "before"), candidate: side(7, "after") };
+      const run = () => JSON.parse(compare_graphs(stringifyWire(input)));
+      const shared = run();
+      input.candidate.rows[0][0].value.properties.isbn.value -= 1n;
+      input.candidate.complete = false;
+      const unknown = run();
+      input.candidate.rules[0].mode = "normalized";
+      try { run(); } catch (error) { return { shared, unknown, error: String(error) }; }
+      throw new Error("Mismatched modes accepted");
+    });
+    assert.deepEqual([shared.baseline.version, shared.candidate.version], ["before", "after"]);
+    assert.deepEqual(shared.nodes.map(group => group.status), ["unchanged"]);
+    assert.deepEqual(shared.nodes[0].baseline[0].element, {
+      source: { id: 3, generation: 2 }, kind: "node", id: "9007199254740993",
+    });
+    assert.equal(shared.nodes[0].candidate[0].element.id, "7");
+    assert.deepEqual(unknown.nodes.map(group => group.status), ["unknown", "unknown"]);
+    assert.match(error, /same key mode/);
+  });
+});
+
 test("Relate 1.6.0 in a dedicated worker", async t => {
   const { browser, url } = await start(t);
   const file = new Uint8Array(await readFile(new URL("../fixtures/out/browser.rl", import.meta.url)));
