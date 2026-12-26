@@ -167,7 +167,8 @@ pub fn align(columns: &[Option<Catalog>], requested: Option<usize>) -> Result<Ma
                 Field::RelationshipProperties => "Relationship properties",
                 Field::Indexes => "Indexes",
                 Field::Constraints => "Constraints",
-                Field::Nodes => "Nodes", Field::Relationships => "Relationships",
+                Field::Nodes => "Nodes",
+                Field::Relationships => "Relationships",
             }
             .to_owned()
         } else {
@@ -185,4 +186,63 @@ pub fn align(columns: &[Option<Catalog>], requested: Option<usize>) -> Result<Ma
         rows,
         statements: SUMMARY.into_iter().collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample(id: u32, n: u64, coverage: &str, groups: serde_json::Value) -> Option<Catalog> {
+        Some(
+            serde_json::from_value(json!({
+                "source":{"id":id,"generation":1},
+                "nodes":{"value":n,"coverage":"exact","observedAt":1200},
+                "labels":{"value":groups,"coverage":coverage,"observedAt":1100},
+                "constraints":{"value":null,"coverage":"unsupported","observedAt":1100}
+            }))
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn failed_empty_partial_stale_and_unknown_are_distinct() {
+        let columns = [
+            None,
+            sample(1, 3, "exact", json!([{"name":"Book","count":1}])),
+            sample(2, 4, "sampled", json!([])),
+            sample(3, 0, "exact", json!([])),
+            sample(4, 1, "stale", json!([{"name":"Book","count":12}])),
+        ];
+        let matrix = align(&columns, Some(0)).unwrap();
+        assert_eq!(matrix.reference, Some(1));
+        let cells = |field| {
+            &matrix
+                .rows
+                .iter()
+                .find(|row| row.field == field)
+                .unwrap()
+                .cells
+        };
+        assert_eq!(cells(Field::Nodes)[2].difference.as_deref(), Some("+1"));
+        assert_eq!(cells(Field::Constraints)[2].value, "Unsupported");
+        let labels = cells(Field::Labels);
+        assert_eq!(labels[0].value, "Unknown");
+        assert_eq!(labels[2].value, "Not observed");
+        assert_eq!(labels[3].value, "Absent");
+        assert_eq!(labels[4].value, "12");
+        for i in [0, 2, 4] {
+            assert_eq!(labels[i].difference, None);
+        }
+        assert_eq!(labels[3].difference.as_deref(), Some("Missing"));
+        let other = align(&columns, Some(2)).unwrap();
+        assert_eq!(other.rows[0].cells[1].difference.as_deref(), Some("-1"));
+        assert!(
+            other
+                .rows
+                .iter()
+                .filter(|r| r.field == Field::Labels)
+                .all(|r| r.cells.iter().all(|c| c.difference.is_none()))
+        );
+    }
 }
