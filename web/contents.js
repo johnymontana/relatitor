@@ -113,6 +113,7 @@ export class Contents {
       this.render();
     };
     el("run").onclick = () => this.read(this.columns.filter(c => c.schema.available));
+    this.render();
   }
 
   review(targets) {

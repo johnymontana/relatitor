@@ -24,6 +24,9 @@ export function contentsTests(start,viewerPage) {
         await page.waitForFunction(() => document.querySelectorAll(".source").length===3 &&
           [...document.querySelectorAll(".source span")].every(e => !e.textContent));
         await button("Fleet").click();
+        await button("Contents").press("Enter");
+        assert.equal(await button("Compare contents").isEnabled(),false);
+        await button("Databases").click();
         await button("Select open").click();
         await button("Contents").press("Enter");
         assert.equal(await field("Key",0).inputValue(),"isbn");
@@ -112,6 +115,12 @@ export function contentsTests(start,viewerPage) {
         await page.keyboard.press("Enter");
         await page.waitForFunction(() => document.querySelector("#status").textContent.includes("Mars (Planet)"));
         assert.equal(await page.evaluate(() => workerHarness.reads),reads+1);
+        await button("Fleet").click();
+        await button("Databases").press("Enter");
+        await button("Clear").click();
+        await button("Contents").press("Enter");
+        assert.equal(await pairs.count(),0);
+        assert.equal(await details(),"");
       });
     }
   });
