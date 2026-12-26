@@ -459,6 +459,9 @@ async function viewerPage(browser, url, colorScheme, t) {
   return page;
 }
 
+import { linkedTests } from "./linked.test.js";
+linkedTests(start, viewerPage);
+
 async function status(page, expected) {
   try {
     await page.waitForFunction(text => document.querySelector("#status").textContent.includes(text), expected);

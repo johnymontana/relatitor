@@ -23,7 +23,12 @@ export class CompareSurface {
     const active = () => this.frame === frame && frame.isConnected && current();
     const child = frame.contentWindow;
     const media = matchMedia("(prefers-color-scheme: dark)");
-    const theme = () => JSON.parse(comparison_theme(media.matches));
+    const theme = () => {
+      const [colors, roles] = JSON.parse(comparison_theme(media.matches));
+      const container = host.closest("dialog") ?? host;
+      for (const [name, color] of Object.entries(roles)) container.style.setProperty(name, color);
+      return colors;
+    };
     child.__RELATITOR = {theme:theme()};
     const send = command => {
       if (active()) child.nvlBridge.receive(command);

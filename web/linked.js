@@ -122,7 +122,10 @@ class Pane {
   }
 
   select(item) {
+    const {source} = this.target;
     if (!this.surface || (item && !this.records.has(key(item)))) return;
+    if (item?.source && (item.source.id !== source.id ||
+        item.source.generation !== source.generation)) return;
     this.surface.select(item);
     this.highlight(item);
   }
@@ -155,6 +158,7 @@ class Pane {
     this.graph?.free();
     this.graph = null;
     this.records.clear();
+    this.chosen = this.tabStop = this.inspector = this.host = null;
     this.root.replaceChildren(text("h2", this.target.label), text("p", message));
   }
 }
@@ -182,11 +186,18 @@ export class Mappings {
     });
     const row = bar(...inputs, mode, button("Remove mapping", () => {
       row.remove();
+      this.number();
       if (!this.rows.childElementCount) this.add();
       this.changed();
     }));
+    row.setAttribute("role", "group");
     this.rows.append(row);
+    this.number();
     inputs[0].focus();
+  }
+
+  number() {
+    Array.from(this.rows.children).forEach((row,i) => row.setAttribute("aria-label", "Mapping " + (i + 1)));
   }
 
   rules(index) {
@@ -232,6 +243,7 @@ export class LinkedGraphs {
     this.grid.className = "graph-pair";
     dialog.append(this.controls, bar(...this.pickers, this.at), settings, this.notice, this.grid);
     dialog.onclose = () => {
+      if (dialog.open) return;
       this.endOverlay(false);
       for (const pane of this.panes) pane.unmount();
     };
@@ -353,6 +365,7 @@ export class LinkedGraphs {
 
   unlink() {
     this.endOverlay();
+    if (this.report) for (const pane of this.panes) pane.select(null);
     this.report = null;
     this.notice.replaceChildren();
     this.link.textContent = "Link selections";

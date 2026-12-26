@@ -45,7 +45,7 @@ pub fn comparison_theme(dark: bool) -> Result<String, String> {
     } else {
         Appearance::Light
     });
-    json(page::theme_colours(&theme))
+    json((page::theme_colours(&theme), super::theme_roles(&theme)))
 }
 
 impl ComparisonGraph {
