@@ -10,6 +10,8 @@ pub mod typography;
 
 #[path = "browser/catalog.rs"]
 mod catalog;
+#[path = "browser/comparison.rs"]
+mod comparison;
 #[path = "browser/explore.rs"]
 mod explore;
 #[path = "browser/matching.rs"]
