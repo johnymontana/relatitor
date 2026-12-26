@@ -10,6 +10,8 @@ pub mod typography;
 
 #[path = "browser/catalog.rs"]
 mod catalog;
+#[path = "browser/comparison.rs"]
+mod comparison;
 #[path = "browser/explore.rs"]
 mod explore;
 #[path = "browser/schema.rs"]
@@ -140,6 +142,15 @@ struct Viewer {
     popup: Option<(Popup, Option<Target>)>,
 }
 
+fn theme_roles(theme: &Theme) -> BTreeMap<&'static str, String> {
+    theme
+        .token_groups()
+        .into_iter()
+        .flat_map(|group| group.tokens)
+        .map(|token| (token.name, page::css_colour(token.colour)))
+        .collect()
+}
+
 impl Viewer {
     fn new(window: &Window, cx: &mut Context<Self>) -> Self {
         let appearance = match window.appearance() {
@@ -147,14 +158,8 @@ impl Viewer {
             _ => Appearance::Light,
         };
         let theme = Theme::for_appearance(appearance);
-        let roles: BTreeMap<_, _> = theme
-            .token_groups()
-            .into_iter()
-            .flat_map(|group| group.tokens)
-            .map(|token| (token.name, page::css_colour(token.colour)))
-            .collect();
         let config = serde_json::json!({
-            "roles":roles, "theme":page::theme_colours(&theme),
+            "roles":theme_roles(&theme), "theme":page::theme_colours(&theme),
             "statements":{"nodes":viewer::NODE_COUNT,"relationships":viewer::EDGE_COUNT,"sample":viewer::SAMPLE},
         });
         let view = cx.weak_entity();

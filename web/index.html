@@ -6,6 +6,7 @@
 <title>Relatitor · Read-only viewer</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./viewer.css">
+<link rel="stylesheet" href="./linked.css">
 <body id="drop">
   <p id="loading">Opening Relatitor…</p>
   <div id="files" hidden>
@@ -58,6 +59,7 @@
       <div id="observations" hidden>
         <div class="tools">
           <select id="observation" aria-label="Result observation"></select>
+          <button id="compare-graphs" aria-haspopup="dialog">Compare graphs</button>
           <select id="view-mode" aria-label="Result layout">
             <option>Grouped</option><option>Stacked</option>
           </select>

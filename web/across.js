@@ -9,6 +9,8 @@ export function stringifyWire(value) {
     typeof item === "bigint" ? JSON.rawJSON(item.toString()) : item);
 }
 
+export function parseWire(text) { return JSON.parse(text, exact); }
+
 function exact(_, value, context) {
   if (Number.isInteger(value) && !Number.isSafeInteger(value)) {
     if (!context?.source) throw new Error("Update the browser to read large integers exactly.");
@@ -101,7 +103,7 @@ export async function startAcross({ targets, resolve, statement, parameters = "{
       // A failure before the first await must not recurse into this loop.
       Promise.resolve().then(() => run && read(i)).catch(failed);
     }
-    const report = JSON.parse(run.report(), exact);
+    const report = parseWire(run.report());
     if (run.complete()) {
       release();
       finish(report);

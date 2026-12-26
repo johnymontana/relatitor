@@ -1,0 +1,33 @@
+.linked-graphs {
+  width:min(1380px,94vw); height:90vh; box-sizing:border-box; padding:16px;
+  border:1px solid var(--line-strong); border-radius:12px; color:var(--text);
+  background:var(--ground); overflow-wrap:anywhere;
+}
+.linked-graphs::backdrop { background:color-mix(in srgb,var(--shadow) 65%,transparent) }
+.linked-graphs > .tools { margin-bottom:10px }
+.linked-graphs h1, .graph-pane h2 { flex:1; min-width:140px }
+.linked-graphs > details { padding:10px 12px; margin-bottom:8px; background:var(--chrome); border-radius:8px }
+.linked-graphs summary { cursor:pointer; font-weight:600 }
+.linked-graphs details .tools { margin:8px 0 }
+.linked-graphs details input { min-width:0; flex:1 1 100px; background:var(--raised); padding:6px; border:1px solid var(--line-strong); border-radius:6px }
+.linked-graphs [role=status] { max-height:80px; overflow:auto; margin-bottom:8px }
+.linked-graphs [role=status] button, .linked-graphs details > button { margin:4px 6px 0 0 }
+.graph-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.graph-pane {
+  min-width:0; padding:10px; background:var(--raised); border-radius:10px;
+  border:1px solid var(--line); display:flex; flex-direction:column; gap:8px;
+}
+.graph-pane > span { color:var(--muted); font-size:13px }
+.comparison-host { height:clamp(200px,35vh,460px); border:1px solid var(--line); border-radius:6px; overflow:hidden }
+.comparison-host iframe { width:100%; height:100%; display:block; border:none }
+.graph-table { height:clamp(110px,18vh,230px); position:relative; overflow:auto }
+.graph-table table { width:100%; border-collapse:collapse; text-align:left; font-size:13px }
+.graph-table th { position:sticky; top:0; color:var(--muted); background:var(--chrome); padding:6px }
+.graph-table td { padding:3px 6px; border-bottom:1px solid var(--line) }
+.graph-table button { text-align:left; white-space:normal; overflow-wrap:anywhere; padding:3px 6px; scroll-margin-top:34px }
+.linked-graphs button[aria-pressed=true] { background:var(--accent-strong); color:var(--on-strong) }
+.graph-pane pre { margin:0; padding:8px; white-space:pre-wrap; overflow:auto; height:76px; background:var(--chrome); font:13px/1.4 ui-monospace,monospace }
+@media(max-width:760px) {
+  .graph-pair { grid-template-columns:minmax(0,1fr) }
+  .linked-graphs select { max-width:100% }
+}

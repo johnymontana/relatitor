@@ -197,3 +197,26 @@ each independent read. There is no shared transaction.
   are omitted. Selected data can be sensitive. Review before exporting.
 - The runner limits input from workers to 16 MiB per run, 256 data columns
   and 250,000 aligned cells. A limited source has its own outcome.
+
+### Compare result graphs
+
+After the query above, choose **Compare graphs**. Select a completed open
+source for each pane. Fit, zoom, pan and inspect independently. On narrow
+windows the panes stack. Tab to each table and use Up, Down, Home or End,
+then Enter. Selecting a node or edge shows the original returned values.
+No further read is needed.
+
+Open **Link selections by key**. Enter `Book` and `isbn` on each side.
+Choose **Add mapping** and enter `Place` and `name` on each side. Choose
+**Link selections** to apply the mappings. Exact keys keep their types.
+Normalized names lower-case text and collapse whitespace. Local IDs never
+link records across sources. Selecting Red Mars highlights its counterpart.
+Earth is #2 in A and #3 in B. Mars (Planet) in B has no counterpart in A.
+For ambiguous keys, choose a candidate explicitly. Edges require mapped
+endpoints in the same direction.
+
+Each pane accepts at most 1,000 nodes and 2,000 relationships. Include both
+endpoints in the query. Narrow large results with a filter or limit. A
+truncated result only describes the rows shown. **Return to results**
+releases both temporary graph pages. Reopening the same pair restores the
+settled positions and camera while the observation and sessions are current.

@@ -97,6 +97,8 @@ The app uses the installed `relate` CLI through a small trait in the core when t
 
 These actions change what the window shows and run nothing in Relate, so they map to no Relate command (ADR-0007). Every action, these included, is registered in `crates/relatitor/src/shell/registry.rs`, and a test checks that each registered action has its row in this file. Shortcuts are written for macOS; on Windows and Linux ⌘ is Ctrl and ⌥ is Alt.
 
+Browser Query across → Compare graphs (#767) is a browser-only view of completed results. Choose a pair, fit or zoom one graph, inspect a record or link selections by explicit keys. These controls issue no query and have no desktop palette binding.
+
 ### Shell and palette
 
 | Action id | Title | Shortcut |
