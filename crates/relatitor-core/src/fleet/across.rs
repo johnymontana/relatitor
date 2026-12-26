@@ -3,8 +3,9 @@
 //! no join and node identities never cross a store boundary.
 
 mod export;
-mod stack;
-pub use stack::{Entry, Progress, Stack, Target, Totals};
+pub use crate::across::{Entry, Progress, Totals, parameters};
+pub type Stack = crate::across::Stack<std::path::PathBuf>;
+pub type Target = crate::across::Target<std::path::PathBuf>;
 
 use std::path::Path;
 use std::sync::{Arc, mpsc::TryRecvError};
@@ -13,48 +14,20 @@ use super::{
     Row,
     read::{Event, Reads},
 };
-use crate::cypher::{TokenKind, tokenize};
-use crate::query::{ParamKind, missing_parameters, parse_param};
-use crate::result::{ResultSet, Value};
+use crate::across::validate;
+use crate::result::ResultSet;
 use crate::session::{Params, RunOptions, SessionError};
 use crate::settings::Guardrails;
 
-/// The field accepts a single JSON object, converted with the same typed
-/// parameter parser as Query. Text is never substituted into a statement.
-pub fn parameters(text: &str) -> Result<Params, String> {
-    if text.trim().is_empty() {
-        return Ok(Params::new());
+impl Stack {
+    pub(crate) fn new(rows: &[Row]) -> Self {
+        Self::from_targets(rows.iter().enumerate().map(|(i, row)| {
+            (
+                row.path.clone(),
+                super::context::source_label(i, &row.context_name()),
+            )
+        }))
     }
-    match parse_param(ParamKind::Json, text) {
-        Ok(Value::Map(map)) => Ok(map),
-        _ => Err("Enter parameters as a JSON object.".into()),
-    }
-}
-
-fn validate(statement: &str, params: &Params) -> Result<(), String> {
-    let mut started = false;
-    let mut ended = false;
-    for token in tokenize(statement) {
-        if matches!(token.kind, TokenKind::Comment | TokenKind::Whitespace) {
-            continue;
-        }
-        if ended {
-            return Err("Run one statement at a time.".into());
-        }
-        if &statement[token.range] == ";" {
-            ended = true;
-        } else {
-            started = true;
-        }
-    }
-    if !started {
-        return Err("Enter a statement.".into());
-    }
-    let missing = missing_parameters(statement, params);
-    if !missing.is_empty() {
-        return Err(format!("Missing parameters: ${}", missing.join(", $")));
-    }
-    Ok(())
 }
 
 /// A run owns its progress, typed results and cancellation. The UI polls

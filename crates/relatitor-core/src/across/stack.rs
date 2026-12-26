@@ -3,10 +3,8 @@
 //! whole columns of nulls for stores that lack them.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::fleet::{Row, context::source_label};
 use crate::result::{ResultSet, Value};
 use crate::session::{Rejection, SessionError};
 
@@ -78,8 +76,9 @@ impl Span {
 }
 
 #[derive(Clone)]
-pub struct Target {
-    pub path: PathBuf,
+pub struct Target<S> {
+    /// A desktop path or the exact browser source incarnation.
+    pub path: S,
     pub progress: Progress,
     name: Value,
     // A group can fold while a background export still shares this stack.
@@ -91,7 +90,7 @@ pub struct Target {
     grouped: Span,
 }
 
-impl Target {
+impl<S> Target<S> {
     fn span(&self, grouped: bool) -> Span {
         if grouped { self.grouped } else { self.flat }
     }
@@ -141,12 +140,12 @@ pub enum Entry {
 }
 
 #[derive(Clone)]
-pub struct Stack {
-    targets: Vec<Target>,
+pub struct Stack<S> {
+    targets: Vec<Target<S>>,
     columns: Vec<String>,
 }
 
-pub(super) fn unique_title(name: &str, used: &mut BTreeSet<String>) -> String {
+pub(crate) fn unique_title(name: &str, used: &mut BTreeSet<String>) -> String {
     let mut title = name.to_owned();
     let mut next = 2;
     while !used.insert(title.clone()) {
@@ -156,14 +155,32 @@ pub(super) fn unique_title(name: &str, used: &mut BTreeSet<String>) -> String {
     title
 }
 
-impl Stack {
-    pub(super) fn new(rows: &[Row]) -> Self {
-        let targets = rows
+/// Match duplicate column names by occurrence, independently per database.
+fn keys(result: &ResultSet) -> impl Iterator<Item = (&str, usize)> {
+    let mut counts = BTreeMap::new();
+    result.columns.iter().map(move |column| {
+        let count = counts.entry(&column.name).or_insert(0);
+        *count += 1;
+        (column.name.as_str(), *count)
+    })
+}
+
+impl<S> Stack<S> {
+    pub(super) fn union_width(&self, incoming: &ResultSet) -> usize {
+        self.targets
             .iter()
-            .enumerate()
-            .map(|(i, row)| Target {
-                path: row.path.clone(),
-                name: Value::String(source_label(i, &row.context_name())),
+            .filter_map(|t| t.result.as_deref())
+            .chain(std::iter::once(incoming))
+            .flat_map(keys)
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    pub(crate) fn from_targets(rows: impl Iterator<Item = (S, String)>) -> Self {
+        let targets = rows
+            .map(|(path, label)| Target {
+                path,
+                name: Value::String(label),
                 progress: Progress::Waiting,
                 collapsed: false,
                 result: None,
@@ -178,11 +195,11 @@ impl Stack {
         }
     }
 
-    pub(super) fn reading(&mut self, index: usize) {
+    pub(crate) fn reading(&mut self, index: usize) {
         self.targets[index].progress = Progress::Reading;
     }
 
-    pub(super) fn finish(&mut self, index: usize, result: Result<ResultSet, SessionError>) {
+    pub(crate) fn finish(&mut self, index: usize, result: Result<ResultSet, SessionError>) {
         let target = &mut self.targets[index];
         target.progress = match result {
             Ok(data) => {
@@ -200,7 +217,7 @@ impl Stack {
         };
     }
 
-    pub(super) fn end_pending(&mut self, error: SessionError) {
+    pub(crate) fn end_pending(&mut self, error: SessionError) {
         for i in 0..self.targets.len() {
             if self.targets[i].progress.pending() {
                 self.finish(i, Err(error.clone()));
@@ -210,7 +227,7 @@ impl Stack {
 
     /// Deterministic target order, including when a slow store finishes
     /// last. Preserve duplicate names by matching each occurrence in turn.
-    pub(super) fn align(&mut self) {
+    pub(crate) fn align(&mut self) {
         self.offsets();
         self.columns.truncate(1);
         let mut used = BTreeSet::from(["database".to_owned(), "status".to_owned()]);
@@ -220,12 +237,9 @@ impl Stack {
                 continue;
             };
             target.columns.clear();
-            let mut occurrences = BTreeMap::new();
-            for (source, column) in result.columns.iter().enumerate() {
-                let occurrence = occurrences.entry(&column.name).or_insert(0);
-                *occurrence += 1;
-                let index = union.entry((&column.name, *occurrence)).or_insert_with(|| {
-                    self.columns.push(unique_title(&column.name, &mut used));
+            for (source, key) in keys(result).enumerate() {
+                let index = union.entry(key).or_insert_with(|| {
+                    self.columns.push(unique_title(key.0, &mut used));
                     self.columns.len() - 1
                 });
                 target.columns.insert(*index, source);
@@ -257,7 +271,8 @@ impl Stack {
         }
     }
 
-    pub(super) fn toggle_group(&mut self, index: usize) {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn toggle_group(&mut self, index: usize) {
         if let Some(target) = self.targets.get_mut(index)
             && matches!(target.progress, Progress::Done { shown: 1.., .. })
         {
@@ -266,7 +281,12 @@ impl Stack {
         }
     }
 
-    pub fn targets(&self) -> &[Target] {
+    pub fn partial(&self) -> bool {
+        let counts = self.totals();
+        counts.succeeded < self.targets().len() || (counts.shown as u64) < counts.total
+    }
+
+    pub fn targets(&self) -> &[Target<S>] {
         &self.targets
     }
     pub fn totals(&self) -> Totals {
@@ -277,7 +297,7 @@ impl Stack {
                 Progress::Done { shown, total } => {
                     counts.succeeded += 1;
                     counts.shown += shown;
-                    counts.total += total;
+                    counts.total = counts.total.saturating_add(total);
                 }
                 Progress::Failed(_) => counts.failed += 1,
                 Progress::Locked => counts.locked += 1,
@@ -341,9 +361,10 @@ impl Stack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::Status;
+    use crate::fleet::{Row, Status};
     use crate::result::{Column, ColumnType, QueryKind};
     use crate::session::StoreForm;
+    use std::path::PathBuf;
     fn row(path: &str) -> Row {
         Row {
             path: path.into(),
@@ -515,7 +536,7 @@ mod tests {
     fn across_groups_offset_only_visible_rows_as_targets_finish() {
         use Entry::{Group, Row};
         let mut stack = Stack::new(&[row("a"), row("b"), row("c"), row("d"), row("e")]);
-        let check = |stack: &Stack, flat: &[Entry], grouped: &[Entry]| {
+        let check = |stack: &Stack<PathBuf>, flat: &[Entry], grouped: &[Entry]| {
             assert_eq!(stack.is_empty(), flat.is_empty());
             for (grouped, expected) in [(false, flat), (true, grouped)] {
                 assert_eq!(stack.len(grouped), expected.len());

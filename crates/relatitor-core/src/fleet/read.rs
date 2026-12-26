@@ -18,11 +18,10 @@ use super::{
     discover::{canonical, is_settings},
     writers::Writers,
 };
+use crate::across::MAX_READERS;
 use crate::engine::RelateEngine;
 use crate::session::{CancelToken, Location, Pending, Session, SessionError};
 use crate::store::{FileId, Fingerprint, handle_id};
-
-const MAX_READERS: usize = 3;
 
 /// Test-only seam: every canonical path a Fleet read opened a snapshot of
 /// in this process, so a test can check that a store is read once.
