@@ -278,7 +278,7 @@ function registration(port, source, unregister) {
     activate(next,server) {
       grant = next;
       connection = server;
-      port.postMessage({type:"activate",grant:grant.connection,kind:source.kind});
+      port.postMessage({type:"activate",grant:grant.connection,kind:source.kind,changes:source.capabilities.includes("change")});
       trace?.activate();
     },
     dispose() {
