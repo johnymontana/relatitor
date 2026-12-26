@@ -1,6 +1,8 @@
 // The only owner of the WASM session, original bytes and OPFS handles (#89).
 import init, { Snapshot } from "./dist/engine.js";
 
+import { bounded } from "./response.js";
+
 let current;
 let ready;
 
@@ -113,12 +115,12 @@ async function dispatch({ action, file, name, statement, params, parameters }) {
   if (action === "stored") return open(name, await readStore(name), true);
   if (!current) throw new Error("Open a .rl file first.");
   if (action === "keep") return keep(current);
-  if (action === "wire") return current.session.run(statement, parameters);
+  if (action === "wire") return bounded(current.session.run(statement, parameters));
   if (action === "run" || action === "explain") {
     const args = JSON.stringify(params, (_, value) =>
       typeof value === "bigint" ? JSON.rawJSON(value.toString()) : value);
     const result = current.session[action](statement, args);
-    return JSON.parse(result, typed);
+    return JSON.parse(bounded(result), typed);
   }
   throw new Error("Unknown session request.");
 }

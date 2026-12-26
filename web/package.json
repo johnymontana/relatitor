@@ -11,5 +11,8 @@
   },
   "devDependencies": {
     "playwright-core": "1.65.1"
+  },
+  "dependencies": {
+    "@relate/relate-wasm": "1.6.0"
   }
 }
