@@ -647,6 +647,88 @@ fn a_path_that_is_not_a_store_says_so() {
     }
 }
 
+/// Issue #163: a store that is damaged opens as a storage failure
+/// (`SessionError::Io`), not as `NotFound` or `NotAStore`. The engine reports
+/// damage by message only and none of them match `NO_STORE_MESSAGES`, so this
+/// pins that outcome; it is re-run on an engine upgrade (ADR-0045).
+#[test]
+fn a_damaged_store_is_a_storage_failure() {
+    fn truncate(path: &Path, len: u64) {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap_or_else(|error| panic!("open {}: {error}", path.display()));
+        file.set_len(len)
+            .unwrap_or_else(|error| panic!("truncate {}: {error}", path.display()));
+    }
+
+    fn parquet_parts(root: &Path) -> Vec<std::path::PathBuf> {
+        let mut out = Vec::new();
+        let mut queue = vec![root.to_path_buf()];
+        while let Some(dir) = queue.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read store directory") {
+                let path = entry.expect("store entry").path();
+                if path.is_dir() {
+                    queue.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "parquet") {
+                    out.push(path);
+                }
+            }
+        }
+        out
+    }
+
+    let dir = tempfile::tempdir().expect("temporary directory");
+
+    // A `.rl` bundle cut to half its length: `.rl file_pages outside physical
+    // file`.
+    let bundle = dir.path().join("people.rl");
+    build_people(&bundle);
+    let len = std::fs::metadata(&bundle).expect("bundle metadata").len();
+    assert!(len > 128, "bundle too small to truncate: {len}");
+    truncate(&bundle, len / 2);
+    let err = Session::open_snapshot(&RelateEngine, &Location::path(&bundle)).unwrap_err();
+    assert!(
+        matches!(err, SessionError::Io { .. }),
+        "truncated .rl bundle opened as {err:?}"
+    );
+
+    // A directory store with a cut `manifest.json`: `EOF while parsing a
+    // value`.
+    let store = dir.path().join("damaged-manifest");
+    build_people(&store);
+    let manifest = store.join("manifest.json");
+    let len = std::fs::metadata(&manifest)
+        .expect("manifest metadata")
+        .len();
+    assert!(len > 8, "manifest too small to truncate: {len}");
+    truncate(&manifest, len / 2);
+    let err = Session::open_snapshot(&RelateEngine, &Location::path(&store)).unwrap_err();
+    assert!(
+        matches!(err, SessionError::Io { .. }),
+        "damaged manifest opened as {err:?}"
+    );
+
+    // A directory store with a cut parquet part: `invalid or out-of-bounds
+    // footer magic`.
+    let store = dir.path().join("damaged-part");
+    build_people(&store);
+    let parts = parquet_parts(&store);
+    assert!(
+        !parts.is_empty(),
+        "a directory store should hold parquet parts"
+    );
+    let part = &parts[0];
+    let len = std::fs::metadata(part).expect("part metadata").len();
+    assert!(len > 8, "part too small to truncate: {len}");
+    truncate(part, len / 2);
+    let err = Session::open_snapshot(&RelateEngine, &Location::path(&store)).unwrap_err();
+    assert!(
+        matches!(err, SessionError::Io { .. }),
+        "damaged part opened as {err:?}"
+    );
+}
+
 #[test]
 fn a_store_newer_than_the_engine_names_both_versions() {
     let dir = tempfile::tempdir().expect("temporary directory");
