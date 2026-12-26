@@ -31,3 +31,7 @@
   .graph-pair { grid-template-columns:minmax(0,1fr) }
   .linked-graphs select { max-width:100% }
 }
+.graph-pair[hidden] { display:none }
+.projection .evidence { display:grid; gap:6px }
+.projection .evidence p { margin:0 }
+.projection .evidence pre { height:auto; max-height:150px }
