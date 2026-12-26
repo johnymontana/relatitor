@@ -151,6 +151,23 @@ Check open databases to review their letters and names. Filtering a checked
 database out removes it from the selection. Reopening the same filename creates
 a new session and requires selecting it again.
 
+## Compare schema
+
+Use **Fleet → Schema → Compare selection** to line up catalog observations
+from checked open databases. **Compare files…** also works with two through
+eight local snapshots. It needs one free worker slot and reads files in order,
+releasing each worker before opening the next. Letters in this matrix follow
+the file picker order. An unreadable file keeps its column.
+
+Change **Reference** to recalculate differences without reading the databases.
+An exact count delta is the column minus the reference. Use arrow keys in the
+matrix for each fact's coverage, timestamp and statement. Absent requires an
+exact observation. A sample can only say that a field was not observed.
+Unsupported metadata, stale facts and unavailable sources have separate
+markers. Retry reads one column. Refresh all reads the entire set. Discard
+releases the matrix and file references. Compare smaller groups if the combined
+catalog exceeds 4 MiB or the matrix exceeds 2,000 rows.
+
 ## Query across
 
 In Fleet, check both catalogue fixtures, then choose **Query across**. Confirm
