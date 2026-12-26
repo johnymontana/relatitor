@@ -30,6 +30,7 @@
       <button id="browse-tab" aria-pressed="true">Databases</button>
       <button id="across-tab" aria-pressed="false">Query across</button>
       <span>Read-only · This browser</span>
+      <button id="schema-tab" aria-pressed="false">Schema</button>
       <button id="back">Back to workspace</button>
     </header>
     <section id="browse">
@@ -72,6 +73,19 @@
         <div id="row-detail" hidden></div>
         <div id="answers" tabindex="0" aria-label="Query results"></div>
       </div>
+    </section>
+    <section id="schema" hidden aria-label="Compare schema">
+      <div class="tools">
+        <button id="schema-use">Compare selection</button>
+        <button id="schema-pick">Compare files…</button>
+        <input type="file" multiple hidden id="schema-files" accept=".rl" aria-label="Schema files">
+        <label>Reference <select id="schema-reference"></select></label>
+        <button id="schema-refresh">Refresh all</button>
+        <button id="schema-reset">Discard matrix</button>
+      </div>
+      <div role="status" id="schema-message"></div>
+      <div id="schema-grid"></div>
+      <div id="schema-detail" role="status"></div>
     </section>
     <footer class="tools">
       <div id="review" role="status"></div>

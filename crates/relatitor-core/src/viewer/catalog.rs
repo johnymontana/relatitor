@@ -49,13 +49,13 @@ pub const SUMMARY: [(Field, &str); 8] = [
     (Field::Constraints, reads::CONSTRAINTS),
 ];
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Group {
     name: String,
     count: u64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Property {
     owner: String,
     key: String,
@@ -63,7 +63,7 @@ pub struct Property {
     mandatory: Option<bool>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Definition {
     name: String,
     kind: String,
@@ -72,7 +72,7 @@ pub struct Definition {
     properties: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum Fact {
     Count(u64),
@@ -112,7 +112,7 @@ fn groups(rows: &ResultSet) -> Result<Fact, String> {
     Ok(Fact::Groups(groups))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Coverage {
     Exact,
@@ -181,7 +181,7 @@ fn reduce(field: Field, wire: &str) -> Result<(Fact, Coverage), String> {
     ))
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Observation {
     pub observed_at: u64,
@@ -190,7 +190,7 @@ pub struct Observation {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Catalog {
     source: Source,
     #[serde(flatten)]
@@ -295,3 +295,5 @@ pub fn lookup(source: Source, request: Lookup) -> Result<Read, String> {
 
 #[cfg(test)]
 mod tests;
+
+pub mod schema;

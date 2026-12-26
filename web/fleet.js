@@ -1,3 +1,4 @@
+import { Schema } from "./schema.js";
 import { QueryEditor } from "./query-across.js";
 import { Catalog } from "./catalog.js";
 
@@ -49,10 +50,25 @@ export class Fleet {
   #preview;
   #request;
 
+  #tabs = new Map();
+  tab(name, activate) {
+    this.#tabs.set(name, activate);
+    el(name + "-tab").onclick = () => {
+      this.dialog.dispatchEvent(new Event("fleet-tab"));
+      for (const id of this.#tabs.keys()) {
+        el(id).hidden = id !== name;
+        el(id + "-tab").setAttribute("aria-pressed", String(id === name));
+      }
+      activate();
+    };
+  }
+
   constructor(host) {
     this.host = host;
     this.dialog = el("workbench");
+    this.tab("browse", () => el("filter").focus());
     this.editor = new QueryEditor(this);
+    this.schema = new Schema(this);
     el("fleet").onclick = () => {
       this.dialog.showModal();
       this.changed();
@@ -168,6 +184,7 @@ export class Fleet {
   review() {
     const selected = this.targets();
     this.editor.review(selected);
+    this.schema.review(selected);
     el("review").textContent = selected.length ? "Selected (" + selected.length + ") · " +
       selected.map(item => item.label).join(", ") : "Select open databases to review them here.";
   }

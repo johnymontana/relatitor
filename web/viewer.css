@@ -75,3 +75,18 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2p
 #answers th, #answers td { font-size:13px; border-bottom:1px solid var(--line); min-width:90px; max-width:480px; padding:6px 12px; white-space:pre-wrap }
 #answers th { background:var(--chrome); color:var(--muted) }
 #answers button { font-size:13px; text-align:left; white-space:normal; overflow-wrap:anywhere; padding:3px 6px; color:var(--accent) }
+
+#schema:not([hidden]) { display:flex; flex-direction:column; gap:12px; padding:14px 20px; min-height:0; overflow:auto; flex:1 }
+#schema-grid { min-height:9rem; overflow:auto; flex:1 }
+#schema table { border-spacing:0; background:var(--raised); text-align:left; width:100% }
+#schema th, #schema td { border-bottom:1px solid var(--line); padding:6px 9px; overflow-wrap:anywhere; min-width:min(10rem,35vw) }
+#schema th { position:sticky; left:0; background:var(--chrome); z-index:1 }
+#schema thead th { top:0; left:auto; z-index:2 }
+#schema thead th:first-child { left:0; z-index:3 }
+#schema thead button { margin-top:5px }
+#schema td button { display:block; text-align:left; width:100%; border-color:transparent; font-variant-numeric:tabular-nums }
+#schema td .delta { border-left:3px solid var(--accent); font-weight:600 }
+#schema td button:focus { outline:2px solid var(--accent) }
+#schema-detail { max-height:22vh; overflow:auto; overflow-wrap:anywhere }
+#schema-detail pre { white-space:pre-wrap; margin:6px 0 }
+#schema select { max-width:40vw; background:var(--raised); color:var(--text); font:inherit; border:1px solid var(--line-strong); padding:6px }

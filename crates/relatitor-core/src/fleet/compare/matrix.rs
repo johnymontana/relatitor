@@ -57,24 +57,7 @@ impl Metric {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Difference {
-    Missing,
-    Extra,
-    Type,
-    Count,
-}
-
-impl Difference {
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Missing => "Missing",
-            Self::Extra => "Extra",
-            Self::Type => "Different type",
-            Self::Count => "Different count",
-        }
-    }
-}
+pub use crate::matrix::Difference;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -142,11 +125,7 @@ fn insert<'a>(
     index: usize,
     n: usize,
 ) {
-    let mut put = |key, value| {
-        values
-            .entry(key)
-            .or_insert_with(|| (0..n).map(|_| None).collect())[index] = Some(value)
-    };
+    let mut put = |key, value| crate::matrix::put(values, n, index, key, value);
     put(Metric::Nodes, Value::Count(catalog.nodes));
     put(Metric::Relationships, Value::Count(catalog.relationships));
     for label in &catalog.labels {
@@ -182,15 +161,12 @@ fn insert<'a>(
 }
 
 fn compare(a: Option<&Value<'_>>, b: Option<&Value<'_>>) -> Option<Difference> {
-    match (a, b) {
-        (None, None) => None,
-        (Some(_), None) => Some(Difference::Missing),
-        (None, Some(_)) => Some(Difference::Extra),
-        (Some(a), Some(b)) if a == b => None,
-        (Some(Value::Count(Count::Unknown)), _) | (_, Some(Value::Count(Count::Unknown))) => None,
-        (Some(Value::Count(_)), Some(Value::Count(_))) => Some(Difference::Count),
-        _ => Some(Difference::Type),
-    }
+    crate::matrix::compare(
+        a,
+        b,
+        |v| !matches!(v, Value::Count(Count::Unknown)),
+        |v| matches!(v, Value::Count(_)),
+    )
 }
 
 pub(super) fn align(columns: &[Column]) -> Vec<Record> {

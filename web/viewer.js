@@ -278,7 +278,7 @@ window.viewer = {
       document.documentElement.style.setProperty(name, colour);
     }
     element("loading").remove();
-    fleet = new Fleet({ entries, nextLabel, add, close, copies, graph(entry, inspect) {
+    fleet = new Fleet({ pool, entries, nextLabel, add, close, copies, graph(entry, inspect) {
       activate(entry, true);
       if (inspect) emit("inspect", JSON.stringify(inspect));
       else emit("overview", JSON.stringify(entry.session.source));

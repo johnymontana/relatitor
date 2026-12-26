@@ -42,6 +42,7 @@ pub enum CatalogSource {
 /// Whether an index or a constraint is on nodes or on relationships.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[derive(serde::Deserialize)]
 pub enum EntityKind {
     Node,
     Relationship,
