@@ -46,6 +46,13 @@ export class Schema {
     this.busy = false;
   }
 
+  revoke(source) {
+    if (this.columns.some(c => c.source === source)) {
+      this.replace([]);
+      this.render();
+    }
+  }
+
   review(selected) {
     el("use").disabled = selected.length < 2;
     let changed = false;

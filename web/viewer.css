@@ -90,3 +90,8 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2p
 #schema-detail { max-height:22vh; overflow:auto; overflow-wrap:anywhere }
 #schema-detail pre { white-space:pre-wrap; margin:6px 0 }
 #schema select { max-width:40vw; background:var(--raised); color:var(--text); font:inherit; border:1px solid var(--line-strong); padding:6px }
+
+#live-review:not([hidden]) { display:flex; gap:6px; flex-wrap:wrap; align-items:center; max-height:28vh; overflow:auto; padding:10px; background:var(--chrome); border:1px solid var(--line); border-radius:8px }
+#live-review label { display:block; flex-basis:100%; overflow-wrap:anywhere }
+#live-review small { color:var(--muted); margin-left:10px }
+#preview pre { white-space:pre-wrap; overflow-wrap:anywhere }
