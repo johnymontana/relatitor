@@ -203,3 +203,18 @@ endpoints in the query. Narrow large results with a filter or limit. A
 truncated result only describes the rows shown. **Return to results**
 releases both temporary graph pages. Reopening the same pair restores the
 settled positions and camera while the observation and sessions are current.
+
+### Overlay the pair
+
+From Compare graphs, enter the Book and Place mappings above, then choose
+**Overlay graphs**. A and B have four projected nodes and three directed
+relationships. Inspect **Red Mars** to compare the page counts. The graph
+uses label colours and text markers for shared, conflicting, unresolved and
+one-sided records. Use the source checkboxes to hide or show contributions.
+Inspecting a shared record still shows both originals. Use **Open original**
+to return to that record in its own graph. Arrow keys move along the table
+and Enter selects a row.
+
+The projection has the same limits as one pane. Hide a source or narrow
+the read if the union exceeds those limits. Edits to mappings and source
+changes dismiss the overlay. It makes no persistent changes.
