@@ -339,3 +339,80 @@ fn projection_over_budget_fails_without_a_partial_graph() {
         matches!(crate::viewer::overlay::project(&report,[true,true]),Err(e) if e.contains("1,000"))
     );
 }
+
+#[test]
+fn diff_reverses_and_keeps_filter_endpoints() {
+    use crate::viewer::diff::{Capture, Pair, compare, project};
+    let input = input(
+        vec![book(0, text("ISBN"))],
+        vec![book(1, text("ISBN")), place(2, "Earth"), edge(2, 1, 2, 3)],
+    );
+    let capture = |side| Capture {
+        side,
+        statement: "same".into(),
+        parameters: "{}".into(),
+        columns: vec![],
+        stale: false,
+    };
+    let pair = || Pair {
+        baseline: capture(input.baseline.clone()),
+        candidate: capture(input.candidate.clone()),
+    };
+    let (report, warnings) = compare(pair()).unwrap();
+    assert!(warnings.is_empty());
+    let result = project(&report, [true, true], Some(Added)).unwrap();
+    assert_eq!(result.items.len(), 3);
+    assert_eq!(
+        result
+            .items
+            .iter()
+            .filter(|i| i.caption.starts_with("Added"))
+            .count(),
+        2
+    );
+    assert_eq!(result.model.nodes().len(), 2);
+    assert_eq!(result.model.relationships().len(), 1);
+    let mut reverse = pair();
+    std::mem::swap(&mut reverse.baseline, &mut reverse.candidate);
+    assert_eq!(compare(reverse).unwrap().0.relationships[0].status, Removed);
+    let mut stale = pair();
+    stale.baseline.stale = true;
+    let (report, warnings) = compare(stale).unwrap();
+    assert!(!warnings.is_empty());
+    assert_eq!(report.relationships[0].status, Unknown);
+    let mut filtered = pair();
+    filtered.candidate.parameters = "{\"x\":2}".into();
+    let (report, warnings) = compare(filtered).unwrap();
+    assert!(!warnings.is_empty());
+    assert!(
+        report
+            .nodes
+            .iter()
+            .chain(&report.relationships)
+            .all(|g| g.status == Unknown)
+    );
+}
+
+#[test]
+fn diff_same_source_separate_versions_and_nulls() {
+    use crate::viewer::diff::{Capture, Pair, compare};
+    let a = book(0, text("ISBN"));
+    let b = node(0, "Book", &[("isbn", text("ISBN")), ("x", Value::Null)]);
+    let mut input = input(vec![a], vec![b]);
+    input.candidate.source = input.baseline.source;
+    let capture = |side| Capture {
+        side,
+        statement: "same".into(),
+        parameters: "{}".into(),
+        columns: vec![],
+        stale: false,
+    };
+    let (report, _) = compare(Pair {
+        baseline: capture(input.baseline),
+        candidate: capture(input.candidate),
+    })
+    .unwrap();
+    assert_ne!(report.baseline.version, report.candidate.version);
+    assert_eq!(report.nodes[0].changes[0].before, None);
+    assert_eq!(report.nodes[0].changes[0].after, Some(Value::Null));
+}

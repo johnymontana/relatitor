@@ -1,3 +1,4 @@
+import { Difference } from "./diff.js";
 // The shared runner owns validation, ordering, alignment and worker scheduling.
 // This view only owns drafts, observation history and explicit presentation.
 import { LinkedGraphs } from "./linked.js";
@@ -98,6 +99,8 @@ export class QueryEditor {
       }
     };
     this.linked = new LinkedGraphs(this);
+    this.difference = new Difference(this);
+    el("compare-captures").onclick = () => this.difference.open();
     el("compare-graphs").onclick = () => this.linked.open(this.current());
     el("stop").onclick = () => this.#run?.stop();
     el("observation").onchange = () => {
@@ -128,6 +131,7 @@ export class QueryEditor {
   message(value) { el("progress").textContent = value; }
 
   review(targets) {
+    this.difference.review();
     this.linked.review();
     this.#reviewed = targets;
     el("across-run").disabled = !targets.length || this.#busy;

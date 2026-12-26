@@ -235,3 +235,26 @@ and Enter selects a row.
 The projection has the same limits as one pane. Hide a source or narrow
 the read if the union exceeds those limits. Edits to mappings and source
 changes dismiss the overlay. It makes no persistent changes.
+
+### Snapshot differences
+
+Run the catalogue read above in **Query across**. Choose **Snapshot
+differences**, select A and B and freeze the baseline and candidate. Map
+Book by isbn and Place by name, then **Compare captures**. The extra place
+and SET_IN edge are added. Select Red Mars to see the old and new page counts.
+**Reverse sides** reverses the comparison and key mappings. Filter by a
+change type to narrow both the table and the graph. A filtered edge keeps
+its endpoints, marked as context when outside the filter.
+
+You can freeze just one side, return to results, run a later query on the
+same source and freeze the other side. The two slots keep independent typed
+copies (8 MiB per side, 16 MiB combined including mappings) until you replace
+or discard them or close the page. Capture details include statement,
+parameters, columns, timestamp, source identity and coverage. Inspecting
+frozen records never queries a database. Discarding a slot leaves Query
+across's separate recent observation list unchanged.
+
+Differences describe graph elements in returned rows. Include both endpoints
+for each relationship. Different query text, parameters or columns make
+results incompatible. Partial, stale and failed captures cannot establish
+deletion. Missing keys remain unresolved. Duplicate matches stay ambiguous.

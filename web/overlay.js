@@ -12,10 +12,11 @@ function button(title, click) {
 }
 
 export class ProjectionView {
-  constructor({host,input,current,visit}) {
+  constructor({host,input,current,visit,diff = false}) {
     this.current = current;
     this.visit = visit;
-    this.source = new Overlay(stringifyWire(input));
+    this.diff = diff;
+    this.source = diff ? Overlay.difference(stringifyWire(input)) : new Overlay(stringifyWire(input));
     this.report = parseWire(this.source.report());
     const tools = el("div","","tools");
     this.visible = sides.map((side,i) => {
@@ -26,7 +27,17 @@ export class ProjectionView {
       tools.append(label);
       return box;
     });
-    tools.append(button("Fit overlay", () => this.surface?.fit()));
+    if (diff) {
+      this.filter = el("select");
+      this.filter.setAttribute("aria-label","Change filter");
+      this.filter.add(new Option("All changes and unchanged",""));
+      for (const name of ["Added","Removed","Changed","Unchanged","Ambiguous","Unknown"]) {
+        this.filter.add(new Option(name,name.toLowerCase()));
+      }
+      this.filter.onchange = () => this.draw();
+      tools.append(this.filter);
+    }
+    tools.append(button(diff ? "Fit difference" : "Fit overlay", () => this.surface?.fit()));
     const complete = sides.every(side => this.report[side].complete);
     this.status = el("div");
     this.status.setAttribute("role","status");
@@ -37,6 +48,9 @@ export class ProjectionView {
     this.root.append(tools, el("span", (complete ? "Returned rows" : "Partial results · unobserved items are unknown") +
       " · Shared means one match on each side. Left and right mark original sources. Unresolved items stay separate."),
       this.status, this.host, this.list, this.detail);
+    if (diff) {
+      this.root.prepend(el("div",JSON.parse(this.source.warnings()).join(" "),"warnings"));
+    }
     host.append(this.root);
     this.draw();
   }
@@ -62,16 +76,18 @@ export class ProjectionView {
     this.clear();
     if (!this.current()) return;
     try {
-      this.graph = this.source.show(...this.visible.map(box => box.checked));
+      this.graph = this.source.show(...this.visible.map(box => box.checked),this.filter?.value || undefined);
       const items = JSON.parse(this.source.items());
       if (!items.length) {
-        this.status.textContent = "Nothing visible. Show a source or include nodes in the query.";
+        this.status.textContent = this.filter?.value ? "No visible items with this status." : "Nothing visible. Show a source or include nodes in the query.";
         return;
       }
       this.host.hidden = this.list.hidden = false;
       const nodes = items.filter(i => i.kind === "node");
       const captions = new Map(nodes.map(n => [n.id,n.caption]));
-      const count = nodes.length + " nodes · " + (items.length-nodes.length) + " relationships";
+      const edges = items.length - nodes.length;
+      const count = nodes.length + (nodes.length === 1 ? " node" : " nodes") +
+        " · " + edges + (edges === 1 ? " relationship" : " relationships");
       this.status.textContent = "Drawing…";
       const table = el("table");
       table.setAttribute("aria-label","Projected elements");
@@ -100,7 +116,7 @@ export class ProjectionView {
         buttons.set(item.id,{item,select});
       }
       this.surface = new CompareSurface({
-        host:this.host, graph:this.graph, label:"Overlay", current:this.current,
+        host:this.host, graph:this.graph, label:this.diff ? "Differences" : "Overlay", current:this.current,
         onSelect:target => {
           const found = buttons.get(target?.id);
           this.inspect(found?.item,found?.select);
@@ -125,6 +141,12 @@ export class ProjectionView {
     this.detail.append(el("h2",item.caption), el("p",group.reason));
     if (group.changes.length) this.detail.append(el("p",
       "Conflicting properties · " + group.changes.map(c => c.property).join(", ")));
+    if (this.diff) {
+      const value = item => item === null ? "Absent" : item.type === "NULL" ? "Null" : stringifyWire(item);
+      for (const change of group.changes) {
+        this.detail.append(el("div",change.property + " · Old " + value(change.before) + " → New " + value(change.after)));
+      }
+    }
     item.members.forEach((index,i) => {
       if (index === null) return;
       const side = sides[i], record = group[side][index], observation = this.report[side];
@@ -133,6 +155,13 @@ export class ProjectionView {
       const title = el("div","","tools");
       title.append(el("strong",heading));
       if (rule) title.append(el("span",rule.label+"."+rule.property+" · "+rule.mode));
+      if (this.diff) {
+        title.append(el("span",(i ? "Candidate" : "Baseline") + " · " + observation.version));
+        const original = el("details");
+        original.append(el("summary","Inspect frozen " + heading),el("pre",stringifyWire(record)));
+        this.detail.append(title,original);
+        return;
+      }
       title.append(button("Open original in " + observation.label, () => this.visit(i,record.element)));
       this.detail.append(title,el("pre",stringifyWire(record.value.value)));
     });
