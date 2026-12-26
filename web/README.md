@@ -150,3 +150,33 @@ uses that source's own graph and inspector. Choose Overview to return to the sam
 Check open databases to review their letters and names. Filtering a checked
 database out removes it from the selection. Reopening the same filename creates
 a new session and requires selecting it again.
+
+## Query across
+
+In Fleet, check both catalogue fixtures, then choose **Query across**. Confirm
+the source letters before running. Use Ctrl+Enter or Command+Enter to run.
+
+```cypher
+MATCH (b:Book)-[r:SET_IN]->(p:Place)
+RETURN b, r, p ORDER BY p.name LIMIT 25
+```
+
+Expect two rows from A and three from B. Add `WHERE p.name = $name` before
+RETURN and put `{"name":"Mars"}` in Parameters for one from each. This
+editor takes a JSON object. The core converts it to typed parameters for
+each independent read. There is no shared transaction.
+
+- **Stop** withdraws waiting work. Already running reads can finish under
+  their own deadline. A late reply cannot replace the stopped result.
+- Switch between **Grouped** and **Stacked**. Choose a source cell to see
+  the typed row, or a node or relationship to inspect its source graph.
+  Choose **Fleet** again to return to the same result.
+- Check failures to retry only those original sessions and the original draft.
+  The observation selector distinguishes runs by completion time. It keeps
+  the previous result and most recent successful observation in memory.
+- **Copy shown**, **CSV** and **JSON** include coverage and only loaded rows
+  in expanded groups. CSV uses tagged JSON cells to retain types. Closed
+  groups still contribute status and counts. Parameters and error payloads
+  are omitted. Selected data can be sensitive. Review before exporting.
+- The runner limits input from workers to 16 MiB per run, 256 data columns
+  and 250,000 aligned cells. A limited source has its own outcome.

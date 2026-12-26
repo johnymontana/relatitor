@@ -1,3 +1,4 @@
+import { QueryEditor } from "./query-across.js";
 import { Catalog } from "./catalog.js";
 
 const el = id => document.getElementById(id);
@@ -51,6 +52,7 @@ export class Fleet {
   constructor(host) {
     this.host = host;
     this.dialog = el("workbench");
+    this.editor = new QueryEditor(this);
     el("fleet").onclick = () => {
       this.dialog.showModal();
       this.changed();
@@ -165,6 +167,7 @@ export class Fleet {
 
   review() {
     const selected = this.targets();
+    this.editor.review(selected);
     el("review").textContent = selected.length ? "Selected (" + selected.length + ") · " +
       selected.map(item => item.label).join(", ") : "Select open databases to review them here.";
   }
