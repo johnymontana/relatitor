@@ -151,6 +151,41 @@ Check open databases to review their letters and names. Filtering a checked
 database out removes it from the selection. Reopening the same filename creates
 a new session and requires selecting it again.
 
+## Compare contents
+
+Check two or more open databases in **Fleet** and choose **Contents**. Labels,
+keys and types come from each catalog. The optional Overview sample previews
+one node per label for small results. Review the field suggestions for each
+source. A key absent from the catalog needs explicit acceptance for that row.
+Choose **Compare contents**, then a pair. Tab to an original and press Enter
+to inspect it. **Open in graph** uses the captured row in its own source.
+Retry a failed read to keep the other observations and mappings.
+
+Try `browser-a.rl`, `browser-b.rl` and `browser-c.rl` from the fixture builder.
+
+- **Exact keys** on `Book.isbn` shows changed pages and C's duplicate and
+  missing keys. **Normalized names** on `Place.name` ignores case and collapses
+  whitespace. B contributes Mars (Planet).
+- **Directed relationships** on `Book.title` and `Place.name` includes both
+  directions. C reverses a SET_IN edge. Only participating nodes contribute
+  keys. Each parallel edge counts separately.
+- **Typed values** groups values by type and counts missing properties as NULL.
+  The detail shows frequencies. A pair sharing only NULL has no percentage.
+- **Vectors** compares `Book.embedding` by normalized title locally. The mean
+  uses (cosine + 1) / 2 for unique names with finite, nonzero vectors of equal
+  dimension. The optional model property compares stored text exactly. Different
+  known models are excluded. Unknown compatibility stays visible. The metric
+  shares desktop code and tests use a tolerance of 1e-10 percentage points.
+  No embeddings are generated.
+
+Other percentages divide the shared groups by their union. Unresolved groups
+are excluded. Open **Executed read** to see the query, typed parameters and
+time. Each source retains up to 200 rows, reading one more to detect truncation.
+Truncated pairs have no overall score. Contents rejects responses above 1 MiB
+and vector selections above 65,536 coordinates per source. Choose a narrower
+label to reduce the input. These limits apply to returned data. They cannot
+bound the engine's work.
+
 ## Compare schema
 
 Use **Fleet → Schema → Compare selection** to line up catalog observations

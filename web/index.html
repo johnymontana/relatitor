@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>Relatitor · Read-only viewer</title>
+<link rel="stylesheet" href="./contents.css">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./viewer.css">
 <body id="drop">
@@ -28,6 +29,7 @@
     <header class="tools">
       <h1 id="fleet-heading">Fleet</h1>
       <button id="browse-tab" aria-pressed="true">Databases</button>
+      <button id="contents-tab" aria-pressed="false">Contents</button>
       <button id="across-tab" aria-pressed="false">Query across</button>
       <span>Read-only · This browser</span>
       <button id="schema-tab" aria-pressed="false">Schema</button>
@@ -45,6 +47,25 @@
         <div id="roster" aria-label="Databases" role="group"></div>
         <section id="preview" aria-label="Source preview"></section>
       </div>
+    </section>
+    <section id="contents" hidden aria-label="Compare contents">
+      <div class="tools">
+        <label>Compare by
+          <select id="contents-mode">
+            <option value="exact">Exact keys</option>
+            <option value="names">Normalized names</option>
+            <option value="edges">Directed relationships</option>
+            <option value="values">Typed values</option>
+            <option value="vectors">Vectors</option>
+          </select>
+        </label>
+        <button id="contents-run">Compare contents</button>
+        <span id="contents-progress" role="status"></span>
+      </div>
+      <p id="contents-rule"></p>
+      <div id="contents-fields"></div>
+      <div class="tools" id="contents-pairs" aria-label="Comparison pairs" role="group"></div>
+      <section id="contents-evidence" aria-label="Pair details"></section>
     </section>
     <section id="across" hidden aria-label="Query across">
       <div id="targets" aria-label="Reviewed databases"></div>

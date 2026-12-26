@@ -1,0 +1,17 @@
+#contents { flex:1; overflow:auto; padding:14px 20px; overflow-wrap:anywhere }
+#contents select { max-width:100% }
+#contents-fields { display:grid; gap:10px; grid-template-columns:repeat(auto-fit, minmax(min(100%,235px), 1fr)) }
+#contents-fields fieldset { min-width:0; margin:0; background:var(--raised); border:1px solid var(--line); border-radius:8px; padding:8px 12px }
+#contents-fields legend { font-weight:600; max-width:100% }
+#contents-fields label:not([hidden]) { display:flex; align-items:center; gap:8px; margin:4px 0 }
+#contents-fields input[type=text] { flex:1; min-width:0; color:var(--text); border:1px solid var(--line-strong); border-radius:5px; padding:5px; background:var(--ground) }
+#contents-fields small { display:block; color:var(--muted); margin:8px 0 }
+#contents :is(p, pre) { margin:8px 0 }
+#contents pre { font:13px/1.4 ui-monospace,monospace; white-space:pre-wrap; max-height:160px; overflow:auto }
+#contents summary { cursor:pointer }
+#contents button { white-space:normal; max-width:100% }
+#contents-run, #contents button[aria-pressed=true] { background:var(--accent-strong); color:var(--on-strong) }
+#contents-pairs { margin:12px 0 }
+#contents-evidence article { padding:10px 0; border-bottom:1px solid var(--line) }
+#contents-evidence h3 { margin:0 }
+#contents-evidence .original { margin-top:8px; border-left:3px solid var(--accent); padding:4px 12px; background:var(--raised) }
