@@ -179,3 +179,63 @@ fn stopping_keeps_the_completed_pair_and_marks_only_pending_reads_cancelled() {
     ));
     assert_eq!(report.coverage(0, 1), Coverage::Unavailable);
 }
+
+#[test]
+fn desktop_and_browser_agree_on_normalized_names_and_duplicate_counts() {
+    use crate::result::Node;
+    use crate::viewer::{matching, source::Source};
+
+    let mut facts = Facts::default();
+    let mut rows = Vec::new();
+    for (id, value) in [
+        Value::String("  NEW\tYork ".into()),
+        Value::String("new york".into()),
+        Value::String("  MÜNCHEN".into()),
+        Value::String("  ".into()),
+        Value::Null,
+        Value::Integer(42),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ReadJob::Names
+            .decode(&mut facts, std::slice::from_ref(&value))
+            .unwrap();
+        rows.push(vec![Value::Node(Node {
+            id: id as i64,
+            labels: vec!["Place".into()],
+            properties: [("name".into(), value)].into(),
+        })]);
+    }
+    let side = |id: u32, rows| matching::Side {
+        source: Source::new(id.try_into().unwrap()),
+        label: id.to_string(),
+        version: "1".into(),
+        complete: true,
+        error: None,
+        rules: vec![matching::Rule {
+            label: "Place".into(),
+            property: "name".into(),
+            mode: matching::Mode::Normalized,
+        }],
+        rows,
+    };
+    let report = matching::compare(&matching::Input {
+        baseline: side(1, rows),
+        candidate: side(2, vec![]),
+    })
+    .unwrap();
+    let mut missing = 0;
+    for group in report.nodes {
+        if let Some(Value::String(key)) = group.key {
+            assert_eq!(
+                facts.names.remove(&key).unwrap().count,
+                group.baseline.len()
+            );
+        } else {
+            missing += group.baseline.len();
+        }
+    }
+    assert!(facts.names.is_empty());
+    assert_eq!(missing, facts.profile.unnamed);
+}
