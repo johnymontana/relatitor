@@ -3,6 +3,7 @@
 
 pub mod catalog;
 pub mod matching;
+pub mod overlay;
 pub mod source;
 
 use crate::explore::projection::{self, Property};

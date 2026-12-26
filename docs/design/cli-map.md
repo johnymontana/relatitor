@@ -274,3 +274,5 @@ Browser Query across → Compare graphs (#767) is a browser-only view of complet
 | Action | Effect | Shortcut |
 |---|---|---|
 | `operate.jump` | Search the six Operate sections and scroll to a heading in the current database (#720). | ⇧⌘O or Ctrl+Shift+O |
+
+Browser Compare graphs → Overlay graphs (#768) projects returned records locally. Toggle sources, inspect conflicts and open either contributor with the table or graph. This viewer-only control has no separate CLI action.

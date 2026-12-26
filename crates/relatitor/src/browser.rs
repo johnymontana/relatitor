@@ -19,6 +19,9 @@ mod schema;
 #[path = "browser/views.rs"]
 mod views;
 
+#[path = "browser/overlay.rs"]
+mod overlay;
+
 #[path = "browser/matching.rs"]
 mod matching;
 

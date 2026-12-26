@@ -36,6 +36,7 @@ const site = new Map([
   ["/dist/viewer.js", ["dist/viewer.js", "text/javascript"]],
   ["/dist/viewer_bg.wasm", ["dist/viewer_bg.wasm", "application/wasm"]],
   ["/linked.js", ["linked.js", "text/javascript"]],
+  ["/overlay.js", ["overlay.js", "text/javascript"]],
   ["/compare-surface.js", ["compare-surface.js", "text/javascript"]],
   ["/linked.css", ["linked.css", "text/css"]],
   ["/dist/nvl-bundle.js", ["dist/nvl-bundle.js", "text/javascript"]],
@@ -69,6 +70,8 @@ async function start(t, viewer = false) {
 }
 
 acrossTests(start);
+import { overlayTests } from "./overlay.test.js";
+overlayTests(start,viewerPage);
 
 async function drop(page, data) {
   await page.evaluate(bytes => {

@@ -267,3 +267,75 @@ fn multiple_unmatched_parallel_properties_cannot_be_paired_by_id() {
     assert_eq!((group.baseline.len(), group.candidate.len()), (2, 2));
     assert!(group.changes.is_empty());
 }
+
+#[test]
+fn overlay_scopes_ids_and_preserves_parallel_edges_loops_and_ambiguity() {
+    use crate::viewer::overlay::project;
+    let pair = input(
+        vec![
+            book(0, text("ISBN")),
+            place(2, "Earth"),
+            edge(1, 0, 2, 2),
+            edge(2, 0, 2, 2),
+            edge(3, 2, 2, 3),
+        ],
+        vec![
+            book(1, text("ISBN")),
+            place(3, "Earth"),
+            place(2, "Mars"),
+            edge(1, 1, 3, 2),
+            edge(2, 3, 3, 3),
+            edge(3, 1, 2, 4),
+        ],
+    );
+    let report = compare(&pair).unwrap();
+    let both = project(&report, [true, true]).unwrap();
+    assert_eq!(both.model.nodes().len(), 3);
+    assert_eq!(both.model.relationships().len(), 4);
+    assert_eq!(
+        both.model
+            .relationships()
+            .iter()
+            .filter(|r| r.from == r.to)
+            .count(),
+        1
+    );
+    assert_eq!(
+        both.items
+            .iter()
+            .filter(|i| i.members == [Some(0), Some(0)])
+            .count(),
+        4
+    );
+    let left = project(&report, [true, false]).unwrap();
+    assert_eq!(left.model.nodes().len(), 2);
+    assert_eq!(left.model.relationships().len(), 3);
+    for n in left.model.nodes() {
+        assert_eq!(both.model.node(&n.id).unwrap().slot, n.slot);
+    }
+    let mut duplicate = pair;
+    duplicate.baseline.rows[0].push(book(8, text("ISBN")));
+    let ambiguous = project(&compare(&duplicate).unwrap(), [true, true]).unwrap();
+    assert_eq!(ambiguous.model.nodes().len(), 5);
+    assert_eq!(ambiguous.model.relationships().len(), 5);
+    assert_eq!(
+        ambiguous
+            .items
+            .iter()
+            .filter(|item| item.kind == "node" && item.caption.contains("unresolved"))
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn projection_over_budget_fails_without_a_partial_graph() {
+    let input = input(
+        (0..1001).map(|id| place(id, &id.to_string())).collect(),
+        vec![],
+    );
+    let report = compare(&input).unwrap();
+    assert!(
+        matches!(crate::viewer::overlay::project(&report,[true,true]),Err(e) if e.contains("1,000"))
+    );
+}

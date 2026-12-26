@@ -1,3 +1,4 @@
+import { ProjectionView } from "./overlay.js";
 // Query results own the observations. This dialog borrows a pair for as long
 // as their original sessions survive. No query, expansion or source switch.
 import { ComparisonGraph, compare_graphs } from "./dist/viewer.js";
@@ -218,6 +219,8 @@ export class LinkedGraphs {
     dialog.className = "linked-graphs";
     editor.fleet.dialog.append(dialog);
     this.controls = bar(text("h1","Compare graphs"), button("Return to results", () => dialog.close()));
+    this.overlayButton = button("Overlay graphs", () => this.toggleOverlay());
+    this.controls.append(this.overlayButton);
     this.pickers = ["Left result","Right result"].map((name, i) => {
       const select = named("select", name);
       select.onchange = () => {
@@ -241,6 +244,7 @@ export class LinkedGraphs {
     dialog.append(this.controls, bar(...this.pickers, this.at), settings, this.notice, this.grid);
     dialog.onclose = () => {
       if (dialog.open) return;
+      this.endOverlay(false);
       for (const pane of this.panes) pane.unmount();
     };
     editor.fleet.dialog.addEventListener("close", () => dialog.close());
@@ -252,7 +256,46 @@ export class LinkedGraphs {
       this.targets[i] === target && !!this.editor.fleet.resolve(target.source);
   }
 
+  toggleOverlay() {
+    if (this.overlay) return this.endOverlay();
+    this.unlink();
+    if (this.panes.some(p => !p.graph)) {
+      this.notice.textContent = "Choose two available result graphs.";
+      return;
+    }
+    const targets = this.targets;
+    const current = () => targets.every((target,i) => this.current(i,target));
+    if (!current()) return;
+    try {
+      this.overlay = new ProjectionView({
+        host:this.dialog, input:this.input(), current,
+        visit:(i,{kind,id}) => {
+          if (!current()) return;
+          this.endOverlay();
+          const pane = this.panes[i];
+          pane.select({kind,id});
+          pane.chosen?.focus();
+        },
+      });
+      for (const pane of this.panes) pane.unmount();
+      this.grid.hidden = true;
+      this.overlayButton.textContent = "Side by side";
+    } catch (error) {
+      this.notice.textContent = "Set corresponding keys under Link selections by key. " + String(error);
+    }
+  }
+
+  endOverlay(remount = true) {
+    if (!this.overlay) return;
+    this.overlay.close();
+    this.overlay = null;
+    this.grid.hidden = false;
+    this.overlayButton.textContent = "Overlay graphs";
+    if (remount && this.dialog.open) for (const pane of this.panes) pane.mount();
+  }
+
   reset() {
+    this.endOverlay(false);
     this.unlink();
     for (const pane of this.panes) pane.close();
     this.grid.replaceChildren();
@@ -321,6 +364,7 @@ export class LinkedGraphs {
   }
 
   unlink() {
+    this.endOverlay();
     if (this.report) for (const pane of this.panes) pane.select(null);
     this.report = null;
     this.notice.replaceChildren();
@@ -329,6 +373,7 @@ export class LinkedGraphs {
   }
 
   toggle() {
+    this.endOverlay();
     if (this.report) return this.unlink();
     if (this.panes.some(p => !p.graph)) {
       this.notice.textContent = "Choose two available graphs first.";
