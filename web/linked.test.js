@@ -7,6 +7,7 @@ export function linkedTests(start, viewerPage) {
     for (const theme of ["light","dark"]) {
       await t.test(theme, async t => {
         const page = await viewerPage(browser,url,theme,t);
+        page.setDefaultTimeout(30000);
         const button = name => page.getByRole("button",{name,exact:true});
         const panes = page.locator(".graph-pane");
         const a = panes.nth(0);
@@ -53,6 +54,12 @@ export function linkedTests(start, viewerPage) {
         await page.waitForFunction(() => ["viewport", "layoutPositions"].every(t =>
           new Set(pairEvents.filter(e => e.t === t).map(e => e.mount)).size === 2));
         const rightCamera = () => page.evaluate(id => pairEvents.findLast(e => e.t === "viewport" && e.mount !== id),left);
+        // Wait for a distinct user camera on the right. A fit animation can
+        // report an intermediate zoom even after the layout has settled.
+        await b.locator("iframe").evaluate(frame => {
+          frame.contentWindow.nvlBridge.receive({cmd:"setViewport",reqId:null,zoom:1.5,panX:5,panY:10});
+        });
+        await page.waitForFunction(id => pairEvents.findLast(e => e.t === "viewport" && e.mount !== id)?.zoom === 1.5,left);
         const camera = await rightCamera();
         await a.locator("iframe").evaluate(frame => {
           window.lateGraph = frame.contentWindow.ipc.postMessage;
@@ -86,9 +93,10 @@ export function linkedTests(start, viewerPage) {
         await page.locator(".linked-graphs summary").click();
         await a.locator("iframe").evaluate(frame => {
           changes.length = 0;
+          window.focusStart = pairEvents.length;
           frame.contentWindow.nvlBridge.receive({cmd:"focus",reqId:null,node:"0"});
         });
-        await page.waitForFunction(id => pairEvents.some(e => e.mount === id && e.t === "viewport" && e.zoom === 1),left);
+        await page.waitForFunction(id => pairEvents.slice(focusStart).some(e => e.mount === id && e.t === "viewport" && e.zoom === 1),left);
         await a.locator("iframe").click();
         await b.locator("[aria-pressed=true]").filter({hasText:"Red Mars"}).waitFor();
         assert.equal(await selected(a).textContent(),"Red Mars #0");
