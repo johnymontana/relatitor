@@ -481,10 +481,7 @@ impl Facts {
     }
 
     fn add_vector(&mut self, field: &Value) -> Option<Vec<f64>> {
-        let Some(values) = field
-            .vector_coordinates()
-            .filter(|v| !v.is_empty() && v.iter().all(|x| x.is_finite()))
-        else {
+        let Some(values) = crate::vectors::comparable(field) else {
             self.profile.skipped_vectors += 1;
             return None;
         };

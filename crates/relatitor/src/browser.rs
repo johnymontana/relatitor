@@ -2,6 +2,9 @@
 //! worker. Only file controls, text entry and the NVL surface use DOM nodes.
 #![cfg(target_arch = "wasm32")]
 
+#[path = "browser/contents.rs"]
+mod contents;
+
 #[path = "graph/page.rs"]
 pub mod page;
 #[path = "theme/tokens.rs"]

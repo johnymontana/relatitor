@@ -192,6 +192,7 @@ One short entry per feature, by area, with its issue. `docs/design/screens.md` h
 - **Windows.** The app builds and passes tests in CI. Running the WebView2 child window interactively remains unverified (#37).
 - **Linux.** WebKitGTK on X11 or XWayland. The experimental tarball has automated graph checks. A hands-on input pass is outstanding (#75). See [Linux](docs/linux.md).
 - **Web.** The [browser viewer](web/README.md) uses GPUI and the NVL page with Relate in a worker (#89, #90). Chrome has been tested with local JSON `.rl` snapshots. Each snapshot has its own worker, editor and graph (#755–#757). The input limit is 32 MiB per file and 64 MiB across resident snapshots. Explore covers the overview sample or the last query's nodes. Browser Fleet lists saved copies and existing OPFS stores, shows catalog facts and supports one-hop inspection (#759–#761). Query across runs one parameterized read per selected source and keeps results separate (#762, #763). Schema compares two to eight catalog observations and shows per-field coverage (#764). Model access and editing are desktop-only.
+- **Browser Contents** (#766) compares mappings on checked open snapshots. Core owns bounded parameterized reads, typed observations, local vector scores and evidence. Opening an original in its source uses the captured row.
 
 The macOS graph self-test covers copy, cut, paste, select all, undo and redo in page and GPUI fields using a private clipboard (#120). The external keyboard pass remains in the #119 checklist. See “Not yet confirmed” in `docs/architecture.md`.
 

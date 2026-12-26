@@ -1,5 +1,6 @@
 import { Schema } from "./schema.js";
 import { QueryEditor } from "./query-across.js";
+import { Contents } from "./contents.js";
 import { Catalog } from "./catalog.js";
 
 const el = id => document.getElementById(id);
@@ -69,6 +70,7 @@ export class Fleet {
     this.tab("browse", () => el("filter").focus());
     this.editor = new QueryEditor(this);
     this.schema = new Schema(this);
+    this.contents = new Contents(this);
     el("fleet").onclick = () => {
       this.dialog.showModal();
       this.changed();
@@ -185,6 +187,7 @@ export class Fleet {
     const selected = this.targets();
     this.editor.review(selected);
     this.schema.review(selected);
+    this.contents.review(selected);
     el("review").textContent = selected.length ? "Selected (" + selected.length + ") · " +
       selected.map(item => item.label).join(", ") : "Select open databases to review them here.";
   }

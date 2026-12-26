@@ -300,6 +300,22 @@ pub fn compare(a: &[f64], b: &[f64]) -> Option<Comparison> {
     })
 }
 
+/// Fleet accepts numeric lists of any length as well as VECTOR values.
+/// Do not use the picture renderer's non-finite-to-zero convention for scores.
+pub(crate) fn comparable(value: &Value) -> Option<Vec<f64>> {
+    value
+        .vector_coordinates()
+        .filter(|v| !v.is_empty() && v.iter().all(|x| x.is_finite()))
+}
+
+/// The same eligibility failures and rebounded cosine on desktop and Wasm.
+pub(crate) fn similarity(a: &[f64], b: &[f64]) -> Result<f64, &'static str> {
+    compare(a, b)
+        .ok_or("Different dimensions")?
+        .similarity
+        .ok_or("No direction")
+}
+
 /// The pairs of vector properties that hold the same values, by name, in the
 /// order given. The storage type does not matter: a `VECTOR` and a
 /// `LIST<FLOAT>` with the same values are identical.

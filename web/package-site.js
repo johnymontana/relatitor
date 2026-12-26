@@ -15,6 +15,7 @@ for (const name of [
   "response.js", "relate-reader.js",
   "index.html", "viewer.css", "viewer.js", "worker.js", "session.js", "pool.js",
   "catalog.js", "fleet.js",
+  "contents.js", "contents.css",
   "dist/engine.js", "dist/engine_bg.wasm", "dist/viewer.js", "dist/viewer_bg.wasm",
   "across.js", "query-across.js",
   "linked.js", "compare-surface.js", "linked.css",

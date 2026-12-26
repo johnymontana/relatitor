@@ -9,11 +9,11 @@ export async function installWorkerHarness(page) {
       created: 0, active: 0, peak: 0, terminated: 0,
       hold(i) { slots[i].held = true; },
       pending(i) { return slots[i].replies.length; },
-      release(i, offset = 0) {
+      release(i, offset = 0, transform = data => data) {
         const slot = slots[i];
         const [data] = slot.replies.splice(offset, 1);
         if (!data) throw new Error("No held reply at offset " + offset);
-        slot.worker.dispatchEvent(new MessageEvent("message", { data }));
+        slot.worker.dispatchEvent(new MessageEvent("message", { data:transform(data) }));
       },
       resume(i) {
         slots[i].held = false;
