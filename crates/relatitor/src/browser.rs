@@ -61,6 +61,8 @@ extern "C" {
 struct Store {
     name: String,
     version: String,
+    #[serde(default)]
+    live: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]

@@ -1,3 +1,4 @@
+import { Live, liveDetails } from "./live.js";
 import { Schema } from "./schema.js";
 import { QueryEditor } from "./query-across.js";
 import { Contents } from "./contents.js";
@@ -16,6 +17,7 @@ function action(label, task) {
   return button;
 }
 function kind(input) {
+  if (input.kind === "live") return "Live · App-owned " + (input.remote.kind === "opfs" ? "OPFS" : "memory");
   return input.kind === "opfs" ? "OPFS" : input.kind === "copy" ? "Saved copy" : "File";
 }
 function matches(a, b) {
@@ -68,6 +70,7 @@ export class Fleet {
     this.host = host;
     this.dialog = el("workbench");
     this.tab("browse", () => el("filter").focus());
+    this.live = new Live(this);
     this.editor = new QueryEditor(this);
     this.schema = new Schema(this);
     this.contents = new Contents(this);
@@ -99,7 +102,7 @@ export class Fleet {
       return { input, label: old?.label ?? this.host.nextLabel(input.name) };
     });
     for (const entry of this.host.entries) {
-      if (entry.input.kind && !inputs.some(input => matches(entry.input, input))) {
+      if (entry.input.kind && entry.input.kind !== "live" && !inputs.some(input => matches(entry.input, input))) {
         this.#checked.delete(entry);
         entry.changed = true;
       }
@@ -119,6 +122,18 @@ export class Fleet {
   remove(entry) {
     this.#checked.delete(entry);
     entry.catalog?.close();
+    if (entry.input.kind === "live") {
+      this.#request = null;
+      if (entry === this.#preview) this.#preview = null;
+      // Purge even while the dialog is hidden.
+      el("preview").replaceChildren();
+      el("roster").replaceChildren();
+      if (entry.session) {
+        this.editor.revoke(entry.session.source);
+        this.schema.revoke(entry.session.source);
+      }
+      entry.statement = entry.parameters = entry.facts = entry.sample = null;
+    }
     this.changed();
   }
 
@@ -150,6 +165,7 @@ export class Fleet {
     const visible = this.visible();
     for (const entry of this.#checked) if (!visible.includes(entry)) this.#checked.delete(entry);
     this.review();
+    this.live.review();
     if (!this.dialog.open) return;
     if (!visible.includes(this.#preview)) this.#preview = visible[0];
     const roster = el("roster");
@@ -214,6 +230,7 @@ export class Fleet {
     if (!entry.opened) return;
     if (entry.changed) panel.append(text("p", "Storage changed. This session still shows its original snapshot."));
     tools.prepend(action("View sample graph", () => this.show(entry)));
+    if (input.kind === "live") this.liveTools(entry, panel, tools);
     if (!entry.facts) return;
     const refresh = action("Refresh catalog", async () => {
       refresh.disabled = true;
@@ -255,6 +272,30 @@ export class Fleet {
       }
       panel.append(group);
     }
+  }
+
+  liveTools(entry, panel, tools) {
+    panel.append(text("p",liveDetails(entry.input)));
+    tools.append(action("Refresh live source", async event => {
+      event.target.disabled = true;
+      await this.host.refresh(entry);
+      this.changed();
+      el("filter").focus();
+    }));
+    if (!entry.input.remote.capabilities.includes("explain")) return;
+    const explain = action("Explain query draft", async () => {
+      const {statement,parameters} = this.host.draft(entry);
+      explain.disabled = true;
+      const plan = text("pre","Requesting a new read-only plan…");
+      panel.append(plan);
+      try {
+        const answer = await entry.session.runWire(statement,parameters.trim() || "{}",{explain:true});
+        if (panel.contains(plan)) plan.textContent = "New plan · " + new Date().toLocaleString() + "\n" + answer;
+      } catch (error) {
+        if (panel.contains(plan)) plan.textContent = error.message;
+      } finally { explain.disabled = false; }
+    });
+    tools.append(explain);
   }
 
   show(entry, inspection) {
