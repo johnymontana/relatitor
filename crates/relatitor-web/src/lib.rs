@@ -1,6 +1,8 @@
 //! Narrow boundary for the dedicated worker. Only typed reads cross it.
 #![cfg(target_arch = "wasm32")]
 
+mod across;
+
 use relatitor_core::engine::{BrowserEngine, ENGINE_VERSION};
 use relatitor_core::session::{Location, Params, RunOptions, Session};
 use wasm_bindgen::prelude::*;

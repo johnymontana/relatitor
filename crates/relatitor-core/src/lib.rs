@@ -7,6 +7,7 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod about;
+pub mod across;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ask;
 #[cfg(not(target_arch = "wasm32"))]

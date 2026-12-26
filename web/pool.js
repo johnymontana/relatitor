@@ -67,7 +67,11 @@ export class SnapshotPool {
       source: entry.source,
       ready,
       run: (statement, params) => this.#enqueue(entry, s => s.run(statement, params)),
-      runWire: (statement, parameters) => this.#enqueue(entry, s => s.runWire(statement, parameters)),
+      runWire: (statement, parameters, { signal, current } = {}) => this.#enqueue(entry, s => {
+        // This job may have waited behind another query on the same worker.
+        if (current && !current()) throw new Error("This snapshot is closed.");
+        return s.runWire(statement, parameters);
+      }, false, signal),
       keep: () => this.#enqueue(entry, s => s.keep()),
       close: () => this.#release(entry),
     });
@@ -88,10 +92,21 @@ export class SnapshotPool {
     }
   }
 
-  #enqueue(entry, work, opening = false) {
+  #enqueue(entry, work, opening = false, signal) {
     if (!this.#entries.has(entry.source)) return Promise.reject(new Error("This snapshot is closed."));
     return new Promise((resolve, reject) => {
-      entry.queue.push({ work, opening, resolve, reject });
+      const job = { work, opening, resolve, reject };
+      if (signal) {
+        signal.throwIfAborted();
+        const cancel = () => {
+          entry.queue.splice(entry.queue.indexOf(job), 1);
+          if (!entry.queue.length) this.#waiting = this.#waiting.filter(e => e !== entry);
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", cancel, { once: true });
+        job.detach = () => signal.removeEventListener("abort", cancel);
+      }
+      entry.queue.push(job);
       if (!entry.active && entry.queue.length === 1) this.#waiting.push(entry);
       this.#drain();
     });
@@ -103,6 +118,7 @@ export class SnapshotPool {
     while (!this.#disposed && this.#waiting.length && this.#busy < this.#limits.concurrent) {
       const entry = this.#waiting.shift();
       const job = entry.queue.shift();
+      job.detach?.();
       entry.active = job;
       this.#busy++;
       job.timer = setTimeout(() => this.#release(entry, "Worker timed out. Reopen the snapshot."),
@@ -144,7 +160,10 @@ export class SnapshotPool {
       entry.active.reject(error);
       this.#finish(entry);
     }
-    for (const job of entry.queue.splice(0)) job.reject(error);
+    for (const job of entry.queue.splice(0)) {
+      job.detach?.();
+      job.reject(error);
+    }
     entry.session?.close(message);
     entry.session = null;
     this.#drain();

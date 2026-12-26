@@ -14,6 +14,7 @@ for (const name of [
   "response.js", "relate-reader.js",
   "index.html", "viewer.css", "viewer.js", "worker.js", "session.js", "pool.js",
   "dist/engine.js", "dist/engine_bg.wasm", "dist/viewer.js", "dist/viewer_bg.wasm",
+  "across.js",
 ]) {
   await copyFile(new URL(name, import.meta.url), new URL(name, site));
 }
