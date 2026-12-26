@@ -24,9 +24,6 @@ const content = new Map([
 const site = new Map([
   ...content,
   ["/query-across.js", ["query-across.js", "text/javascript"]],
-  ["/linked.js", ["linked.js", "text/javascript"]],
-  ["/compare-surface.js", ["compare-surface.js", "text/javascript"]],
-  ["/linked.css", ["linked.css", "text/css"]],
   ["/fleet.js", ["fleet.js", "text/javascript"]],
   ...["relate-reader.js", "dist/relate/relate.js", "dist/relate/trap.js",
     "dist/relate/snippets/relate-wasm-790feba5c64d2149/js/opfs.js"].map(path => ["/" + path, [path, "text/javascript"]]),
@@ -37,6 +34,9 @@ const site = new Map([
   ["/catalog.js", ["catalog.js", "text/javascript"]],
   ["/dist/viewer.js", ["dist/viewer.js", "text/javascript"]],
   ["/dist/viewer_bg.wasm", ["dist/viewer_bg.wasm", "application/wasm"]],
+  ["/linked.js", ["linked.js", "text/javascript"]],
+  ["/compare-surface.js", ["compare-surface.js", "text/javascript"]],
+  ["/linked.css", ["linked.css", "text/css"]],
   ["/dist/nvl-bundle.js", ["dist/nvl-bundle.js", "text/javascript"]],
 ]);
 
