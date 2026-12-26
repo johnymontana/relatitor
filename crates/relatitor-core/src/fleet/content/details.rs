@@ -92,10 +92,7 @@ fn similarity(a: &Named, b: &Named) -> Result<f64, &'static str> {
     let (Some(a), Some(b)) = (&a.vector, &b.vector) else {
         return Err("No vector");
     };
-    vectors::compare(a, b)
-        .ok_or("Different dimensions")?
-        .similarity
-        .ok_or("No direction")
+    vectors::similarity(a, b)
 }
 
 fn score(a: &Facts, b: &Facts, mode: Mode) -> Result<Score, Coverage> {

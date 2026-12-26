@@ -1,6 +1,8 @@
 //! Read-only browser views (#90). The worker runs the same guarded statements
 //! as Query. Every lens and the inspector refer to the same returned nodes.
 
+pub mod contents;
+
 pub mod catalog;
 pub mod diff;
 pub mod matching;

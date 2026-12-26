@@ -32,6 +32,8 @@ const site = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/viewer.js", ["viewer.js", "text/javascript"]],
   ["/viewer.css", ["viewer.css", "text/css"]],
+  ["/contents.css", ["contents.css", "text/css"]],
+  ["/contents.js", ["contents.js", "text/javascript"]],
   ["/catalog.js", ["catalog.js", "text/javascript"]],
   ["/dist/viewer.js", ["dist/viewer.js", "text/javascript"]],
   ["/dist/viewer_bg.wasm", ["dist/viewer_bg.wasm", "application/wasm"]],
@@ -42,6 +44,9 @@ const site = new Map([
   ["/linked.css", ["linked.css", "text/css"]],
   ["/dist/nvl-bundle.js", ["dist/nvl-bundle.js", "text/javascript"]],
 ]);
+
+import { contentsTests } from "./contents.test.js";
+contentsTests(start, viewerPage);
 
 async function start(t, viewer = false) {
   const base = viewer ? new URL("./dist/site/", import.meta.url) : import.meta.url;
