@@ -23,7 +23,8 @@ use crate::cypher::quote_name;
 use crate::result::{Value, table::cell_text};
 use crate::session::{CancelToken, Params, RunOptions, SessionError};
 
-pub const NORMALIZATION: &str = "Names are lowercased. Leading and trailing whitespace is removed and internal whitespace becomes one space. Blank or non-text names are excluded.";
+pub use crate::viewer::matching::NORMALIZATION;
+pub(super) use crate::viewer::matching::{normalize, normalize_text};
 pub const RECOVERY: &str = "Compare needs two readable databases. Leave Edit mode or close the writer, then choose Retry. You can also select another database in Fleet.";
 const PAGE: usize = 512;
 
@@ -453,24 +454,6 @@ impl ReadJob {
         }
         Ok(())
     }
-}
-
-/// The [`NORMALIZATION`] rule. Compose matches names with it too.
-pub(super) fn normalize(value: &Value) -> Option<String> {
-    let Value::String(text) = value else {
-        return None;
-    };
-    normalize_text(text)
-}
-
-/// [`normalize`] for text that is not a property value.
-pub(super) fn normalize_text(text: &str) -> Option<String> {
-    let name = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
-    (!name.is_empty()).then_some(name)
 }
 
 fn invalid() -> SessionError {

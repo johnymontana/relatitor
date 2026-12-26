@@ -17,6 +17,9 @@ mod schema;
 #[path = "browser/views.rs"]
 mod views;
 
+#[path = "browser/matching.rs"]
+mod matching;
+
 use std::collections::BTreeMap;
 
 use gpui::{Context, Window, WindowAppearance, WindowOptions, prelude::*};
