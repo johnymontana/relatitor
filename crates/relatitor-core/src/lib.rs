@@ -31,6 +31,7 @@ pub mod graph;
 pub mod images;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod inspect;
+mod matrix;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod model;
 #[cfg(not(target_arch = "wasm32"))]

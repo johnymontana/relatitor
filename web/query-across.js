@@ -80,18 +80,12 @@ export class QueryEditor {
 
   constructor(fleet) {
     this.fleet = fleet;
-    const tab = across => {
-      this.#inspect = null;
-      el("across").hidden = !across;
-      el("browse").hidden = across;
-      el("across-tab").setAttribute("aria-pressed",String(across));
-      el("browse-tab").setAttribute("aria-pressed",String(!across));
+    fleet.tab("across", () => {
       this.review(fleet.targets());
-      el(across ? "across-statement" : "filter").focus();
-    };
+      el("across-statement").focus();
+    });
     fleet.dialog.addEventListener("close", () => { this.#inspect = null; });
-    el("browse-tab").onclick = () => tab(false);
-    el("across-tab").onclick = () => tab(true);
+    fleet.dialog.addEventListener("fleet-tab", () => { this.#inspect = null; });
     el("across-editor").onsubmit = event => {
       event.preventDefault();
       this.execute(this.#reviewed, el("across-statement").value, el("across-params").value);

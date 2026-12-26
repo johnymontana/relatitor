@@ -24,6 +24,7 @@ const content = new Map([
 const site = new Map([
   ...content,
   ["/query-across.js", ["query-across.js", "text/javascript"]],
+  ["/schema.js", ["schema.js", "text/javascript"]],
   ["/fleet.js", ["fleet.js", "text/javascript"]],
   ...["relate-reader.js", "dist/relate/relate.js", "dist/relate/trap.js",
     "dist/relate/snippets/relate-wasm-790feba5c64d2149/js/opfs.js"].map(path => ["/" + path, [path, "text/javascript"]]),
@@ -1313,6 +1314,55 @@ test("Query across preserves each source, observation and visible export", async
       await run("RETURN 3");
       assert.match(await page.textContent("#answers"),/closed|disconnect/i);
       assert.ok((await page.textContent("#answers")).includes("A · books.rl"));
+    });
+  }
+});
+
+test("Schema compares reviewed databases and eight sequential files", async t => {
+  const {browser,url} = await start(t,true);
+  const inputs = await Promise.all(["a","b"].map(id => readFile("../fixtures/out/browser-" + id + ".rl")));
+  for (const theme of ["light","dark"]) {
+    await t.test(theme, async context => {
+      const page = await viewerPage(browser,url,theme,context);
+      const button = name => page.getByRole("button",{name,exact:true});
+      const reads = () => page.evaluate(() => workerHarness.reads);
+      const wait = () => page.waitForFunction(() => !document.querySelector("#schema-refresh").disabled);
+      await page.setInputFiles("#file", ["../fixtures/out/browser-a.rl","../fixtures/out/browser-b.rl"]);
+      await page.waitForFunction(() => document.querySelectorAll(".source").length === 2 &&
+        [...document.querySelectorAll(".source span")].every(s => !s.textContent));
+      await button("Fleet").click();
+      await button("Select open").click();
+      await button("Schema").press("Enter");
+      await button("Compare selection").press("Enter");
+      const cell = page.locator("#schema-grid tbody button");
+      assert.equal(await cell.nth(1).textContent(),"4 · +1");
+      await cell.first().press("ArrowRight");
+      assert.equal(await page.locator("#schema-grid :focus").textContent(),"4 · +1");
+      assert.match(await page.innerText("#schema-detail"), /exact.*\n.*MATCH/i);
+      const before = await reads();
+      await page.selectOption("#schema-reference","1");
+      assert.equal(await cell.first().textContent(),"3 · -1");
+      assert.equal(await reads(),before);
+      await page.evaluate(() => workerHarness.hold(1));
+      await button("Retry A · browser-a.rl").press("Enter");
+      await page.waitForFunction(() => workerHarness.pending(1));
+      assert.match(await page.textContent("#schema-message"), /Refreshing/);
+      assert.equal(await cell.first().textContent(),"3 · -1");
+      await page.evaluate(() => workerHarness.resume(1));
+      await wait();
+      assert.equal(await reads(),before+8);
+      await page.setInputFiles("#schema-files",Array.from({length:8},(_,i) => ({
+        name:i ? i+".rl" : "bad.rl", mimeType:"application/octet-stream",
+        buffer:i ? inputs[i%2] : Buffer.from("not a snapshot")
+      })));
+      await wait();
+      assert.equal(await page.locator("#schema-grid thead button").count(),8);
+      assert.equal(await page.inputValue("#schema-reference"),"1");
+      assert.equal(await cell.first().textContent(),"Unknown");
+      assert.equal(await cell.nth(7).textContent(),"4");
+      assert.equal(await page.evaluate(() => workerHarness.active),2);
+      await button("Discard matrix").click();
+      assert.equal(await cell.count(),0);
     });
   }
 });

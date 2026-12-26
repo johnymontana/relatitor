@@ -72,6 +72,34 @@ fn one_label_and_one_index_are_two_differences() {
             (index.clone(), Some(Difference::Extra))
         ]
     );
+    // Feed the same observations to the browser matrix. Verify the actual
+    // desktop snapshot, including the index whose definition is on B only.
+    let portable = |id, labels, indexes| {
+        Some(
+            serde_json::from_value(serde_json::json!({
+                "source":{"id":id,"generation":1},
+                "labels":{"observedAt":1,"coverage":"exact","value":labels},
+                "indexes":{"observedAt":1,"coverage":"exact","value":indexes}
+            }))
+            .unwrap(),
+        )
+    };
+    let browser=relatitor_core::viewer::catalog::schema::align(&[
+        portable(1,serde_json::json!([{"name":"Person","count":1}]),serde_json::json!([])),
+        portable(2,serde_json::json!([{"name":"Person","count":1},{"name":"Author","count":1}]),serde_json::json!([{
+            "name":"author_name","kind":"Range","entity":"node","owners":["Author"],"properties":["name"]
+        }]))
+    ],None).unwrap();
+    let report = serde_json::to_value(browser).unwrap();
+    for (metric, difference) in find(&forward) {
+        let row = report["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["title"] == metric.title())
+            .unwrap();
+        assert_eq!(row["cells"][1]["difference"], difference.unwrap().word());
+    }
     for section in [Section::Labels, Section::Catalog] {
         let filter = Filter {
             section,
