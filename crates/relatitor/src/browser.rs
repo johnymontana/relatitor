@@ -14,10 +14,11 @@ mod catalog;
 mod comparison;
 #[path = "browser/explore.rs"]
 mod explore;
-#[path = "browser/matching.rs"]
-mod matching;
 #[path = "browser/views.rs"]
 mod views;
+
+#[path = "browser/matching.rs"]
+mod matching;
 
 use std::collections::BTreeMap;
 
