@@ -87,12 +87,14 @@ export class Live {
       box.type = "checkbox";
       box.setAttribute("aria-label","Attach "+input.name);
       box.disabled = host.entries.some(e => e.input === input);
+      box.checked = !box.disabled && !!input.checked;
       return box;
     });
     const attach = node("button","Attach selected");
-    attach.disabled = true;
     const selected = () => this.#inputs.filter((_,i) => boxes[i].checked && !boxes[i].disabled);
+    attach.disabled = !selected().length;
     attach.onclick = () => {
+      for (const input of selected()) input.checked = false;
       host.add(selected());
       this.#fleet.changed();
       el("filter").focus();
@@ -104,7 +106,10 @@ export class Live {
     this.#inputs.forEach((input,i) => {
       const label = node("label","");
       const box = boxes[i];
-      box.onchange = () => { attach.disabled = !selected().length; };
+      box.onchange = () => {
+        input.checked = box.checked;
+        attach.disabled = !selected().length;
+      };
       label.append(box,node("strong",input.name),node("small",liveDetails(input)));
       panel.append(label);
     });
