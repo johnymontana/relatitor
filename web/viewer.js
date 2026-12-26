@@ -1,5 +1,6 @@
 // GPUI owns the workspace and its layout. A native control strip owns the
 // File references, per-source editor drafts and the lifetime of each DOM host.
+import { Fleet } from "./fleet.js";
 import init from "./dist/viewer.js";
 import { SnapshotPool } from "./pool.js";
 import { SnapshotReads } from "./session.js";
@@ -15,15 +16,22 @@ let theme;
 let serial = 0;
 let pendingSize;
 
+let fleet;
 let candidates = [];
+function nextLabel(name) {
+  const number = serial++;
+  return (number < 26 ? String.fromCharCode(65 + number) : String(number + 1)) + " · " + name;
+}
 async function copies() {
   try {
     candidates = await pool.discover();
+    fleet.list(candidates);
     element("saved").replaceChildren(...candidates.map(({ name, kind, error }, i) =>
       new Option((kind === "opfs" ? "OPFS · " : "Copy · ") + name + (error ? " (unavailable)" : ""), String(i))));
     element("saved").hidden = element("reopen").hidden = !candidates.length;
     element("reopen").textContent = candidates.some(c => c.kind === "opfs") ? "Open stored" : "Open copy";
-  } catch {
+  } catch (error) {
+    fleet.list([], error.message);
     element("saved").hidden = element("reopen").hidden = true;
   }
 }
@@ -108,6 +116,7 @@ function close(entry) {
   const index = entries.indexOf(entry);
   if (index < 0) return;
   entries.splice(index, 1);
+  fleet.remove(entry);
   entry.item.remove();
   entry.frame?.remove();
   entry.session?.close();
@@ -150,8 +159,13 @@ async function open(entry, batch, index) {
     await job(entry, "Reading overview…", async () => {
       const run = entry.reads.beginRun();
       for (const [key, statement] of Object.entries(statements)) {
-        if (!await run(key, () => session.runWire(statement))) break;
+        if (!await run(key, async () => {
+          const wire = await session.runWire(statement);
+          if (key === "sample") entry.sample = wire;
+          return wire;
+        })) break;
       }
+      if (entries.includes(entry)) await fleet.observe(entry);
     });
   } catch (error) {
     if (!entries.includes(entry)) return;
@@ -162,6 +176,8 @@ async function open(entry, batch, index) {
       preferred = { selected: Infinity };
       open(entry, preferred, 0);
     };
+  } finally {
+    fleet.changed();
   }
 }
 
@@ -170,8 +186,7 @@ function add(inputs) {
   preferred = batch;
   for (const [index, input] of Array.from(inputs).entries()) {
     const name = typeof input === "string" ? input : input.name;
-    const number = serial++;
-    const label = (number < 26 ? String.fromCharCode(65 + number) : String(number + 1)) + " · " + name;
+    const label = fleet.label(input) ?? nextLabel(name);
     const item = document.createElement("div");
     item.className = "source";
     const button = document.createElement("button");
@@ -186,6 +201,7 @@ function add(inputs) {
     item.append(button, status, remove);
     element("sources").append(item);
     entries.push(entry);
+    fleet.added(entry);
     if (entries.length === 1) emit("files", "true");
     open(entry, batch, index);
   }
@@ -262,6 +278,11 @@ window.viewer = {
       document.documentElement.style.setProperty(name, colour);
     }
     element("loading").remove();
+    fleet = new Fleet({ entries, nextLabel, add, close, copies, graph(entry, inspect) {
+      activate(entry, true);
+      if (inspect) emit("inspect", JSON.stringify(inspect));
+      else emit("overview", JSON.stringify(entry.session.source));
+    } });
     listen();
     copies();
   },

@@ -9,6 +9,7 @@
 <body id="drop">
   <p id="loading">Opening Relatitor…</p>
   <div id="files" hidden>
+    <button id="fleet" aria-haspopup="dialog">Fleet</button>
     <button id="choose">Open .rl…</button>
     <input id="file" type="file" multiple accept=".rl" hidden>
     <select id="saved" aria-label="Saved copies and OPFS databases" hidden></select>
@@ -23,6 +24,29 @@
   </form>
   <div id="viz" aria-label="Interactive graph" hidden></div>
   <output id="status" aria-live="polite"></output>
+  <dialog id="workbench" aria-labelledby="fleet-heading">
+    <header class="tools">
+      <h1 id="fleet-heading">Fleet</h1>
+      <span>Read-only · This browser</span>
+      <button id="back">Back to workspace</button>
+    </header>
+    <section id="browse">
+      <div class="tools">
+        <input type="search" id="filter" aria-label="Filter databases" placeholder="Filter by name, letter or storage" autofocus>
+        <button id="refresh">Refresh storage</button>
+        <button id="select">Select open</button>
+        <button id="clear">Clear</button>
+      </div>
+      <div id="storage-error" role="status"></div>
+      <div id="panes">
+        <div id="roster" aria-label="Databases" role="group"></div>
+        <section id="preview" aria-label="Source preview"></section>
+      </div>
+    </section>
+    <footer class="tools">
+      <div id="review" role="status"></div>
+    </footer>
+  </dialog>
   <script type="module" src="./viewer.js"></script>
 </body>
 </html>
