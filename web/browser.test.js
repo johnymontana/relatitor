@@ -9,6 +9,7 @@ import { installWorkerHarness, startSessions } from "./worker-harness.js";
 const content = new Map([
   ["/", ["worker-test.html", "text/html; charset=utf-8"]],
   ["/pool.js", ["pool.js", "text/javascript"]],
+  ["/storage.js", ["storage.js", "text/javascript"]],
   ["/response.js", ["response.js", "text/javascript"]],
   ["/worker.js", ["worker.js", "text/javascript"]],
   ["/session.js", ["session.js", "text/javascript"]],
@@ -34,6 +35,13 @@ const site = new Map([
 async function start(t, viewer = false) {
   const base = viewer ? new URL("./dist/site/", import.meta.url) : import.meta.url;
   const server = createServer(async (request, response) => {
+    // Only this test server exposes the unmodified writer under /writer/.
+    const writer = request.url.replace(/^[/]writer[/]/, "/dist/relate/");
+    if (request.url.startsWith("/writer/") && site.has(writer)) {
+      const [path, mime] = site.get(writer);
+      const bytes = await readFile("node_modules/@relate/relate-wasm/" + path.slice("dist/relate/".length));
+      return response.writeHead(200, { "Content-Type": mime }).end(bytes);
+    }
     const asset = (viewer ? site : content).get(request.url);
     if (!asset) return response.writeHead(404).end();
     const [path, mime] = asset;
@@ -898,4 +906,162 @@ test("published Relate binding conforms to the worker result contract", async t 
   const errors = [/read access|read.only/i, /parse|syntax/i, /parse|syntax/i,
     /safe mode/i, /Unsupported BYTES/, /Ambiguous/, /Malformed/, /timed out/, /trapped/, /stopped/];
   errors.forEach((expected, i) => assert.match(result.failures[i], expected));
+});
+
+async function writer(page, name, hold = false) {
+  return page.evaluate(async ({name, hold}) => {
+    const script = `
+      let db;
+      onmessage = async ({data}) => {
+        try {
+          if (data === "close") { db.free(); return postMessage("closed"); }
+          const binding = await import(data.origin + "/writer/relate.js");
+          await binding.default();
+          db = await binding.RelateDb.open("opfs://" + data.name);
+          const {error} = JSON.parse(db.execute("CREATE (:Book {title:'Seed'})"));
+          if (error) throw Error(error);
+          if (!data.hold) db.free();
+          postMessage("ready");
+        } catch (err) { postMessage(String(err)); }
+      };`;
+    const url = URL.createObjectURL(new Blob([script], {type:"text/javascript"}));
+    const worker = new Worker(url);
+    const send = message => new Promise((resolve, reject) => {
+      worker.onmessage = e => resolve(e.data);
+      worker.onerror = e => reject(Error(e.message));
+      worker.postMessage(message);
+    });
+    const result = await send({name, hold, origin: location.origin});
+    if (hold) window.releaseWriter = async () => { await send("close"); worker.terminate(); };
+    else worker.terminate();
+    URL.revokeObjectURL(url);
+    return result;
+  }, {name, hold});
+}
+
+async function inventory(page) {
+  return page.evaluate(async () => {
+    const result = {};
+    async function walk(folder, prefix) {
+      for await (const [key, handle] of folder) {
+        const name = prefix + "/" + key;
+        if (handle.kind === "directory") {
+          result[name] = "directory";
+          await walk(handle, name);
+        } else {
+          const bytes = await (await handle.getFile()).arrayBuffer();
+          result[name] = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+        }
+      }
+    }
+    await walk(await navigator.storage.getDirectory(), "");
+    return result;
+  });
+}
+
+test("OPFS discovery, partial stores, writer lock and read-only recovery", async t => {
+  const { browser, url } = await start(t, true);
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(url);
+  const list = () => page.evaluate(async () => {
+    const { SnapshotPool } = await import("./pool.js");
+    window.dbPool ??= new SnapshotPool();
+    window.items = await dbPool.discover();
+    return items.map(({name,kind,error}) => [name,kind,error ?? ""]);
+  });
+  const open = name => page.evaluate(async name => {
+    const item = items.find(i => i.name === name);
+    try {
+      const handle = dbPool.open(item);
+      await handle.ready;
+      window.handle = handle;
+      return (await handle.run("MATCH (n) RETURN count(n) AS total")).rows[0][0].value;
+    } catch (error) { return error.message; }
+  },name);
+  assert.deepEqual(await list(), []);
+  assert.deepEqual(await inventory(page), {});
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory();
+    const base = await root.getDirectoryHandle("relate", {create:true});
+    const dir = await base.getDirectoryHandle("incomplete", {create:true});
+    await dir.getFileHandle("catalog", {create:true});
+  });
+  const original = await inventory(page);
+  assert.match((await list())[0][2], /Missing slot/);
+  assert.match(await open("incomplete"), /Missing slot/);
+  assert.deepEqual(await inventory(page), original);
+
+  const tab = await page.context().newPage();
+  await tab.goto(url);
+  assert.equal(await writer(tab, "books"), "ready");
+  assert.equal(await writer(tab, "busy", true), "ready");
+  await list();
+  assert.match(await open("busy"), /busy/i);
+  assert.equal(await open("books"), 1);
+  await tab.evaluate(() => releaseWriter());
+  await page.evaluate(() => handle.close());
+  const before = await inventory(page);
+  await list();
+  assert.equal(await open("busy"), 1);
+  await assert.rejects(page.evaluate(() => handle.run("CREATE (:Book)")), /read access|read.only/i);
+  await page.evaluate(() => handle.close());
+  assert.deepEqual(await inventory(page), before);
+  const file = new Uint8Array(await readFile("../fixtures/out/browser-a.rl"));
+  const keep = p => p.evaluate(async file => {
+    const { Session } = await import("./session.js");
+    const db = new Session();
+    try {
+      await db.open(new File([file], "books.rl"));
+      return await db.keep();
+    } catch (err) { return err.message; }
+    finally { db.close(); }
+  }, file);
+  const results = await Promise.all([keep(page), keep(tab)]);
+  assert.equal(results.filter(name => name === "books.rl").length, 1);
+  assert.match(results.find(name => name !== "books.rl"), /already exists/);
+  await page.reload();
+  const names = await list();
+  assert.ok(names.some(([name, kind]) => name === "books" && kind === "opfs"));
+  assert.ok(names.some(([name, kind]) => name === "books.rl" && kind === "copy"));
+  assert.equal(await open("books.rl"), 3);
+  await page.evaluate(async () => {
+    handle.close();
+    const root = await navigator.storage.getDirectory();
+    const base = await root.getDirectoryHandle("relate");
+    await base.removeEntry("books", {recursive:true});
+  });
+  assert.match(await open("books"), /missing/i);
+  const second = await start(t, true);
+  await page.goto(second.url);
+  assert.deepEqual(await list(), []);
+});
+
+test("files work with storage disabled and failed Keep cleans up on quota errors", async t => {
+  const {browser, url} = await start(t, true);
+  const bytes = new Uint8Array(await readFile("../fixtures/out/browser-a.rl"));
+  for (const disabled of [true, false]) {
+    const page = await browser.newPage();
+    await page.route("**/worker.js", async route => {
+      const response = await route.fetch();
+      const preamble = disabled ? 'Object.defineProperty(navigator, "storage", {value: null});'
+        : 'FileSystemFileHandle.prototype.createSyncAccessHandle = async () => { throw new DOMException("Full", "QuotaExceededError"); };';
+      await route.fulfill({ response, body: preamble + "\n" + await response.text() });
+    });
+    await page.goto(url);
+    const result = await page.evaluate(async bytes => {
+      const { Session } = await import("./session.js");
+      const session = new Session();
+      try {
+        await session.open(new File([bytes], "quota.rl"));
+        const message = await session.keep().catch(err => err.message);
+        const result = await session.run("MATCH (n) RETURN count(n) AS total");
+        return [message, result.rows[0][0].value];
+      } finally { session.close(); }
+    }, bytes);
+    assert.match(result[0], disabled ? /unavailable/ : /Not enough space/);
+    assert.equal(result[1], 3);
+    assert.equal((await inventory(page))["/relatitor/quota.rl"], undefined);
+    await page.close();
+  }
 });

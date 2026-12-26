@@ -38,7 +38,7 @@ Only **Keep a copy in this browser** persists a dropped file.
 
 ## Build and run
 
-Start in the repository root. Use the pinned Rust toolchain, Node 22 or newer, and wasm-pack 0.15.1. wasm-pack uses the wasm-bindgen version in Cargo.lock. The viewer reuses the desktop NVL bundle. Its own npm dependency, playwright-core, is only for the browser test.
+Start in the repository root. Use the pinned Rust toolchain, Node 22 or newer, and wasm-pack 0.15.1. wasm-pack uses the wasm-bindgen version in Cargo.lock. The viewer reuses the desktop NVL bundle. The browser tests use playwright-core. The published Relate dependency is described below.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -102,7 +102,7 @@ memory. The engine's 30 s statement timeout still applies.
 The worker adapter for named stores uses the Apache-2.0 npm package
 [@relate/relate-wasm 1.6.0](https://www.npmjs.com/package/@relate/relate-wasm/v/1.6.0).
 The lockfile pins the tarball integrity. The site bundles its JS, trap detector,
-storage snippet and Wasm under `dist/relate/`. File sessions do not import it.
+read-only replacement for the storage snippet and Wasm under `dist/relate/`. File sessions do not import it.
 
 The binding consumes ordinary JSON. Use tagged INTEGER, FLOAT, BOOLEAN, STRING,
 NULL, LIST and MAP parameters. Construct other types in Cypher. The adapter
@@ -117,3 +117,20 @@ requires a fresh worker. Both worker paths reject results exceeding 8 MiB
 before transfer. For the published binding the raw envelope also has this
 limit. Neither the transfer budget nor the first 1,000 displayed rows limits
 the engine's allocations.
+
+## Browser storage
+
+Select **Copy** to inspect a saved snapshot, or **OPFS** for a named database.
+Only this origin (scheme, host and port) is visible. Storage can be unavailable,
+run out of quota or be evicted. Keep an independent original. A kept copy stays
+at the time of import. Close and reopen an OPFS reader to see newer commits.
+A busy database requires the owning writer to close before Retry. Live app
+registration is a future option.
+
+Discovery reads metadata for `relatitor/*.rl` and `relate/<name>/`. The upstream
+1.6.0 snippet uses create-on-open even for read-only databases. At packaging
+time we supply `readonly-opfs.js` at that import path instead. It requires
+the existing catalog and all 64 slots, requests read-only sync handles and
+refuses writes, truncation and flush. A missing or damaged store is never
+initialized or repaired. Closing the dedicated worker releases its handles.
+The unmodified storage writer is served only by the test server.

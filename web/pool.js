@@ -51,9 +51,12 @@ export class SnapshotPool {
   // the maximum up front and return unused capacity as soon as it opens.
   open(input) {
     const stored = typeof input === "string";
-    const entry = this.#reserve(stored ? fileLimit : input.size);
+    const candidate = input.kind === "opfs" || input.kind === "copy";
+    // Named stores use a resident slot but no snapshot input buffer.
+    const entry = this.#reserve(stored ? fileLimit : input.kind === "opfs" ? 0 : input.size);
     const ready = this.#enqueue(entry, async session => {
-      const info = await (stored ? session.openStored(input) : session.open(input));
+      const info = await (candidate ? session.openCandidate(input)
+        : stored ? session.openStored(input) : session.open(input));
       if (this.#entries.has(entry.source)) {
         this.#reserved -= entry.bytes - info.size;
         entry.bytes = info.size;
@@ -70,13 +73,16 @@ export class SnapshotPool {
     });
   }
 
-  async list() {
+  discover() { return this.#metadata(session => session.discover()); }
+  list() { return this.#metadata(session => session.list()); }
+
+  async #metadata(read) {
     // A transient worker lists filenames without opening an engine. Reuse
     // a resident worker when possible so listing also respects the cap.
     const existing = this.#entries.values().next().value;
     const entry = existing ?? this.#reserve(0);
     try {
-      return await this.#enqueue(entry, session => session.list());
+      return await this.#enqueue(entry, read);
     } finally {
       if (!existing) this.#release(entry);
     }
