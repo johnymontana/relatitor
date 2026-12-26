@@ -1,5 +1,6 @@
 // The shared runner owns validation, ordering, alignment and worker scheduling.
 // This view only owns drafts, observation history and explicit presentation.
+import { LinkedGraphs } from "./linked.js";
 import { startAcross, stringifyWire } from "./across.js";
 
 const el = id => document.getElementById(id);
@@ -102,6 +103,8 @@ export class QueryEditor {
         if (!el("across-run").disabled) el("across-editor").requestSubmit();
       }
     };
+    this.linked = new LinkedGraphs(this);
+    el("compare-graphs").onclick = () => this.linked.open(this.current());
     el("stop").onclick = () => this.#run?.stop();
     el("observation").onchange = () => {
       this.message(this.current().targets.map(description).join(" | "));
@@ -131,6 +134,7 @@ export class QueryEditor {
   message(value) { el("progress").textContent = value; }
 
   review(targets) {
+    this.linked.review();
     this.#reviewed = targets;
     el("across-run").disabled = !targets.length || this.#busy;
     el("retry").disabled = this.#busy;
@@ -182,6 +186,7 @@ export class QueryEditor {
   current() { return this.#history[el("observation").selectedIndex]; }
 
   draw() {
+    this.linked.review();
     this.#inspect = null;
     this.#groups.clear();
     const result = this.current();

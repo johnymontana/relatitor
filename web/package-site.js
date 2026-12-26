@@ -16,6 +16,7 @@ for (const name of [
   "catalog.js", "fleet.js",
   "dist/engine.js", "dist/engine_bg.wasm", "dist/viewer.js", "dist/viewer_bg.wasm",
   "across.js", "query-across.js",
+  "linked.js", "compare-surface.js", "linked.css",
 ]) {
   await copyFile(new URL(name, import.meta.url), new URL(name, site));
 }
