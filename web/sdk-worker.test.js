@@ -8,9 +8,10 @@ let owner;
 self.onmessage = async ({data:{op,args}, ports:[reply]}) => {
   try {
     if (op === "open") {
-      const {deny, ...options} = args[0];
+      const {deny, trap, ...options} = args[0];
       await Promise.all([init(),engine()]);
-      owner = await createOwner({...options, RelateDb, isWasmTrap, binding_params, binding_result,
+      owner = await createOwner({...options, RelateDb, isWasmTrap, binding_params,
+        binding_result:trap ? () => { throw new WebAssembly.RuntimeError("fixture"); } : binding_result,
         allow:request => !deny || !request.statement.includes(deny)});
     }
     if (op === "open" || op === "reconnect") {
