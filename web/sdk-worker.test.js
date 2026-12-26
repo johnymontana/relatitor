@@ -17,6 +17,13 @@ self.onmessage = async ({data:{op,args}, ports:[reply]}) => {
     if (op === "open" || op === "reconnect") {
       const port = owner.connect();
       reply.postMessage({value:port}, [port]);
+    } else if (op === "readMany") {
+      const start = performance.now();
+      let total = 0;
+      for (let i = 0; i < args[0]; i++) {
+        total += JSON.parse(await owner.execute("RETURN 1 AS n")).rows[0].n;
+      }
+      reply.postMessage({value:{elapsed:performance.now()-start,total}});
     } else {
       reply.postMessage({value:await owner[op](...args)});
     }

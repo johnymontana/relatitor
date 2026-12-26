@@ -1,7 +1,7 @@
 # Opt-in owner SDK
 
 Use only on a trusted development page. Importing `sdk.js` on the app page
-loads only the [inspection protocol](protocol.md). There is no discovery
+loads the [inspection protocol](protocol.md) and [trace helpers](trace.md). There is no discovery
 listener, engine open or registration until the app explicitly opts in.
 Use one dedicated worker for each owner. Keep app RPC separate from the
 inspector's port.
