@@ -220,11 +220,13 @@ export async function createOwner({
 // This port is private to the trusted app and its own worker. The external
 // port is separately authenticated and validated by protocol.js.
 function registration(port, source, unregister) {
-  const pending = new Map();
-  let serial = 0, grant, connection, revision = 0;
+  let revision = 0;
   const trace = source.capabilities.includes("trace") ? traceAuthority((action,consent) => {
     port.postMessage({type:"trace-control",grant:grant.connection,action,consent,revision:++revision});
   }) : null;
+
+  const pending = new Map();
+  let serial = 0, grant, connection;
 
   function read(request,signal) {
     if (!grant || signal.aborted) throw fail("cancelled");
@@ -279,7 +281,6 @@ function registration(port, source, unregister) {
       grant = next;
       connection = server;
       port.postMessage({type:"activate",grant:grant.connection,kind:source.kind,changes:source.capabilities.includes("change")});
-      trace?.activate();
     },
     dispose() {
       detach();
@@ -330,7 +331,10 @@ export function createRegistry() {
     const {port1,port2} = new MessageChannel();
     const server = serve(port1,grant,{
       sources() {
-        for (const entry of roster) entry.activate(grant,server);
+        for (const entry of roster) {
+          entry.activate(grant,server);
+          entry.trace?.activate();
+        }
         return roster.map(entry => entry.source);
       },
       read:(source,request,signal) => entries.get(source.id).read(request,signal),
