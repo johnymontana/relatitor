@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="./contents.css">
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="./viewer.css">
+<link rel="stylesheet" href="./linked.css">
 <body id="drop">
   <p id="loading">Opening Relatitor…</p>
   <div id="files" hidden>
@@ -79,6 +80,8 @@
       <div id="observations" hidden>
         <div class="tools">
           <select id="observation" aria-label="Result observation"></select>
+          <button id="compare-graphs" aria-haspopup="dialog">Compare graphs</button>
+          <button id="compare-captures" aria-haspopup="dialog">Snapshot differences</button>
           <select id="view-mode" aria-label="Result layout">
             <option>Grouped</option><option>Stacked</option>
           </select>

@@ -232,3 +232,64 @@ each independent read. There is no shared transaction.
   are omitted. Selected data can be sensitive. Review before exporting.
 - The runner limits input from workers to 16 MiB per run, 256 data columns
   and 250,000 aligned cells. A limited source has its own outcome.
+
+### Compare result graphs
+
+After the query above, choose **Compare graphs**. Select a completed open
+source for each pane. Fit, zoom, pan and inspect independently. On narrow
+windows the panes stack. Tab to each table and use Up, Down, Home or End,
+then Enter. Selecting a node or edge shows the original returned values.
+No further read is needed.
+
+Open **Link selections by key**. Enter `Book` and `isbn` on each side.
+Choose **Add mapping** and enter `Place` and `name` on each side. Choose
+**Link selections** to apply the mappings. Exact keys keep their types.
+Normalized names lower-case text and collapse whitespace. Local IDs never
+link records across sources. Selecting Red Mars highlights its counterpart.
+Earth is #2 in A and #3 in B. Mars (Planet) in B has no counterpart in A.
+For ambiguous keys, choose a candidate explicitly. Edges require mapped
+endpoints in the same direction.
+
+Each pane accepts at most 1,000 nodes and 2,000 relationships. Include both
+endpoints in the query. Narrow large results with a filter or limit. A
+truncated result only describes the rows shown. **Return to results**
+releases both temporary graph pages. Reopening the same pair restores the
+settled positions and camera while the observation and sessions are current.
+
+### Overlay the pair
+
+From Compare graphs, enter the Book and Place mappings above, then choose
+**Overlay graphs**. A and B have four projected nodes and three directed
+relationships. Inspect **Red Mars** to compare the page counts. The graph
+uses label colours and text markers for shared, conflicting, unresolved and
+one-sided records. Use the source checkboxes to hide or show contributions.
+Inspecting a shared record still shows both originals. Use **Open original**
+to return to that record in its own graph. Arrow keys move along the table
+and Enter selects a row.
+
+The projection has the same limits as one pane. Hide a source or narrow
+the read if the union exceeds those limits. Edits to mappings and source
+changes dismiss the overlay. It makes no persistent changes.
+
+### Snapshot differences
+
+Run the catalogue read above in **Query across**. Choose **Snapshot
+differences**, select A and B and freeze the baseline and candidate. Map
+Book by isbn and Place by name, then **Compare captures**. The extra place
+and SET_IN edge are added. Select Red Mars to see the old and new page counts.
+**Reverse sides** reverses the comparison and key mappings. Filter by a
+change type to narrow both the table and the graph. A filtered edge keeps
+its endpoints, marked as context when outside the filter.
+
+You can freeze just one side, return to results, run a later query on the
+same source and freeze the other side. The two slots keep independent typed
+copies (8 MiB per side, 16 MiB combined including mappings) until you replace
+or discard them or close the page. Capture details include statement,
+parameters, columns, timestamp, source identity and coverage. Inspecting
+frozen records never queries a database. Discarding a slot leaves Query
+across's separate recent observation list unchanged.
+
+Differences describe graph elements in returned rows. Include both endpoints
+for each relationship. Different query text, parameters or columns make
+results incompatible. Partial, stale and failed captures cannot establish
+deletion. Missing keys remain unresolved. Duplicate matches stay ambiguous.

@@ -98,6 +98,8 @@ The app uses the installed `relate` CLI through a small trait in the core when t
 
 These actions change what the window shows and run nothing in Relate, so they map to no Relate command (ADR-0007). Every action, these included, is registered in `crates/relatitor/src/shell/registry.rs`, and a test checks that each registered action has its row in this file. Shortcuts are written for macOS; on Windows and Linux ⌘ is Ctrl and ⌥ is Alt.
 
+Browser Query across → Compare graphs (#767) is a browser-only view of completed results. Choose a pair, fit or zoom one graph, inspect a record or link selections by explicit keys. These controls issue no query and have no desktop palette binding.
+
 ### Shell and palette
 
 | Action id | Title | Shortcut |
@@ -273,3 +275,7 @@ These actions change what the window shows and run nothing in Relate, so they ma
 | Action | Effect | Shortcut |
 |---|---|---|
 | `operate.jump` | Search the six Operate sections and scroll to a heading in the current database (#720). | ⇧⌘O or Ctrl+Shift+O |
+
+Browser Compare graphs → Overlay graphs (#768) projects returned records locally. Toggle sources, inspect conflicts and open either contributor with the table or graph. This viewer-only control has no separate CLI action.
+
+Browser Query across → Snapshot differences (#769) freezes two returned results locally. Reverse sides, filter the graph and table, inspect original records and discard captures. This browser-only view issues no CLI commands.
