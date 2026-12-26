@@ -18,6 +18,7 @@ for (const name of [
   "across.js", "query-across.js",
   "linked.js", "compare-surface.js", "linked.css",
   "overlay.js",
+  "diff.js",
 ]) {
   await copyFile(new URL(name, import.meta.url), new URL(name, site));
 }
