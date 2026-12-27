@@ -102,7 +102,7 @@ whatever graph data the registration discloses.
 
 After the [viewer build](README.md#build-and-run) and extension build, run
 `./node_modules/.bin/playwright-core install chromium` and
-`node --test extension.test.js panel.test.js` from `web/`. The persistent-context test
+`npm run test:extension` from `web/`. The persistent-context test
 uses a new profile with the unpacked extension and real application workers.
 The test opens packaged panel pages directly, supplying only DevTools'
 inspected tab ID. A separate loopback test exercises both sides of the

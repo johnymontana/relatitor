@@ -66,7 +66,7 @@ export async function fixture(t) {
   });
   t.after(() => context.close());
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent("serviceworker");
-  t.diagnostic("Unpacked Chromium " + await worker.evaluate(()=>navigator.userAgent));
+  t.diagnostic("Unpacked Chromium " + (context.browser()?.version() ?? await worker.evaluate(()=>navigator.userAgent)));
   const extensionId = new URL(worker.url()).hostname;
   const panelUrl = "chrome-extension://" + extensionId + "/extension/panel.html";
 
