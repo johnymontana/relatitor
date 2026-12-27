@@ -81,7 +81,8 @@ export class Live extends EventTarget {
       if (!this.#fleet.dialog.open) this.#fleet.dialog.showModal();
       el("browse-tab").click();
       this.#fleet.changed();
-      el("live-review").querySelector("input,button")?.focus();
+      const review = el("live-review");
+      (review.querySelector("input:enabled") ?? review.querySelector("button:enabled"))?.focus();
     } catch (error) {
       if (this.#connection === connection) this.detach();
       throw error;

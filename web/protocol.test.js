@@ -76,18 +76,24 @@ test("Malformed, misrouted, oversized and replayed frames fail before dispatch",
   assert.throws(()=>validate(frame(grant,"result",{wire:"z".repeat(MAX_BYTES+1),id:"mem",generation:1,request:4}),grant));
 });
 
-test("Stale replies cannot satisfy a new read, even with the same local request ID",async t=>{
-  const {port1,port2}=new MessageChannel();
-  t.after(()=>port2.close());
-  const grant=ticket(app);
-  const client=connect(port1,grant);
-  await once(port2,"message");
-  port2.postMessage(frame(grant,"welcome",{sources:[src]}));
-  await client.ready;
-  const result=client.read(src,"x");
-  await once(port2,"message");
-  port2.postMessage(frame(ticket(app),"result",{request:1,id:"mem",generation:1,wire}));
-  await assert.rejects(result,{code:"closed"});
+test("Stale or wrong-source replies cannot satisfy a read with the same request ID",async t=>{
+  const second={...src,id:"other"};
+  for (const patch of [{connection:ticket(app).connection},{generation:2},{id:second.id}]) {
+    const {port1,port2}=new MessageChannel();
+    t.after(()=>port2.close());
+    const grant=ticket(app);
+    const client=connect(port1,grant);
+    await once(port2,"message");
+    // Even another authorized source with the same label cannot reply.
+    port2.postMessage(frame(grant,"welcome",{sources:[src,second]}));
+    await client.ready;
+    const result=client.read(src,"x");
+    const [issued]=await once(port2,"message");
+    assert.equal(issued.id,src.id);
+    port2.postMessage(frame(grant,"result",{request:issued.request,id:src.id,generation:src.generation,wire,...patch}));
+    await assert.rejects(result,{code:"closed"});
+    assert.equal(client.sources.length,0);
+  }
 });
 
 test("Window transfer pins sender and origin on two loopback sites",async t=>{

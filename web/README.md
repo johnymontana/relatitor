@@ -58,6 +58,8 @@ The fixture builder recreates `fixtures/out/`. The test runs installed Chrome in
 - **Explore** uses the node results of the last successful query or the overview sample. Try `browser-typed.rl` for Map and Time, `browser-vectors.rl` for Vectors and `browser-document.rl` for Reader. These views cover the returned data only. For desktop differences and tested platforms see [the architecture notes](../docs/architecture.md#the-browser-viewer).
 - Only **Keep a copy in this browser** saves an original file in this origin's storage. **Open copy** reopens it. Clearing site data can remove the copy. Keep the original file.
 
+See the [browser verification matrix](verification.md) for all CI commands, automated coverage and manual checks.
+
 ## Worker checks
 
 To inspect the worker alone, run `python3 -m http.server 8001 --bind 127.0.0.1` from `web/` and open [the worker test page](http://127.0.0.1:8001/worker-test.html).

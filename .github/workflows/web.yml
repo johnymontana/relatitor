@@ -56,13 +56,17 @@ jobs:
         run: |
           npm run build
           npm test
+      - name: Check resource budgets and the inspection workflow
+        working-directory: web
+        run: |
+          node --test budgets.test.js
+          node benchmark.js --ci
+          npm run test:inspection
       - name: Test the unpacked DevTools bridge in pinned Chromium
         working-directory: web
         run: |
           ./node_modules/.bin/playwright-core install chromium
-          node package-extension.js
-          node package-playground.js
-          node --test extension.test.js panel.test.js timeline.test.js
+          npm run test:extension
 
       - name: Build and verify the offline browser archives
         working-directory: web

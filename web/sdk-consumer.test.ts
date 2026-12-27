@@ -3,6 +3,8 @@ import { isWasmTrap } from "@relate/relate-wasm/trap.js";
 import { binding_params, binding_result } from "./dist/engine.js";
 import { createOwner, createRegistry } from "./sdk.js";
 import { connect } from "./protocol.js";
+import { mount } from "./embed.js";
+import { connectDevTools } from "./devtools.js";
 
 export async function worker() {
   const owner = await createOwner({kind:"opfs",name:"demo",RelateDb,isWasmTrap,
@@ -25,4 +27,22 @@ export async function host(port:MessagePort) {
   grant.revoke();
   registry.unregister(handle.source);
   registry.dispose();
+}
+
+export async function review(registry:ReturnType<typeof createRegistry>, container:HTMLElement) {
+  const connection = registry.enable({app:"Review",origin:location.origin});
+  const inspector = mount({container,assets:new URL("./viewer/",location.href),connection,theme:"auto"});
+  try {
+    await inspector.ready;
+    inspector.focus();
+  } finally {
+    inspector.dispose();
+  }
+}
+
+export async function pair(registry:ReturnType<typeof createRegistry>, extensionId:string) {
+  const link = connectDevTools({app:"Review",registry,extensionId});
+  await link.ready;
+  link.revoke();
+  await link.closed;
 }

@@ -7,7 +7,9 @@
     "engine": "wasm-pack build ../crates/relatitor-web --target web --out-dir ../../web/dist --out-name engine --no-pack --no-opt -- --locked",
     "viewer": "wasm-pack build ../crates/relatitor --target web --out-dir ../../web/dist --out-name viewer --no-pack --no-opt -- --locked",
     "site": "npm --prefix ../crates/relatitor/web run build && node package-site.js",
-    "test": "node --test browser.test.js pool.test.js protocol.test.js"
+    "test": "node --test browser.test.js pool.test.js protocol.test.js",
+    "test:inspection": "../crates/relatitor/web/node_modules/.bin/tsc --strict --noEmit --target es2023 --module nodenext --lib es2023,dom,esnext.disposable sdk-consumer.test.ts && node package-playground.js && node --test --test-concurrency=1 sdk.test.js live.test.js embed.test.js playground.test.js changes.test.js trace.test.js verification.test.js",
+    "test:extension": "node package-playground.js && node package-extension.js && node --test --test-concurrency=1 extension.test.js panel.test.js timeline.test.js"
   },
   "devDependencies": {
     "playwright-core": "1.65.1"
