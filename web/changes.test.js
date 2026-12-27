@@ -163,10 +163,20 @@ test("Memory and OPFS commit events drive only reviewed bounded refreshes", asyn
     const stable = await reads();
     await page.waitForTimeout(700);
     assert.equal(await reads(),stable);
+    // A busy owner refuses at the first statement. Rollback never
+    // triggers a polling loop or a change.
+    await page.evaluate(async () => {
+      await app.check(app.memory,"CREATE (:Busy)");
+      await app.memory.call("begin");
+    });
+    await event(103);
+    await status("App busy");
+    await page.evaluate(() => app.memory.call("rollback"));
+    assert.equal(await reads(),stable+1);
     await page.evaluate(() => app.memory.call("reset"));
     await page.getByText(/App reset/).waitFor();
     assert.equal(await page.locator(".source").count(),1);
     await page.evaluate(() => app.grant.revoke());
-    await page.getByText(/App disconnected/).waitFor();
+    await page.locator("#live-review").getByText(/App disconnected/).waitFor();
   });
 });
