@@ -1,4 +1,5 @@
 import { createRegistry } from "./sdk.js";
+import { connectDevTools } from "./devtools.js";
 import { mount } from "../embed/embed.js";
 const el=id=>document.getElementById(id);
 const state=message=>{el("state").textContent=message;};
@@ -25,7 +26,7 @@ async function launch(name,kind="memory") {
   });
   workers.set(name,{worker,send});
   const port=await send("open");
-  const handle=registry.register({name,kind,port});
+  const handle=registry.register({name,kind,port,changes:true,trace:true});
   workers.get(name).handle=handle;
 }
 async function stop(name) {
@@ -36,13 +37,15 @@ async function stop(name) {
   finally { entry.worker.terminate(); workers.delete(name); }
 }
 function revoke() {
-  inspector?.dispose();
+  inspector?.dispose?.();
+  inspector?.revoke?.();
+  el("text").checked=el("diagnostics").checked=false;
   inspector=null;
 }
 function controls() {
   const disabled={stage:pending||committed,commit:!pending,rollback:!pending,
     retrieve:!workers.has("Conversation"),disconnect:!workers.has("Conversation"),
-    enable:!!inspector,close:!inspector};
+    enable:!!inspector,pair:!!inspector,close:!inspector,trace:!inspector,untrace:!inspector};
   for (const button of document.querySelectorAll("button")) {
     button.disabled=busy||closed||!!disabled[button.id];
   }
@@ -56,6 +59,27 @@ async function action(task) {
   finally { busy=false; controls(); }
 }
 const actions={
+  async pair() {
+    const link=inspector=connectDevTools({extensionId:el("extension-id").value.trim(),registry,app:"Launch review"});
+    link.closed.then(()=>{
+      if (inspector===link) { revoke(); controls(); state("DevTools disconnected."); }
+    });
+    await link.ready;
+    return "Review the offer in the Relatitor panel.";
+  },
+  trace() {
+    const text=el("text").checked,diagnostics=el("diagnostics").checked;
+    for (const {handle} of workers.values()) handle.trace.start({text,diagnostics});
+    return "Trace started. Previous trace entries cleared.";
+  },
+  untrace() {
+    for (const {handle} of workers.values()) handle.trace.revoke();
+    el("text").checked=el("diagnostics").checked=false;
+    return "Trace revoked.";
+  },
+  async failure() {
+    return await workers.get("Knowledge").send("failure") ? "Invalid read failed as expected." : "Unexpected success.";
+  },
   async enable() {
     const connection=registry.enable({app:"Launch review",origin:location.origin});
     inspector=mount({container:el("inspector"),assets:"../embed/viewer/",connection});

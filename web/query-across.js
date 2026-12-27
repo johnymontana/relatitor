@@ -241,6 +241,7 @@ export class QueryEditor {
       this.#history = remember([result, this.#history[0], good]);
       this.message(report.targets.map(description).join(" | "));
       this.showHistory();
+      return result;
     } catch (error) {
       this.message(error.message || String(error));
     } finally {

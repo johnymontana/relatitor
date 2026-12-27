@@ -14,5 +14,5 @@ await writeFile("dist/embed/package.json",JSON.stringify({
   name:"@relatitor/inspector",version:"0.3.1",private:true,type:"module",main:"./embed.js",types:"./embed.d.ts",
 },null,2)+"\n");
 await cp("example","dist/example",{recursive:true});
-for (const file of ["sdk.js","protocol.js"]) await cp(file,"dist/example/"+file);
+for (const file of ["sdk.js","protocol.js","sdk-changes.js","sdk-trace.js"]) await cp(file,"dist/example/"+file);
 await cp("node_modules/@relate/relate-wasm","dist/example/writer",{recursive:true});
