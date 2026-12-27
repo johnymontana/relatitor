@@ -75,17 +75,19 @@ async function exercise(app,page) {
     await act(op);
     await events.getByText(new RegExp("app · "+op)).waitFor();
     await button("Capture again").press("Enter");
+    const difference=viewer.getByRole("dialog",{name:"Snapshot differences",exact:true});
+    await difference.waitFor();
     if (op==="rollback") {
       for (const label of ["Claim","Evidence"]) {
         if (label==="Evidence") await button("Add mapping").press("Enter");
         for (const side of ["Left","Right"]) {
-          await viewer.getByLabel(side+" label",{exact:true}).last().fill(label);
-          await viewer.getByLabel(side+" property",{exact:true}).last().fill("key");
+          await difference.getByLabel(side+" label",{exact:true}).last().fill(label);
+          await difference.getByLabel(side+" property",{exact:true}).last().fill("key");
         }
       }
     }
     await button("Compare captures").press("Enter");
-    const view=viewer.locator(".projection");
+    const view=difference.locator(".projection");
     await view.waitFor();
     const changed=view.getByRole("button",{name:/^Changed ·/});
     assert.equal(await changed.count(),op==="rollback"?0:1);
