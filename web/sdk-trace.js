@@ -34,7 +34,7 @@ function describe(event,record,options) {
       continue;
     }
     // Eligibility comes from the owner, never a prefix test on Cypher.
-    if (operation==="execute" && raw.queryType==="r" || operation==="read") event.readOnly=true;
+    if (record.readOnly || operation==="read") event.readOnly=true;
     event.rows += origin === "app" ? raw.rows.length : raw.totalRows;
     for (const [key,name] of Object.entries(stats)) {
       const n = raw.stats?.[key];

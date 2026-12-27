@@ -12,6 +12,7 @@ export type OwnerOptions = {
 } & ({kind:"opfs"; name:string} | {kind:"memory"});
 export interface Owner {
   execute(statement:string,params?:string):Promise<string>;
+  read(statement:string,params?:string):Promise<string>;
   executeScript(script:string,params?:string):Promise<string[]>;
   begin():Promise<void>;
   commit():Promise<string|undefined>;
