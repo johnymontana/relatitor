@@ -7,6 +7,8 @@ const effects = [
 ];
 
 function effect(wire) {
+  // Avoid duplicating an arbitrarily large application result.
+  if (wire.length > (8 << 20)) return "unknown";
   const {error,stats} = JSON.parse(wire);
   if (error) return;
   if (!effects.every(key => Number.isSafeInteger(stats?.[key]) && stats[key] >= 0)) return "unknown";

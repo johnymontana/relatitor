@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright-core";
 
-export async function startLive(t) {
+export async function launchApp(t) {
   const server = createServer(async (request,response) => {
     try {
       const path = new URL(request.url,"http://127.0.0.1").pathname.slice(1) || "index.html";
@@ -24,6 +24,11 @@ export async function startLive(t) {
   const origin = "http://127.0.0.1:" + server.address().port;
   const browser = await chromium.launch(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"});
   t.after(() => browser.close());
+  return {origin,browser};
+}
+
+export async function startLive(t) {
+  const {origin,browser} = await launchApp(t);
   return async (t,colorScheme,changes=false) => {
     const page = await browser.newPage({colorScheme,viewport:{width:1200,height:780}});
     t.after(() => page.close());

@@ -144,7 +144,7 @@ export class Fleet {
     const catalog = entry.catalog ??= new Catalog(entry.session);
     const sequence = entry.input.sequence;
     const current = () => this.host.entries.includes(entry) && entry.input.sequence === sequence && !signal?.aborted;
-    const result = await catalog.refresh({signal,current});
+    const result = await catalog.refresh({signal,current,background:!!signal});
     if (!current()) throw Error("Catalog changed during refresh.");
     entry.facts = result;
     entry.factsSequence = sequence;
