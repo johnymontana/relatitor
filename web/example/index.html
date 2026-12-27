@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<title>Orders · Local inspector example</title>
+<link rel="icon" href="data:,">
+<style>
+  body {font:16px system-ui; margin:1rem; color:CanvasText; background:Canvas; color-scheme:light dark}
+  button,input {font:inherit; padding:.4rem}
+  #inspector {height:75vh; min-height:400px}
+</style>
+<h1>Orders</h1>
+<label>Host notes <input id="notes"></label>
+<button id="add" disabled>Add order</button>
+<button id="enable" disabled>Enable inspection</button>
+<button id="close" disabled>Close inspector</button>
+<output id="state"></output>
+<div id="inspector"></div>
+<script type="module" src="app.js"></script>
+</html>
