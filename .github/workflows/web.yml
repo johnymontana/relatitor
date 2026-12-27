@@ -64,9 +64,34 @@ jobs:
           node package-playground.js
           node --test extension.test.js panel.test.js timeline.test.js
 
+      - name: Build and verify the offline browser archives
+        working-directory: web
+        run: |
+          python3 package-release.py
+          node --test release.test.js
+      # Do not upload the complete release directory. The embedded viewer,
+      # playground and branded extension stay local. See web/packages.md.
       - name: Save the static viewer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: relatitor-web-viewer
-          path: web/dist/site/
+          path: web/dist/release/viewer.zip
+          if-no-files-found: error
+      - name: Save the typed inspection SDK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relatitor-inspection-sdk
+          path: web/dist/release/sdk.zip
+          if-no-files-found: error
+      - name: Save the typed embed loader
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relatitor-embed-loader
+          path: web/dist/release/loader.zip
+          if-no-files-found: error
+      - name: Save the browser build inventory
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: relatitor-web-inventory
+          path: web/dist/release/inventory.json
           if-no-files-found: error

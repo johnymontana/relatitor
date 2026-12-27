@@ -51,7 +51,7 @@ npm test
 python3 -m http.server 8000 --bind 127.0.0.1 --directory dist/site
 ```
 
-The fixture builder recreates `fixtures/out/`. The test runs installed Chrome in a fresh profile with a temporary loopback server. Set `CHROME_PATH` to another Chromium executable when needed. For a manual check, open [the viewer](http://127.0.0.1:8000/). The Web viewer workflow publishes the tested contents of `web/dist/site/` as the `relatitor-web-viewer` build artifact. It contains no fixtures. Serve that directory on HTTPS or localhost with `application/wasm` for both WebAssembly files.
+The fixture builder recreates `fixtures/out/`. The test runs installed Chrome in a fresh profile with a temporary loopback server. Set `CHROME_PATH` to another Chromium executable when needed. For a manual check, open [the viewer](http://127.0.0.1:8000/). The Web viewer workflow uploads `viewer.zip` as the `relatitor-web-viewer` build artifact. Unzip it and serve that directory on HTTPS or localhost with `application/wasm` for all WebAssembly files. It contains no fixtures. See [browser packages](packages.md) for the typed SDK, embed loader and local builds.
 
 - Drop `fixtures/out/browser.rl`. Overview counts 50 nodes and 120 relationships. Right-click a node, then choose **Show in Inspector**. Right-click empty space to fit the graph. Escape, a wheel gesture or a click outside closes the menu.
 - Choose **Query**, run `MATCH (n:Person) RETURN n LIMIT 10`, and switch between Graph and Table. Select a result to inspect it. A write such as `CREATE (:Person)` is refused.
