@@ -27,6 +27,7 @@ export interface RegistrationOptions {
   kind:Kind;
   port:MessagePort;
   explain?:boolean;
+  changes?:boolean;
 }
 export interface Registration {
   readonly source:Source;
