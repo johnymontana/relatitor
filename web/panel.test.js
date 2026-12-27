@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright-core";
+import { storage } from "./storage-probe.test.js";
 import { fixture,loopback,registerWorkers,syntheticPorts } from "./extension-fixture.test.js";
 
 const statements = [
@@ -9,19 +10,23 @@ const statements = [
 ];
 
 function observe(page,base,errors) {
-  page.on("pageerror",err => errors.push(err.message));
+  page.on("pageerror",() => errors.push("page error"));
   page.on("request",request => {
-    if (!request.url().startsWith(base+"/")) errors.push("Unexpected request to "+request.url());
+    if (!request.url().startsWith(base+"/")) errors.push("unexpected request");
   });
   page.on("console",event => {
-    if (event.type() === "error" || event.text().includes("Content Security Policy")) errors.push(event.text());
+    if (event.type() === "error" || /Content Security Policy|Memory book|Knowledge book|MATCH \(b:Book\)/.test(event.text())) {
+      errors.push("unexpected console output");
+    }
   });
 }
 
-async function exercise(page,theme,errors) {
+async function exercise(page,theme,errors,app) {
   await page.setViewportSize({width:theme==="dark" ? 460 : 1110,height:830});
   await page.getByText(/Review the application/).waitFor();
-  await page.getByRole("button",{name:"Connect",exact:true}).press("Enter");
+  const before = await storage(page);
+  assert(await page.getByRole("button",{name:"Connect",exact:true}).evaluate(el=>el===document.activeElement));
+  await page.keyboard.press("Enter");
   const panel = page.frameLocator("#inspector > iframe");
   const button = name => panel.getByRole("button",{name,exact:true});
   await panel.getByLabel("Attach Memory").press("Space");
@@ -48,11 +53,19 @@ async function exercise(page,theme,errors) {
     document.querySelector(".source [aria-pressed=true]")?.textContent.startsWith("A · Memory") &&
     document.querySelector("#status").textContent.includes("Fleet inspection"));
   assert.equal(await page.locator("#inspector > iframe").count(),1);
-  await page.evaluate(() => { suspend(); suspend(); });
+  if (app) await app.evaluate(() => link.revoke());
+  else await page.evaluate(() => { suspend(); suspend(); });
   await page.getByText(/Disconnected/).waitFor();
   assert.equal(await page.locator("#inspector > iframe").count(),0);
-  await page.evaluate(() => { activate(); activate(); });
+  if (app) {
+    assert(await page.getByRole("button",{name:"Retry"}).evaluate(el=>el===document.activeElement));
+    await page.keyboard.press("Enter");
+  } else {
+    await page.evaluate(() => { activate(); activate(); });
+  }
   await page.getByText(/No enabled app/).waitFor();
+  assert.equal(await page.locator("#inspector").innerText(),"");
+  assert.deepEqual(await storage(page),before);
   assert.deepEqual(errors,[]);
 }
 
@@ -73,7 +86,7 @@ test("Packaged panel uses the embed under the extension CSP with loopback ports"
   });
   await page.evaluate(registerWorkers,{extensionId:"a".repeat(32),statements});
   await page.evaluate(() => { offer(); return link.ready; });
-  await exercise(page,"dark",errors);
+  await exercise(page,"dark",errors,page);
   await page.evaluate(() => owners[0].call("execute","CREATE (:After)"));
 });
 
@@ -86,7 +99,7 @@ test("Unpacked extension mounts the production workbench in both themes",{timeou
     const page = await panel(tab,theme,p => observe(p,"chrome-extension://"+extensionId,errors));
     await page.getByText(/No enabled app/).waitFor();
     await enable(app);
-    await exercise(page,theme,errors);
+    await exercise(page,theme,errors,theme==="dark" ? app : null);
     await page.close();
     await app.evaluate(() => owners[0].call("execute","CREATE (:After)"));
   }
