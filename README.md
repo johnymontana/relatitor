@@ -93,7 +93,7 @@ Select *Red Mars*, enter **Edit** and add it to a reading list. [Review](docs/to
 | macOS | [Download v0.3.1 Alpha](https://github.com/johnymontana/relatitor/releases/download/v0.3.1/Relatitor-0.3.1-macos-arm64.zip) for Apple silicon on macOS 11 or later. Desktop hands-on testing has been on macOS. |
 | Windows | Builds and tests in CI. Interactive WebView2 checks and packaging are outstanding. |
 | Linux | [Experimental tarball](docs/linux.md) with automated graph checks on X11 and XWayland. |
-| Browser | [Read-only viewer](web/README.md) tested in Chrome. Open local JSON-snapshot `.rl` files up to 32 MiB. Use a small extract for larger stores. |
+| Browser | [Read-only viewer](web/README.md) tested in Chrome. [Compare multiple databases](web/quickstart.md) from JSON snapshots up to 32 MiB each, saved copies and existing origin stores. Inspect opt-in app workers through the embed or local Chrome DevTools extension. |
 
 The [feature inventory](AGENTS.md#what-the-app-does-today) links features to issues. See [milestones](https://github.com/johnymontana/relatitor/milestones), [open issues](https://github.com/johnymontana/relatitor/issues) and [remaining verification](docs/architecture.md#not-yet-confirmed).
 
