@@ -14,15 +14,18 @@ function effect(wire) {
 }
 
 export function createChanges(send) {
-  let sequence = 0;
+  let sequence = 0, reset = false;
   function notify(kind,bookmark) {
     const event = {kind,sequence:++sequence};
     if (bookmark) event.bookmark = bookmark;
     send(event);
   }
   return {observe({origin,operation,transaction,result,error}) {
-    if (origin !== "app" || error) return;
-    if (operation === "reset") return notify("reset");
+    if (reset || origin !== "app" || error) return;
+    if (operation === "reset") {
+      reset = true;
+      return notify("reset");
+    }
     if (operation === "commit") {
       // A read-only transaction has no bookmark. Multiple staged writes
       // cross one durability boundary and yield one change.

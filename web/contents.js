@@ -116,18 +116,29 @@ export class Contents {
     this.render();
   }
 
+  invalidate(source) {
+    const column = this.columns.find(c => c.mapping.source === source);
+    if (!column || column.stale) return;
+    column.stale = true;
+    this.render();
+  }
+
   review(targets) {
     const selected = targets.map(t => ({...t, entry:this.fleet.resolve(t.source)}));
     if (selected.length === this.columns.length && selected.every(({source,entry},i) =>
       source === this.columns[i].mapping.source && entry.facts === this.columns[i].facts &&
       !!entry.changed === this.columns[i].changed)) return;
     const previous = this.columns;
-    previous.forEach(release);
+    for (const column of previous) {
+      if (!selected.some(t => t.source === column.mapping.source && t.entry.facts === column.facts &&
+          !!t.entry.changed === column.changed)) release(column);
+    }
     this.busy = false;
     this.columns = selected.map(({label,source,entry}) => {
       const facts = entry.facts;
       const catalog = schema(entry);
       const old = previous.find(c => c.mapping.source === source);
+      if (old && old.facts === facts && old.changed === !!entry.changed) return old;
       const mapping = old?.mapping ?? {source,title:label,mode:el("mode").value,label:catalog.labels[0] ?? ""};
       if (!old || !mapping.label) {
         mapping.label = catalog.labels[0] ?? "";
@@ -142,7 +153,7 @@ export class Contents {
   card(c) {
     const card = document.createElement("fieldset");
     const m = c.mapping;
-    card.append(text("legend",m.title));
+    card.append(text("legend",m.title + (c.stale ? " · Stale" : "")));
     card.disabled = this.busy;
     if (!c.schema.available) {
       card.append(text("p",c.changed ? "Storage changed. Reopen and review." : "Catalog unavailable."));
@@ -285,7 +296,7 @@ export class Contents {
         c.plan = parse(contents_read(mapping));
         c.at = new Date().toISOString();
         const wire = await entry.session.runWire(c.plan.statement,c.plan.parameters,{current});
-        if (current()) c.data = new ContentsData(mapping,c.at,wire);
+        if (current()) { c.data = new ContentsData(mapping,c.at,wire); c.stale = false; }
       } catch (error) { c.error = String(error.message ?? error); }
     }));
     if (this.columns === run) {

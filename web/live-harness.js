@@ -24,7 +24,7 @@ export async function startLive(t) {
   const origin = "http://127.0.0.1:" + server.address().port;
   const browser = await chromium.launch(process.env.CHROME_PATH ? {executablePath:process.env.CHROME_PATH} : {channel:"chrome"});
   t.after(() => browser.close());
-  return async (t,colorScheme) => {
+  return async (t,colorScheme,changes=false) => {
     const page = await browser.newPage({colorScheme,viewport:{width:1200,height:780}});
     t.after(() => page.close());
     const errors = [];
@@ -32,7 +32,7 @@ export async function startLive(t) {
     page.on("request",request => { if (new URL(request.url()).origin !== origin) errors.push("Unexpected external request"); });
     t.after(() => { if (errors.length) throw Error(errors.join("\n")); });
     await page.goto(origin+"/#inspect");
-    await page.evaluate(async () => {
+    await page.evaluate(async changes => {
       const {ready,acceptLive} = await import("./viewer.js");
       const {appWorker} = await import("./sdk-host.test.js");
       const {createRegistry} = await import("./sdk.js");
@@ -44,10 +44,10 @@ export async function startLive(t) {
       };
       await check(memory,"CREATE (:Book {title:'Memory evidence', isbn:'9780553560732'})");
       await check(durable,"CREATE (:Book {title:'Writer evidence', isbn:'9780553560732'})");
-      const register = port => registry.register({name:"Notes",kind:"memory",port});
+      const register = port => registry.register({name:"Notes",kind:"memory",changes,port});
       const registration = register(memory.port);
-      registry.register({kind:"opfs",name:"Writer",port:durable.port,explain:false});
-      const app = window.app = {registry,check,memory,durable,registration,register,reads:0,held:[]};
+      registry.register({kind:"opfs",name:"Writer",port:durable.port,changes,explain:false});
+      const app = window.app = {registry,check,memory,durable,registration,register,reads:0,held:[],events:[]};
       app.enable = async () => {
         app.grant = registry.enable({origin:location.origin,app:"Synthetic app"});
         const {ticket,port} = app.grant;
@@ -57,13 +57,17 @@ export async function startLive(t) {
           port.postMessage(data);
         };
         port.onmessage = ({data}) => {
+          if (data.type === "change") {
+            app.events.push(data.event);
+            if (app.drop) { app.drop = false; return; }
+          }
           if (app.delay && data.type === "result") app.held.push(() => port1.postMessage(data));
           else port1.postMessage(data);
         };
         await acceptLive({port:port2,ticket});
       };
       await app.enable();
-    });
+    },changes);
     return page;
   };
 }
