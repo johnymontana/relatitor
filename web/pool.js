@@ -1,10 +1,15 @@
 // One fair scheduler. Only owned snapshots have worker Sessions. An app
 // lends a read callback and retains exclusive control over its workers.
+import { measured } from "./response.js";
 import { Session } from "./session.js";
 
 const fileLimit = 32 << 20;
 const defaults = {
   residents: 4,
+  registrations: 8,
+  queued: 24,
+  perSource: 6,
+  response: 8 << 20,
   concurrent: 3,
   bytes: 64 << 20,
   // The engine has its own 30s deadline. This catches a hung worker or
@@ -21,22 +26,43 @@ export class SnapshotPool {
   #borrowed = 0;
   #reserved = 0;
   #disposed = false;
+  #peakBusy = 0;
+  #peakQueued = 0;
+  #transferred = 0;
+  #largest = 0;
 
   constructor(limits = {}) {
     this.#limits = { ...defaults, ...limits };
     if (Object.values(this.#limits).some(n => !Number.isSafeInteger(n) || n < 1) ||
-        this.#limits.concurrent > 3) throw new Error("Invalid snapshot pool limits.");
+        this.#limits.concurrent > 3 || this.#limits.response > (8 << 20)) throw new Error("Invalid snapshot pool limits.");
   }
 
   get usage() {
     return { residents: this.#entries.size - this.#borrowed, busy: this.#busy, bytes: this.#reserved };
   }
 
+  get pressure() {
+    let queued = 0;
+    for (const entry of this.#entries.values()) queued += entry.queue.length;
+    return {...this.usage, borrowed:this.#borrowed, queued, peakBusy:this.#peakBusy,
+      peakQueued:this.#peakQueued, transferred:this.#transferred, largest:this.#largest};
+  }
+
+  // Owned workers and the protocol cap wire responses before crossing the
+  // port. A narrower local budget also applies to custom borrowed proxies.
+  async #wire(result) {
+    const text = await result;
+    const size = measured(text,this.#limits.response);
+    this.#transferred += size;
+    this.#largest = Math.max(this.#largest,size);
+    return text;
+  }
+
   #reserve(bytes, borrowed = false) {
     if (this.#disposed) throw new Error("The viewer has closed.");
     if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid snapshot size.");
     if (bytes > fileLimit) throw new Error("Choose a JSON snapshot up to 32 MiB.");
-    if (borrowed && this.#borrowed >= 8) throw Error("Close a live tab before attaching more sources.");
+    if (borrowed && this.#borrowed >= this.#limits.registrations) throw Error("Close a live tab before attaching more sources.");
     if ((!borrowed && this.usage.residents >= this.#limits.residents) ||
         this.#reserved + bytes > this.#limits.bytes) {
       throw new Error("Snapshot capacity reached. Close a database and retry.");
@@ -73,7 +99,7 @@ export class SnapshotPool {
       runWire: (statement, parameters, { signal, current } = {}) => this.#enqueue(entry, s => {
         // This job may have waited behind another query on the same worker.
         if (current && !current()) throw new Error("This snapshot is closed.");
-        return s.runWire(statement, parameters);
+        return this.#wire(s.runWire(statement, parameters));
       }, false, signal),
       keep: () => this.#enqueue(entry, s => s.keep()),
       close: () => this.#release(entry),
@@ -89,12 +115,12 @@ export class SnapshotPool {
     return Object.freeze({
       source:entry.source,
       ready:Promise.resolve({name,version:"1.6",live:true}),
-      runWire:(statement,parameters = "{}",{signal,current,explain} = {}) => this.#enqueue(entry, () => {
+      runWire:(statement,parameters = "{}",{signal,current,explain,background} = {}) => this.#enqueue(entry, () => {
         if (current && !current()) throw Error("Disconnected.");
-        return read(statement,parameters,{
+        return this.#wire(read(statement,parameters,{
           signal:signal ? AbortSignal.any([signal,stop.signal]) : stop.signal,explain,
-        });
-      },false,signal),
+        }));
+      },false,signal,background),
       close:() => this.#release(entry,"App disconnected."),
     });
   }
@@ -114,10 +140,14 @@ export class SnapshotPool {
     }
   }
 
-  #enqueue(entry, work, opening = false, signal) {
+  #enqueue(entry, work, opening = false, signal, background = false) {
     if (!this.#entries.has(entry.source)) return Promise.reject(new Error("This snapshot is closed."));
+    if (entry.queue.length >= this.#limits.perSource || this.pressure.queued >= this.#limits.queued) {
+      if (opening) this.#release(entry);
+      return Promise.reject(Error("Read queue full. Wait for current reads or close a source and retry."));
+    }
     return new Promise((resolve, reject) => {
-      const job = { work, opening, resolve, reject };
+      const job = { work, opening, resolve, reject, background };
       if (signal) {
         signal.throwIfAborted();
         const cancel = () => {
@@ -128,9 +158,12 @@ export class SnapshotPool {
         signal.addEventListener("abort", cancel, { once: true });
         job.detach = () => signal.removeEventListener("abort", cancel);
       }
-      entry.queue.push(job);
+      const idle = entry.queue.findIndex(j => j.background);
+      if (!background && idle !== -1) entry.queue.splice(idle,0,job);
+      else entry.queue.push(job);
       if (!entry.active && entry.queue.length === 1) this.#waiting.push(entry);
       this.#drain();
+      this.#peakQueued = Math.max(this.#peakQueued,this.pressure.queued);
     });
   }
 
@@ -138,11 +171,16 @@ export class SnapshotPool {
   // queue. Never post a second operation to a busy worker.
   #drain() {
     while (!this.#disposed && this.#waiting.length && this.#busy < this.#limits.concurrent) {
-      const entry = this.#waiting.shift();
+      // Prefer user reads between refresh statements and keep one
+      // dispatch slot free under automatic load.
+      const foreground = this.#waiting.findIndex(e => !e.queue[0].background);
+      if (foreground < 0 && this.#busy >= Math.max(1,this.#limits.concurrent - 1)) break;
+      const [entry] = this.#waiting.splice(Math.max(0,foreground),1);
       const job = entry.queue.shift();
       job.detach?.();
       entry.active = job;
       this.#busy++;
+      this.#peakBusy = Math.max(this.#peakBusy,this.#busy);
       job.timer = setTimeout(() => this.#release(entry, entry.borrowed ? "App timed out. Close and attach again." : "Worker timed out. Reopen the snapshot."),
         this.#limits.timeoutMs);
       this.#execute(entry, job);

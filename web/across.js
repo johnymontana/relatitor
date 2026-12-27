@@ -36,7 +36,7 @@ export async function startAcross({ targets, resolve, statement, parameters = "{
   const reviewed = Object.freeze(targets.map(({ source, label }) =>
     Object.freeze({ source: Object.freeze({ ...source }), label })));
   await (ready ??= init());
-  let run;
+  let run, bytes = 0;
   try {
     run = new QueryAcross(JSON.stringify(reviewed), statement, parameters);
   } catch (error) {
@@ -103,8 +103,11 @@ export async function startAcross({ targets, resolve, statement, parameters = "{
       // A failure before the first await must not recurse into this loop.
       Promise.resolve().then(() => run && read(i)).catch(failed);
     }
-    const report = parseWire(run.report());
+    const raw = run.report();
+    const report = parseWire(raw);
     if (run.complete()) {
+      const encoder = new TextEncoder();
+      bytes = encoder.encode(raw).length + encoder.encode(statement).length + encoder.encode(parameters).length;
       release();
       finish(report);
     } else {
@@ -128,5 +131,5 @@ export async function startAcross({ targets, resolve, statement, parameters = "{
     release();
     throw error;
   }
-  return Object.freeze({ targets: reviewed, statement: text, parameters, done, stop });
+  return Object.freeze({ targets: reviewed, statement: text, parameters, done, stop, get bytes() { return bytes; } });
 }
