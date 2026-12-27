@@ -6,8 +6,8 @@ import engine, {binding_params,binding_result} from "../embed/viewer/dist/engine
 import {createOwner} from "./sdk.js";
 
 let owner, role, retrieval;
-async function run(text,params={}) {
-  const envelope=JSON.parse(await owner.execute(text,JSON.stringify(params)));
+async function run(text,params={},execute=owner.execute) {
+  const envelope=JSON.parse(await execute(text,JSON.stringify(params)));
   if (envelope.error) throw Error("Demo statement failed.");
   return envelope.rows;
 }
@@ -47,7 +47,7 @@ async function act({op,name,kind,store}) {
     case "failure": return !!JSON.parse(await owner.execute("RETURN +","{}")).error;
     case "retrieve":
       return (await run("MATCH (c:Claim {key:$key})-[:CITES]->(e:Evidence) RETURN e.key AS evidence, c.day AS day LIMIT 1",
-        {key:"C-17"}))[0];
+        {key:"C-17"},owner.read))[0];
     case "record": await record(++retrieval); return retrieval;
     case "reset": await owner.reset(); return seed();
     case "dispose": return owner.dispose();

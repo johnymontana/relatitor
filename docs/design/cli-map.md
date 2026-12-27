@@ -285,3 +285,5 @@ Browser Query across → Compare graphs (#767) is a browser-only view of complet
 Browser Compare graphs → Overlay graphs (#768) projects returned records locally. Toggle sources, inspect conflicts and open either contributor with the table or graph. This viewer-only control has no separate CLI action.
 
 Browser Query across → Snapshot differences (#769) freezes two returned results locally. Reverse sides, filter the graph and table, inspect original records and discard captures. This browser-only view issues no CLI commands.
+
+Browser Fleet → Timeline (#779) reviews opt-in worker events in embed and panel. Explain read classifies explicitly reviewed text. Pin last read and Capture again reuse Query across and Snapshot differences. These controls are browser-only.
