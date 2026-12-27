@@ -2,6 +2,11 @@
 
 The read-only viewer (#90) uses GPUI on the page and Relate in a dedicated worker (#89). It opens multiple JSON `.rl` snapshots up to 32 MiB each within the [worker limits](#worker-ownership-and-limits). Files stay on the device. The viewer has no account, API key entry or model calls. Use desktop to convert other formats or to edit a store.
 
+Start with [Inspect multiple Relate databases](quickstart.md) for a tested
+two-catalogue comparison, an application that owns three databases and
+a minimal worker and embed. See [measured resource limits](budgets.md)
+and [package contents and restrictions](packages.md) before distributing builds.
+
 ![In Chrome, the browser viewer links Kim Stanley Robinson to three books and eight places. Five SET_IN arrows leave Red Mars.](../docs/screenshots/browser-query.png)
 
 The [browser tour](../docs/tour.md#browser-viewer) opens a 7.7 MiB JSON copy of the desktop books catalogue in Chrome. This query returns the same eight rows and twelve nodes as the [desktop example](../docs/tour.md#query).
@@ -126,8 +131,8 @@ Select **Copy** to inspect a saved snapshot, or **OPFS** for a named database.
 Only this origin (scheme, host and port) is visible. Storage can be unavailable,
 run out of quota or be evicted. Keep an independent original. A kept copy stays
 at the time of import. Close and reopen an OPFS reader to see newer commits.
-A busy database requires the owning writer to close before Retry. Live app
-registration is a future option.
+A busy database requires the owning writer to close before Retry. Alternatively,
+the owner can [register its worker](live.md) and keep the writer open.
 
 Discovery reads metadata for `relatitor/*.rl` and `relate/<name>/`. The upstream
 1.6.0 snippet uses create-on-open even for read-only databases. At packaging
@@ -135,7 +140,8 @@ time we supply `readonly-opfs.js` at that import path instead. It requires
 the existing catalog and all 64 slots, requests read-only sync handles and
 refuses writes, truncation and flush. A missing or damaged store is never
 initialized or repaired. Closing the dedicated worker releases its handles.
-The unmodified storage writer is served only by the test server.
+The original writer is separate from the static viewer. The local demo and
+application SDK use it inside their own workers.
 
 ## Browser Fleet
 
@@ -298,4 +304,9 @@ deletion. Missing keys remain unresolved. Duplicate matches stay ambiguous.
 
 ## Live inspection
 
-Try the [three-worker launch review](playground.md), the [owner SDK](sdk.md) and the [embedded inspector](embed.md).
+Try the [three-worker launch review](playground.md) through the
+[embedded inspector](embed.md) or [Chrome panel](extension.md). Use the
+[owner SDK](sdk.md) for [read grants](live.md), [commit notifications](changes.md)
+and [opt-in traces](trace.md). The [wire protocol](protocol.md) describes
+the messages and trust boundaries. See [recovery steps](quickstart.md#limits-privacy-and-recovery)
+for storage, origin, CSP, consent and connection failures.

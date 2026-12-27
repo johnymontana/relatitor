@@ -1,6 +1,6 @@
 # Browser Fleet
 
-Proposal for [#753](https://github.com/johnymontana/relatitor/issues/753) under [ADR-0058](../adr/ADR/0058-browser-fleet.md). The [current viewer](../../web/README.md) opens a single JSON snapshot. The [implementation plan](https://github.com/johnymontana/relatitor/issues/752) adds multiple sources first, then comparison and live inspection. The following describes the target behavior.
+The [implementation tracker](https://github.com/johnymontana/relatitor/issues/752) follows [ADR-0058](../adr/ADR/0058-browser-fleet.md). The source build supports multiple JSON snapshots, existing OPFS stores and registered application workers. The [quickstart](../../web/quickstart.md) walks through standalone, embedded and local Chrome inspection. The sections below describe the design constraints. Check the [tested matrix](../../web/verification.md), [budgets](../../web/budgets.md) and [build inventory](../../web/packages.md) for current support. Public hosting, web store publication, cross-origin discovery, shared transactions and time travel are outside this implementation.
 
 ## Entry points and test gates
 

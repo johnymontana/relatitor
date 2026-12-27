@@ -424,6 +424,19 @@ Drop the copy into the viewer in Chrome. Open **Query** and run the [same books 
 
 The viewer reads the file locally. **Keep a copy in this browser** is optional. To try the viewer without the catalogue, open `fixtures/out/browser.rl` from the [fixture build](../fixtures/README.md#build) and follow the [browser exercises](../web/README.md#build-and-run).
 
+### Compare catalogues and follow a live change
+
+In the current source build, [open the two synthetic catalogues](../web/quickstart.md#compare-two-catalogues).
+Check the extra Place in B, link Red Mars across the two graphs by ISBN,
+then inspect the page count in the overlay and the difference view.
+The source letters tell you which database supplied each record.
+
+For a live example, [trace a launch decision](../web/playground.md#trace-the-launch-decision).
+Memory still says Thursday. Knowledge cites Friday in memo E-17. Use
+the embedded inspector or local DevTools panel to follow the retrieval,
+then pin the old answer and compare it with a fresh read after commit.
+Revoke access and remove the demo data when finished.
+
 ## Settings
 
 Choose a theme or follow the system. Review history preferences, default limits and provider settings. Remote image previews start off and can be enabled per database. **Keyboard shortcuts** lists the bindings for each area.
