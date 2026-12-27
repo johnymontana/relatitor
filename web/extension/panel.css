@@ -1,0 +1,6 @@
+:root { color-scheme:light dark; font:14px/1.45 system-ui }
+body { margin:16px; overflow-wrap:anywhere; color:CanvasText; background:Canvas }
+h1 { font-size:18px }
+button { font:inherit; padding:4px 12px; cursor:pointer }
+button:focus-visible { outline:2px solid Highlight; outline-offset:2px }
+code { user-select:all }

@@ -56,6 +56,12 @@ jobs:
         run: |
           npm run build
           npm test
+      - name: Test the unpacked DevTools bridge in pinned Chromium
+        working-directory: web
+        run: |
+          ./node_modules/.bin/playwright-core install chromium
+          node package-extension.js
+          node --test extension.test.js
       - name: Save the static viewer
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
