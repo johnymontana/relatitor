@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relatitor</title>
+<link rel="stylesheet" href="panel.css">
+<header>
+  <h1>Relatitor</h1>
+  <button hidden id="connect">Connect</button>
+  <button hidden id="disconnect">Disconnect</button>
+  <button hidden id="retry">Retry</button>
+  <p role="status" id="status">Open the Relatitor panel in Chrome DevTools.</p>
+</header>
+<section id="setup">
+  <h2>Connect an application</h2>
+  <p>Enable inspection in a top-level HTTP app on localhost or 127.0.0.1. Give the app this extension ID.</p>
+  <code id="extension-id" tabindex="0" aria-label="Extension ID"></code>
+  <p>Review the origin, then choose Connect. Select registered databases in Fleet. Finish open transactions before reading and keep the app running.</p>
+</section>
+<main id="inspector" hidden></main>
+<script type="module" src="panel.js"></script>
+</html>
