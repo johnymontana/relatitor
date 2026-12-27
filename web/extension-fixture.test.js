@@ -24,7 +24,7 @@ export async function loopback(t) {
     }
     const path = url.replace(/^\/writer\//,"/node_modules/@relate/relate-wasm/");
     if (!["/extension/route.js","/extension/bridge.js"].includes(path) &&
-        !/^\/(sdk(-trace|-host\.test|-worker\.test)?|protocol|devtools)\.js$/.test(path) &&
+        !/^\/(sdk(-changes|-trace|-host\.test|-worker\.test)?|protocol|devtools)\.js$/.test(path) &&
         !/^\/dist\/engine(\.js|_bg.wasm)$/.test(path) &&
         !/^\/node_modules\/@relate\/relate-wasm\/(relate(_bg.wasm|.js)|trap.js|snippets\/[a-z0-9-]+\/js\/opfs.js)$/.test(path)) {
       return response.writeHead(404).end();
