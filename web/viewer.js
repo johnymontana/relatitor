@@ -78,6 +78,7 @@ async function job(entry, message, task) {
     entry.status.textContent = "";
     entry.busy = false;
     controls();
+    fleet.live.badge(entry);
   }
 }
 
@@ -189,17 +190,26 @@ async function open(entry, batch, index) {
   }
 }
 
-async function refresh(entry) {
+async function refresh(entry,signal) {
+  const sequence = entry.input.sequence;
+  const current = () => !signal?.aborted && entries.includes(entry) && entry.input.sequence === sequence;
   await job(entry, "Reading overview…", async () => {
     const run = entry.reads.beginRun();
     for (const [key, statement] of Object.entries(statements)) {
       if (!await run(key, async () => {
-        const wire = await entry.session.runWire(statement);
-        if (key === "sample") entry.sample = wire;
+        const wire = await entry.session.runWire(statement,"{}",{signal,current});
+        if (!current()) throw Error("Refresh paused.");
+        if (key === "sample") {
+          entry.sample = wire;
+          entry.sampleSequence = sequence;
+        }
         return wire;
-      })) break;
+      })) {
+        if (entry.input.kind === "live") return;
+        break;
+      }
     }
-    if (entries.includes(entry)) await fleet.observe(entry);
+    if (current()) await fleet.observe(entry,signal);
   });
 }
 
@@ -223,6 +233,7 @@ function add(inputs) {
     item.append(button, status, remove);
     element("sources").append(item);
     entries.push(entry);
+    if (input.kind === "live") fleet.live.track(entry);
     fleet.added(entry);
     if (entries.length === 1) emit("files", "true");
     open(entry, batch, index);
@@ -258,8 +269,10 @@ function listen() {
     const entry = active;
     const text = element("statement").value;
     const params = element("parameters").value.trim() || "{}";
-    job(entry, entry?.input.kind === "live" ? "Requesting an app read…" : "Running with a 30 s timeout…", () =>
-      entry.reads.beginRun()("query", () => entry.session.runWire(text, params)));
+    job(entry, entry?.input.kind === "live" ? "Requesting an app read…" : "Running with a 30 s timeout…", async () => {
+      const sequence = entry.input.sequence;
+      if (await entry.reads.beginRun()("query", () => entry.session.runWire(text,params))) entry.querySequence = sequence;
+    });
   };
   element("query").onkeydown = event => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
