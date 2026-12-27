@@ -13,7 +13,7 @@ test("Launch review keeps writers isolated across inspection, transactions and r
       const page=await browser.newPage({colorScheme,viewport:{width:1220,height:960}});
       t.after(()=>page.close());
       const errors=[];
-      page.on("pageerror",e=>errors.push(e.message));
+      page.on("pageerror",e=>errors.push(e.stack));
       page.on("request",r=>{if (!r.url().startsWith(server.url)) errors.push(r.url());});
       await page.goto(server.url+"playground/");
       await page.waitForFunction(()=>!document.querySelector("#reset").disabled);

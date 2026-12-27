@@ -8,6 +8,9 @@ import { SnapshotReads } from "./session.js";
 const element = id => document.getElementById(id);
 const pool = new SnapshotPool();
 const entries = [];
+// Never allocate a neighboring graph while the embedding frame is going away.
+let unloading = false;
+addEventListener("pagehide", e => { unloading = !e.persisted; });
 const embedded = location.hash === "#inspect";
 const mounted = Promise.withResolvers();
 export const ready = mounted.promise;
@@ -139,7 +142,7 @@ function close(entry) {
   if (entry === active) {
     active = null;
     const neighbor = entries.slice(index).find(e => e.opened) ?? entries.slice(0, index).findLast(e => e.opened);
-    if (neighbor) activate(neighbor, true);
+    if (neighbor && !unloading) activate(neighbor, true);
     else {
       element("statement").value = element("parameters").value = "";
       element("choose").focus();
