@@ -92,7 +92,7 @@ reservation. Closing a handle cancels queued work and terminates its worker.
 Keep the original File to retry with a new source identity. Call `pool.close()`
 on final teardown.
 
-The initial limits are four resident workers, three concurrent operations
+The [resource budgets](budgets.md) allow four resident workers, three concurrent operations
 and 64 MiB of aggregate snapshot input. Each source gets one turn at a time.
 A saved copy reserves 32 MiB until the worker reports its actual size.
 A capacity error asks you to release a source and retry. These limits bound
@@ -227,7 +227,7 @@ each independent read. There is no shared transaction.
   Choose **Fleet** again to return to the same result.
 - Check failures to retry only those original sessions and the original draft.
   The observation selector distinguishes runs by completion time. It keeps
-  the previous result and most recent successful observation in memory.
+  the previous result and most recent successful observation within a 24 MiB history budget.
 - **Copy shown**, **CSV** and **JSON** include coverage and only loaded rows
   in expanded groups. CSV uses tagged JSON cells to retain types. Closed
   groups still contribute status and counts. Parameters and error payloads
