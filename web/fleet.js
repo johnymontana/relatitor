@@ -1,3 +1,4 @@
+import { Timeline } from "./timeline.js";
 import { Live, liveDetails } from "./live.js";
 import { Schema } from "./schema.js";
 import { QueryEditor } from "./query-across.js";
@@ -72,6 +73,7 @@ export class Fleet {
     this.tab("browse", () => el("filter").focus());
     this.live = new Live(this);
     this.editor = new QueryEditor(this);
+    this.timeline = new Timeline(this);
     this.schema = new Schema(this);
     this.contents = new Contents(this);
     el("fleet").onclick = () => {

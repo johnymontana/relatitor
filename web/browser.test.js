@@ -25,6 +25,8 @@ const site = new Map([
   ...content,
   ["/query-across.js", ["query-across.js", "text/javascript"]],
   ["/live.js", ["live.js", "text/javascript"]],
+  ["/sdk-trace.js", ["sdk-trace.js", "text/javascript"]],
+  ["/timeline.js", ["timeline.js", "text/javascript"]],
   ["/protocol.js", ["protocol.js", "text/javascript"]],
   ["/schema.js", ["schema.js", "text/javascript"]],
   ["/fleet.js", ["fleet.js", "text/javascript"]],

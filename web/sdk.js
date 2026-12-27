@@ -136,7 +136,7 @@ export async function createOwner({
   }
   deadline(timeoutMs);
 
-  function run(origin,operation,statement,task) {
+  function run(origin,operation,statement,task,readOnly=false) {
     if (!db) throw fail("closed");
     const before = transaction, started = performance.now();
     let result, error;
@@ -149,7 +149,7 @@ export async function createOwner({
       else if (origin === "app" && transaction !== "none") transaction = "failed";
       throw cause;
     } finally {
-      bridge?.observe({origin,operation,statement,transaction:before,started,result,error});
+      bridge?.observe({origin,operation,statement,transaction:before,started,result,error,readOnly});
     }
   }
   function inspect(request,expires) {
@@ -194,13 +194,14 @@ export async function createOwner({
         if (envelopes.some(wire => JSON.parse(wire).error)) transaction = "failed";
       }
       return value;
-    }));
+    },operation === "execute" && args[2]?.readOnly === true));
     tail = result.catch(() => {});
     return result;
   }
 
   return Object.freeze({
     execute:(statement,params) => app("execute",statement,params),
+    read:(statement,params) => app("execute",statement,params,{readOnly:true}),
     executeScript:(statement,params) => app("executeScript",statement,params),
     begin:() => app("begin"), commit:() => app("commit"), rollback:() => app("rollback"),
     reset:() => app("reset"),

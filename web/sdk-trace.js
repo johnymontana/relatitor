@@ -33,6 +33,8 @@ function describe(event,record,options) {
       event.status = /timed out|TimedOut/i.test(raw.error) ? "timeout" : "failed";
       continue;
     }
+    // Eligibility comes from the owner, never a prefix test on Cypher.
+    if (record.readOnly || operation==="read") event.readOnly=true;
     event.rows += origin === "app" ? raw.rows.length : raw.totalRows;
     for (const [key,name] of Object.entries(stats)) {
       const n = raw.stats?.[key];

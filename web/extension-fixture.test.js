@@ -69,9 +69,9 @@ export async function fixture(t) {
   const extensionId = new URL(worker.url()).hostname;
   const panelUrl = "chrome-extension://" + extensionId + "/extension/panel.html";
 
-  async function host() {
+  async function host(url=origin) {
     const page = await context.newPage();
-    await page.goto(origin);
+    await page.goto(url);
     await page.bringToFront();
     const tab = await worker.evaluate(async () => (await chrome.tabs.query({active:true}))[0].id);
     return {page,tab};
