@@ -1,4 +1,4 @@
-chrome.devtools.panels.create("Relatitor","","extension/panel.html",panel => {
+chrome.devtools.panels.create("Relatitor","relate-app-icon-16.png","extension/panel.html",panel => {
   let visible;
   panel.onShown.addListener(win => {
     visible = win;

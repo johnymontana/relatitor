@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chromium } from "playwright-core";
-import { fixture,loopback } from "./extension-fixture.test.js";
+import { fixture,loopback,syntheticPorts } from "./extension-fixture.test.js";
 import { install, identity } from "./extension/route.js";
 import { ticket } from "./protocol.js";
 
@@ -86,11 +86,12 @@ test("Unpacked MV3 routes only the inspected tab, drops revoked data and denies 
   await available(right);
   await connect(left);
   await connect(right);
-  for (const page of [left,right]) await page.getByText("Memory · memory",{exact:true}).waitFor();
+  const memory = page => page.frameLocator("#inspector > iframe").getByLabel("Attach Memory");
+  for (const page of [left,right]) await memory(page).waitFor();
   await a.page.evaluate(() => link.revoke());
   await left.getByText(/Disconnected/).waitFor();
   assert.equal(await left.locator("#inspector").innerText(),"");
-  assert.match(await right.locator("#inspector").innerText(),/Memory/);
+  assert(await memory(right).isVisible());
   // Exercise the same bridge API in the disconnected extension page, using
   // Chrome's real runtime. Nothing like this hook exists in the package.
   await enable(a.page);
@@ -139,6 +140,7 @@ test("Loopback JSON transport exercises both ends and the real SDK worker",{time
     {executablePath:process.env.CHROME_PATH} : {channel:"chromium"});
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await page.addInitScript(syntheticPorts);
   await page.goto(origin);
   const result = await page.evaluate(async () => {
     const {install} = await import("/extension/route.js");
@@ -147,39 +149,10 @@ test("Loopback JSON transport exercises both ends and the real SDK worker",{time
     const {connect} = await import("/protocol.js");
     const {appWorker} = await import("/sdk-host.test.js");
     const {createRegistry} = await import("/sdk.js");
-    function event() {
-      const listeners = [];
-      return {addListener:fn=>listeners.push(fn),emit:value=>listeners.forEach(fn=>fn(value))};
-    }
-    // Simulate only Chrome's JSON transport. Keep SDK, grants, protocol,
-    // sender checks, bridge and the application worker on production paths.
-    const runtime = {id:"a".repeat(32),getURL:p=>location.origin+"/"+p,
-      onConnect:event(),onConnectExternal:event(),
-      connect(name,external) {
-        const a = {onMessage:event(),onDisconnect:event()};
-        const b = {onMessage:event(),onDisconnect:event(),name:(external??name).name,
-          sender:external ?
-            {tab:{id:31},frameId:0,documentId:"demo",documentLifecycle:"active",origin:location.origin,url:location.href} :
-            {id:runtime.id,url:runtime.getURL("extension/panel.html")}};
-        let dead = false;
-        for (const [from,to] of [[a,b],[b,a]]) {
-          from.postMessage = m => {
-            const body = JSON.stringify(m);
-            queueMicrotask(() => { if (!dead) to.onMessage.emit(JSON.parse(body)); });
-          };
-          from.disconnect = () => {
-            if (dead) return;
-            dead = true;
-            queueMicrotask(() => to.onDisconnect.emit());
-          };
-        }
-        (external ? runtime.onConnectExternal : runtime.onConnect).emit(b);
-        return a;
-      },
-    };
-    Object.defineProperty(window.chrome,"runtime",{value:runtime});
-    const removed = event();
-    install(runtime,{onRemoved:removed,onUpdated:event()});
+    install(chrome.runtime,chrome.tabs);
+    beginRoute();
+    const removed = chrome.tabs.onRemoved;
+    const runtime = chrome.runtime;
     const owner = await appWorker();
     const registry = createRegistry();
     try {

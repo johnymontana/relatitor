@@ -8,8 +8,8 @@ required.
 
 ## Build and connect
 
-From `web/`, use Node 22+, run `npm ci --ignore-scripts` and
-`node package-extension.js`. At `chrome://extensions`, enable Developer mode,
+Complete the [viewer build](README.md#build-and-run) with Node 22+ and
+run `node package-extension.js` from `web/` after `npm run build`. At `chrome://extensions`, enable Developer mode,
 select **Load unpacked**, and choose `web/dist/extension/`. Open the app in
 Chrome and open DevTools for that tab. Select **Relatitor** in the panel
 strip, under the overflow menu on narrow displays. Copy its extension ID
@@ -43,13 +43,34 @@ disconnectButton.onclick = () => connection?.revoke();
 
 `ready` means that Chrome accepted the offer. The panel can now see the
 display name and origin. Check both and choose **Connect** in the panel to
-request the registered source list. An uninstrumented tab displays setup
+request the registered source list. The panel loads the local workbench
+in an isolated frame. In Fleet, use Space to check the **Attach** boxes
+and Enter on **Attach selected**. The first database reads happen at
+attachment. Finish a host transaction and refresh when the owner is busy.
+The inspector does not discover or save extension-origin OPFS databases.
+The application continues to own any registered OPFS writers.
+
+Choose **Select open**, then **Query across**. Use a bounded read, such
+as `MATCH (n)-[r]->(m) RETURN n,r,m LIMIT 10`, and Ctrl+Enter or
+Command+Enter. Activate a node or edge in its source's result table to
+inspect the original. Use **Fleet** to return to results. Select
+**Compare graphs** for a linked pair, overlay or the separate snapshot
+difference controls in Query across.
+
+An uninstrumented tab displays setup
 guidance. Closing or hiding the panel terminates an active connection.
 After navigation, expiry, worker restart, host revocation or **Disconnect**,
 enable the app again and use **Retry** and **Connect**. The application keeps
 its worker and database handles.
 
 ## Authority and lifetime
+
+The panel uses the same [mount lifecycle](embed.md) and locally staged
+viewer as an embedded host. The MV3 policy permits local scripts, Wasm
+compilation, dynamic styles and local workers. It grants no JavaScript
+evaluation permission. The DevTools icon and extension icons are unchanged
+local brand files. The package includes BRAND.txt and the viewer licences.
+Keep the unpacked build local until redistribution rights have been reviewed.
 
 The manifest requests no permissions, host access or content scripts.
 `externally_connectable` lets only the two loopback hostnames above contact
@@ -81,7 +102,7 @@ whatever graph data the registration discloses.
 
 After the [viewer build](README.md#build-and-run) and extension build, run
 `./node_modules/.bin/playwright-core install chromium` and
-`node --test extension.test.js` from `web/`. The persistent-context test
+`node --test extension.test.js panel.test.js` from `web/`. The persistent-context test
 uses a new profile with the unpacked extension and real application workers.
 The test opens packaged panel pages directly, supplying only DevTools'
 inspected tab ID. A separate loopback test exercises both sides of the
@@ -90,8 +111,12 @@ protocol over simulated JSON ports in a real browser. Use
 supports unpacked extensions. A managed browser can forbid loading them.
 
 For the hands-on Chrome pass, check the actual panel registration and
-keyboard focus in a new profile. Try two tabs with identical labels and
-different data. Revoke the first, reload the second and verify that old
+keyboard focus in a new profile. Check light and dark themes, undock and dock to a side
+and the bottom, and shrink the panel. Use Tab, Space and Enter to inspect
+the same record from the keyboard. Check that switching away hides the
+workbench and closes the connection. Show the panel again, grant a new
+session and verify that there is exactly one inspector frame. Try two tabs
+with identical labels and different data. Revoke the first, reload the second and verify that old
 records disappear. Stop the service worker in Chrome's extension tools.
 Verify the panel disconnects and only a fresh authorization restores the
 route. Close DevTools and confirm a host write succeeds. Record the browser
