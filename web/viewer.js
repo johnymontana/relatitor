@@ -197,7 +197,7 @@ async function refresh(entry,signal) {
     const run = entry.reads.beginRun();
     for (const [key, statement] of Object.entries(statements)) {
       if (!await run(key, async () => {
-        const wire = await entry.session.runWire(statement,"{}",{signal,current});
+        const wire = await entry.session.runWire(statement,"{}",{signal,current,background:!!signal});
         if (!current()) throw Error("Refresh paused.");
         if (key === "sample") {
           entry.sample = wire;

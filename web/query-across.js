@@ -1,3 +1,4 @@
+import { remember } from "./response.js";
 import { Difference } from "./diff.js";
 // The shared runner owns validation, ordering, alignment and worker scheduling.
 // This view only owns drafts, observation history and explicit presentation.
@@ -234,10 +235,10 @@ export class QueryEditor {
         target.stale = target.sequence !== this.fleet.resolve(target.source)?.input.sequence;
       }
       const at = new Date().toISOString();
-      const result = {...report, statement:run.statement, parameters:run.parameters, at};
+      const result = {...report, statement:run.statement, parameters:run.parameters, at, bytes:run.bytes};
       // Keep the previous successful observation even after repeated failures.
       const good = this.#history.find(h => h.targets.some(t => t.status === "done"));
-      this.#history = [...new Set([result, this.#history[0], good].filter(Boolean))];
+      this.#history = remember([result, this.#history[0], good]);
       this.message(report.targets.map(description).join(" | "));
       this.showHistory();
     } catch (error) {
