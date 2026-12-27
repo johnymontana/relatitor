@@ -91,6 +91,14 @@ export class Difference {
     return !entry || !!entry.changed;
   }
 
+  revoke(matches) {
+    this.dialog.close();
+    this.clear();
+    for (const {select} of this.cards) select.replaceChildren();
+    this.slots = this.slots.map(c => c && matches(c) ? null : c);
+    this.describe();
+  }
+
   review() {
     if (this.view && this.slots.some((c,i) => this.stale(c) !== this.offline[i])) {
       this.clear();
