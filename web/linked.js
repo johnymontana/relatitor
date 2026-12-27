@@ -312,6 +312,8 @@ export class LinkedGraphs {
       this.reset();
       return;
     }
+    const stale = this.available.filter(t => t.stale).map(t => t.label);
+    this.at.textContent = this.observation.at + " · Returned rows only" + (stale.length ? " · Stale " + stale.join(", ") : "");
     for (const [i, target] of this.available.entries()) {
       const closed = !this.editor.fleet.resolve(target.source);
       for (const picker of this.pickers) picker.options[i].disabled = closed;
@@ -334,6 +336,7 @@ export class LinkedGraphs {
       this.at.textContent = observation.at + " · Returned rows only";
       for (const picker of this.pickers) picker.replaceChildren(...open.map(t => new Option(t.label)));
     }
+    this.review();
     this.dialog.showModal();
     this.show(this.targets.length ? this.targets : this.available.slice(0,2));
   }

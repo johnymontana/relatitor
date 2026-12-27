@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "120",
+  "name": "Relatitor",
+  "description": "Inspect explicitly registered Relate databases on localhost in Chrome DevTools.",
+  "version": "0.3.1",
+  "background": {
+    "service_worker": "extension/worker.js",
+    "type": "module"
+  },
+  "devtools_page": "extension/devtools.html",
+  "externally_connectable": {
+    "matches": [
+      "http://localhost/*",
+      "http://127.0.0.1/*"
+    ]
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  },
+  "icons": {
+    "16": "relate-app-icon-16.png",
+    "32": "relate-app-icon-32.png"
+  }
+}

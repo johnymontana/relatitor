@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { chromium } from "playwright-core";
 
 export async function sdkPage(t) {
-  const assets = new Set(["/sdk.js","/protocol.js","/sdk-host.test.js","/sdk-worker.test.js",
+  const assets = new Set(["/sdk-changes.js","/sdk.js","/protocol.js","/sdk-host.test.js","/sdk-worker.test.js",
     "/dist/engine.js","/dist/engine_bg.wasm","/writer/relate.js","/writer/relate_bg.wasm",
     "/sdk-trace.js","/writer/trap.js","/writer/snippets/relate-wasm-790feba5c64d2149/js/opfs.js"]);
   const server = createServer(async ({url},res) => {

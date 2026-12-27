@@ -77,6 +77,8 @@ Opening a snapshot, reading the Overview catalog and running or planning a query
 | `relate query --read-only --safe` | Browser viewer (#90, #757). Open or drop several JSON snapshots, switch or close individual sessions, count nodes and relationships, run the sample or a statement from Query with typed JSON parameters, and inspect its results. Explore and Fit use those results. Keep a copy saves the original file in the browser only. | M6 |
 | `relate query --read-only --safe` | Browser Contents (#766). Read mapped labels or directed edges from checked snapshots with bound parameters. Review typed keys, normalized names, frequencies and local vector scores. Retry one failed read. Inspect an original in its own graph using the captured row. | M6 |
 | `relate query --read-only --safe` | Browser Schema (#764). Compare two to eight catalog snapshots, change reference and inspect coverage with arrow keys. Retry one column or refresh all. | M6 |
+| `relate query --read-only --safe` | Browser app registrations (#772). Review host capabilities, attach selected sources, refresh live facts and optionally Explain the current draft. Close and detach release viewer access only. | M6 |
+| `relate query --read-only --safe` | [Live changes](../../web/changes.md) (#777). Opt in per browser source to refresh only the built-in overview and catalog on SDK commits. Worker change notifications have no CLI equivalent. | M6 |
 | `relate query --read-only --safe` | Browser Fleet (#761). List storage metadata without opening databases. Open a source or refresh its catalog for counts and schema facts. Inspect a sample node and up to 50 incident edges through parameterized reads. Filtering and reviewing checked sources are local actions. | M6 |
 | `relate query --read-only --safe` | Browser Query across (#763). Run one statement per reviewed session with a typed parameter map. Stack, group, stop, inspect, retry selected failures and copy or export shown rows locally. | M6 |
 
@@ -97,6 +99,10 @@ The app uses the installed `relate` CLI through a small trait in the core when t
 ## Actions that change only the app's view
 
 These actions change what the window shows and run nothing in Relate, so they map to no Relate command (ADR-0007). Every action, these included, is registered in `crates/relatitor/src/shell/registry.rs`, and a test checks that each registered action has its row in this file. Shortcuts are written for macOS; on Windows and Linux ⌘ is Ctrl and ⌥ is Alt.
+
+Browser DevTools → Relatitor panel (#776) mounts the shared browser-only workbench. Database reads use the same Fleet, Query across and Compare controls documented above. Hiding or closing the panel releases its read session.
+
+Browser DevTools → Connect (#775) pairs an explicitly enabled localhost application with the inspected tab. Disconnect and Retry manage only the inspection session. These controls run no CLI commands.
 
 Browser Query across → Compare graphs (#767) is a browser-only view of completed results. Choose a pair, fit or zoom one graph, inspect a record or link selections by explicit keys. These controls issue no query and have no desktop palette binding.
 

@@ -1,5 +1,5 @@
-// All workers here are owned snapshot Sessions. Host registrations must
-// never enter this pool: terminating one would kill the application's DB.
+// One fair scheduler. Only owned snapshots have worker Sessions. An app
+// lends a read callback and retains exclusive control over its workers.
 import { Session } from "./session.js";
 
 const fileLimit = 32 << 20;
@@ -18,6 +18,7 @@ export class SnapshotPool {
   #entries = new Map();
   #waiting = [];
   #busy = 0;
+  #borrowed = 0;
   #reserved = 0;
   #disposed = false;
 
@@ -28,20 +29,22 @@ export class SnapshotPool {
   }
 
   get usage() {
-    return { residents: this.#entries.size, busy: this.#busy, bytes: this.#reserved };
+    return { residents: this.#entries.size - this.#borrowed, busy: this.#busy, bytes: this.#reserved };
   }
 
-  #reserve(bytes) {
+  #reserve(bytes, borrowed = false) {
     if (this.#disposed) throw new Error("The viewer has closed.");
     if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid snapshot size.");
     if (bytes > fileLimit) throw new Error("Choose a JSON snapshot up to 32 MiB.");
-    if (this.#entries.size >= this.#limits.residents ||
+    if (borrowed && this.#borrowed >= 8) throw Error("Close a live tab before attaching more sources.");
+    if ((!borrowed && this.usage.residents >= this.#limits.residents) ||
         this.#reserved + bytes > this.#limits.bytes) {
       throw new Error("Snapshot capacity reached. Close a database and retry.");
     }
     if (this.#next >= 0xffffffff) throw new Error("Source identities exhausted. Reload the page.");
     const source = Object.freeze({ id: ++this.#next, generation: 1 });
-    const entry = { source, bytes, queue: [], active: null, session: null };
+    if (borrowed) this.#borrowed++;
+    const entry = { source, bytes, borrowed, queue: [], active: null, session: null };
     this.#reserved += bytes;
     this.#entries.set(source, entry);
     return entry;
@@ -77,13 +80,32 @@ export class SnapshotPool {
     });
   }
 
+  // Abort detaches only this proxy. Even a timeout cannot terminate the
+  // host's worker or interrupt another consumer on the same application.
+  borrow(name, read) {
+    const entry = this.#reserve(0,true);
+    const stop = new AbortController();
+    entry.session = {close:() => stop.abort()};
+    return Object.freeze({
+      source:entry.source,
+      ready:Promise.resolve({name,version:"1.6",live:true}),
+      runWire:(statement,parameters = "{}",{signal,current,explain} = {}) => this.#enqueue(entry, () => {
+        if (current && !current()) throw Error("Disconnected.");
+        return read(statement,parameters,{
+          signal:signal ? AbortSignal.any([signal,stop.signal]) : stop.signal,explain,
+        });
+      },false,signal),
+      close:() => this.#release(entry,"App disconnected."),
+    });
+  }
+
   discover() { return this.#metadata(session => session.discover()); }
   list() { return this.#metadata(session => session.list()); }
 
   async #metadata(read) {
     // A transient worker lists filenames without opening an engine. Reuse
     // a resident worker when possible so listing also respects the cap.
-    const existing = this.#entries.values().next().value;
+    const existing = Array.from(this.#entries.values()).find(e => !e.borrowed);
     const entry = existing ?? this.#reserve(0);
     try {
       return await this.#enqueue(entry, read);
@@ -121,7 +143,7 @@ export class SnapshotPool {
       job.detach?.();
       entry.active = job;
       this.#busy++;
-      job.timer = setTimeout(() => this.#release(entry, "Worker timed out. Reopen the snapshot."),
+      job.timer = setTimeout(() => this.#release(entry, entry.borrowed ? "App timed out. Close and attach again." : "Worker timed out. Reopen the snapshot."),
         this.#limits.timeoutMs);
       this.#execute(entry, job);
     }
@@ -153,6 +175,7 @@ export class SnapshotPool {
 
   #release(entry, message = "This snapshot is closed.") {
     if (!this.#entries.delete(entry.source)) return;
+    if (entry.borrowed) this.#borrowed--;
     this.#reserved -= entry.bytes;
     this.#waiting = this.#waiting.filter(other => other !== entry);
     const error = new Error(message);

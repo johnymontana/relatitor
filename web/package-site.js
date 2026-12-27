@@ -10,7 +10,7 @@ await rm(new URL("./dist/site", import.meta.url), { recursive: true, force: true
 const site = new URL("./dist/site/", import.meta.url);
 await mkdir(new URL("dist/", site), { recursive: true });
 for (const name of [
-  "schema.js",
+  "schema.js", "live.js", "protocol.js",
   "storage.js",
   "response.js", "relate-reader.js",
   "index.html", "viewer.css", "viewer.js", "worker.js", "session.js", "pool.js",

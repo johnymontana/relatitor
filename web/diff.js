@@ -83,12 +83,20 @@ export class Difference {
       this.status.textContent = "Over 8 MiB. Narrow the read. The current capture is unchanged.";
       return;
     }
-    this.set(i,Object.freeze({wire,source,label,at,shown,total,status,complete,statement,parameters,columns,message}));
+    this.set(i,Object.freeze({wire,source,label,at,shown,total,status,complete,statement,parameters,columns,message,sequence:target.sequence}));
   }
 
   stale(capture) {
     const entry = this.editor.fleet.resolve(capture.source);
-    return !entry || !!entry.changed;
+    return !entry || !!entry.changed || (capture.sequence != null && capture.sequence !== entry.input.sequence);
+  }
+
+  revoke(matches) {
+    this.dialog.close();
+    this.clear();
+    for (const {select} of this.cards) select.replaceChildren();
+    this.slots = this.slots.map(c => c && matches(c) ? null : c);
+    this.describe();
   }
 
   review() {

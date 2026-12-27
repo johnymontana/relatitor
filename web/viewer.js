@@ -8,6 +8,23 @@ import { SnapshotReads } from "./session.js";
 const element = id => document.getElementById(id);
 const pool = new SnapshotPool();
 const entries = [];
+// Never allocate a neighboring graph while the embedding frame is going away.
+let unloading = false;
+addEventListener("pagehide", e => { unloading = !e.persisted; });
+const embedded = location.hash === "#inspect";
+const mounted = Promise.withResolvers();
+export const ready = mounted.promise;
+
+// Explicit local integration only. The embedder is responsible for checking
+// the sender and target origin before transferring this dedicated port.
+export async function acceptLive(connection) {
+  await ready;
+  return fleet.live.accept(connection);
+}
+
+export function detachLive() {
+  fleet?.live.detach();
+}
 let active;
 let preferred;
 let emit;
@@ -23,6 +40,7 @@ function nextLabel(name) {
   return (number < 26 ? String.fromCharCode(65 + number) : String(number + 1)) + " · " + name;
 }
 async function copies() {
+  if (embedded) return;
   try {
     candidates = await pool.discover();
     fleet.list(candidates);
@@ -41,7 +59,7 @@ function notify(entry, body) {
 }
 
 function controls() {
-  element("keep").hidden = !active || active.stored;
+  element("keep").hidden = embedded || !active || active.stored || active.input.kind === "live";
   element("keep").disabled = !!active?.busy;
   for (const id of ["run", "statement", "parameters"]) element(id).disabled = !active || active.busy;
 }
@@ -60,6 +78,7 @@ async function job(entry, message, task) {
     entry.status.textContent = "";
     entry.busy = false;
     controls();
+    fleet.live.badge(entry);
   }
 }
 
@@ -124,7 +143,7 @@ function close(entry) {
   if (entry === active) {
     active = null;
     const neighbor = entries.slice(index).find(e => e.opened) ?? entries.slice(0, index).findLast(e => e.opened);
-    if (neighbor) activate(neighbor, true);
+    if (neighbor && !unloading) activate(neighbor, true);
     else {
       element("statement").value = element("parameters").value = "";
       element("choose").focus();
@@ -141,7 +160,7 @@ async function open(entry, batch, index) {
   entry.button.textContent = entry.label;
   entry.status.textContent = "Opening…";
   try {
-    const session = pool.open(entry.input);
+    const session = entry.input.kind === "live" ? fleet.live.open(entry.input) : pool.open(entry.input);
     entry.session = session;
     const info = await session.ready;
     if (!entries.includes(entry)) return;
@@ -156,17 +175,7 @@ async function open(entry, batch, index) {
       batch.selected = index;
       activate(entry);
     }
-    await job(entry, "Reading overview…", async () => {
-      const run = entry.reads.beginRun();
-      for (const [key, statement] of Object.entries(statements)) {
-        if (!await run(key, async () => {
-          const wire = await session.runWire(statement);
-          if (key === "sample") entry.sample = wire;
-          return wire;
-        })) break;
-      }
-      if (entries.includes(entry)) await fleet.observe(entry);
-    });
+    await refresh(entry);
   } catch (error) {
     if (!entries.includes(entry)) return;
     entry.button.disabled = false;
@@ -179,6 +188,29 @@ async function open(entry, batch, index) {
   } finally {
     fleet.changed();
   }
+}
+
+async function refresh(entry,signal) {
+  const sequence = entry.input.sequence;
+  const current = () => !signal?.aborted && entries.includes(entry) && entry.input.sequence === sequence;
+  await job(entry, "Reading overview…", async () => {
+    const run = entry.reads.beginRun();
+    for (const [key, statement] of Object.entries(statements)) {
+      if (!await run(key, async () => {
+        const wire = await entry.session.runWire(statement,"{}",{signal,current});
+        if (!current()) throw Error("Refresh paused.");
+        if (key === "sample") {
+          entry.sample = wire;
+          entry.sampleSequence = sequence;
+        }
+        return wire;
+      })) {
+        if (entry.input.kind === "live") return;
+        break;
+      }
+    }
+    if (current()) await fleet.observe(entry,signal);
+  });
 }
 
 function add(inputs) {
@@ -201,6 +233,7 @@ function add(inputs) {
     item.append(button, status, remove);
     element("sources").append(item);
     entries.push(entry);
+    if (input.kind === "live") fleet.live.track(entry);
     fleet.added(entry);
     if (entries.length === 1) emit("files", "true");
     open(entry, batch, index);
@@ -223,6 +256,7 @@ function listen() {
   element("reopen").onclick = () => add([candidates[element("saved").selectedIndex]]);
   element("keep").onclick = () => {
     const entry = active;
+    if (embedded || entry?.input.kind === "live") return;
     job(entry, "Saving a local copy…", async () => {
       const name = await entry.session.keep();
       entry.stored = true;
@@ -235,8 +269,10 @@ function listen() {
     const entry = active;
     const text = element("statement").value;
     const params = element("parameters").value.trim() || "{}";
-    job(entry, "Running with a 30 s timeout…", () =>
-      entry.reads.beginRun()("query", () => entry.session.runWire(text, params)));
+    job(entry, entry?.input.kind === "live" ? "Requesting an app read…" : "Running with a 30 s timeout…", async () => {
+      const sequence = entry.input.sequence;
+      if (await entry.reads.beginRun()("query", () => entry.session.runWire(text,params))) entry.querySequence = sequence;
+    });
   };
   element("query").onkeydown = event => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -278,13 +314,19 @@ window.viewer = {
       document.documentElement.style.setProperty(name, colour);
     }
     element("loading").remove();
-    fleet = new Fleet({ pool, entries, nextLabel, add, close, copies, graph(entry, inspect) {
+    if (embedded) element("refresh").hidden = true;
+    fleet = new Fleet({ pool, entries, nextLabel, add, close, copies, refresh,
+      draft:entry => entry === active ? {
+        statement:element("statement").value, parameters:element("parameters").value,
+      } : entry,
+      graph(entry, inspect) {
       activate(entry, true);
       if (inspect) emit("inspect", JSON.stringify(inspect));
       else emit("overview", JSON.stringify(entry.session.source));
     } });
     listen();
     copies();
+    mounted.resolve();
   },
   receive(entry, text) {
     if (!entries.includes(entry)) return;
@@ -329,5 +371,21 @@ window.viewer = {
 };
 
 init().catch(error => {
+  mounted.reject(error);
   element("loading").textContent = "Unable to start Relatitor. " + error.message;
 });
+
+// A top-level viewer has no global listener. A mounted viewer only accepts
+// one port, from its same-origin parent, after its model has initialized.
+if (embedded && window.parent !== window) {
+  const tell = state => parent.postMessage(state,location.origin);
+  ready.then(async () => {
+    const { receivePort } = await import("./protocol.js");
+    const cancel = receivePort(parent,location.origin,connection => {
+      acceptLive(connection).then(() => tell("relatitor-attached-v1"),
+        () => tell("relatitor-unavailable-v1"));
+    });
+    addEventListener("pagehide",cancel,{once:true});
+    tell("relatitor-awaiting-v1");
+  }).catch(() => tell("relatitor-unavailable-v1"));
+}

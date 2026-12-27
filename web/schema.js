@@ -46,6 +46,21 @@ export class Schema {
     this.busy = false;
   }
 
+  invalidate(source) {
+    const column = this.columns.find(c => c.source === source);
+    if (!column?.data || column.stale) return;
+    column.stale = true;
+    for (const fact of Object.values(column.data)) if (fact.coverage) fact.coverage = "stale";
+    this.render();
+  }
+
+  revoke(source) {
+    if (this.columns.some(c => c.source === source)) {
+      this.replace([]);
+      this.render();
+    }
+  }
+
   review(selected) {
     el("use").disabled = selected.length < 2;
     let changed = false;
@@ -79,7 +94,7 @@ export class Schema {
         } else {
           const entry = this.fleet.resolve(c.source);
           await this.fleet.observe(entry);
-          if (!c.closed) c.data = entry.facts;
+          if (!c.closed) { c.stale = false; c.data = entry.facts; }
         }
         if (!c.closed) c.error = "";
       } catch (error) {

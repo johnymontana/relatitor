@@ -33,9 +33,10 @@ function cellText(cell) {
 }
 
 function description(target) {
+  if (target.live && target.status === "locked") return target.label+" · App busy. Finish the transaction and retry.";
   const count = target.status !== "done" ? target.message :
     target.shown + " of " + target.total + " rows" + (target.truncated ? " · truncated" : "");
-  return target.label + " · " + count + " · " + target.elapsedMs + " ms";
+  return target.label + (target.stale ? " · Stale" : "") + " · " + count + " · " + target.elapsedMs + " ms";
 }
 
 // Only materialized rows in expanded groups are eligible. Omit the query,
@@ -69,11 +70,13 @@ function download(type, body) {
   link.href = URL.createObjectURL(new Blob([body], {type:type === "csv" ? "text/csv" : "application/json"}));
   link.download = "relatitor-results." + type;
   link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  return link.href;
 }
 
 export class QueryEditor {
   #history = [];
+  #downloads = new Set();
+  #revoked = new Set();
   #groups = new Map();
   #busy = false;
   #run;
@@ -123,9 +126,59 @@ export class QueryEditor {
         if (name === "copy-rows") {
           await navigator.clipboard.writeText(stringifyWire(report));
           this.message("Copied shown rows and coverage.");
-        } else download(name, name === "csv" ? csv(report) : stringifyWire(report));
+        } else {
+          const url = download(name, name === "csv" ? csv(report) : stringifyWire(report));
+          this.#downloads.add(url);
+          setTimeout(() => {
+            URL.revokeObjectURL(url);
+            this.#downloads.delete(url);
+          },1000);
+        }
       } catch (error) { this.message("Could not export. " + error.message); }
     };
+  }
+
+  // File-only observations can survive close. App data is borrowed and
+  // must be removed even from hidden tabs, dialogs and completed runs.
+  invalidate(source) {
+    let redraw = false;
+    for (const observation of this.#history) {
+      const target = observation.targets.find(t => t.source.id === source.id);
+      if (!target || target.stale) continue;
+      target.stale = true;
+      if (observation === this.current()) redraw = true;
+    }
+    if (redraw) this.draw();
+    this.difference.review();
+  }
+
+  revoke(source) {
+    const matches = t => t.source.id === source.id && t.source.generation === source.generation;
+    this.#inspect = null;
+    if (this.#busy) this.#revoked.add(source.id);
+    this.difference.revoke(matches);
+    if (this.linked.available?.some(matches)) {
+      this.linked.dialog.close();
+      this.linked.reset();
+      for (const picker of this.linked.pickers) picker.replaceChildren();
+    }
+    for (const url of this.#downloads) URL.revokeObjectURL(url);
+    this.#downloads.clear();
+    if (this.#history.some(h => h.targets.some(matches))) {
+      this.#history = this.#history.map(h => h.targets.some(matches)
+        ? {...h,partial:true,targets:h.targets.filter(t => !matches(t))} : h).filter(h => h.targets.length);
+      this.showHistory();
+    }
+    if (this.#run?.targets.some(matches)) this.#run.stop();
+    this.message("App disconnected. Live rows and dependent views were cleared.");
+  }
+
+  showHistory() {
+    el("observation").replaceChildren(...this.#history.map((h, i) => new Option(
+      h.at.slice(11,23) + " UTC · " + (h.partial || h.targets.some(t => t.status !== "done" || t.truncated)
+        ? "Partial" : "Complete"), i)));
+    el("observations").hidden = !this.#history.length;
+    this.draw();
   }
 
   message(value) { el("progress").textContent = value; }
@@ -139,6 +192,9 @@ export class QueryEditor {
     if (this.#busy) return;
     el("targets").replaceChildren(...targets.map(t =>
       text("span", t.label + (this.fleet.resolve(t.source) ? " · Ready" : " · Unavailable"))));
+    if (targets.some(t => this.fleet.resolve(t.source)?.input.kind === "live")) {
+      el("targets").append(text("span","Live · Independent observations"));
+    }
     if (!targets.length) el("targets").textContent = "Check open sources in Databases first.";
   }
 
@@ -146,6 +202,12 @@ export class QueryEditor {
     if (this.#busy || !targets.length) return;
     this.#inspect = null;
     this.#busy = true;
+    this.#revoked.clear();
+    const live = new Map();
+    for (const {source} of targets) {
+      const input = this.fleet.resolve(source)?.input;
+      if (input?.kind === "live") live.set(source.id,input.sequence);
+    }
     this.review(this.fleet.targets());
     this.message("Validating read…");
     try {
@@ -153,24 +215,31 @@ export class QueryEditor {
         targets, statement, parameters,
         resolve: source => this.fleet.resolve(source)?.session,
         onProgress: report => {
-          el("targets").replaceChildren(...report.targets.map(t => text("span", t.label + " · " + t.status)));
+          el("targets").replaceChildren(...report.targets.filter(t => !this.#revoked.has(t.source.id)).map(t => text("span", t.label + " · " + t.status)));
           this.message("Running independent reads…");
         },
       });
       this.#run = run;
       el("stop").disabled = false;
+      if (run.targets.some(t => this.#revoked.has(t.source.id))) run.stop();
       const report = await run.done;
+      const count = report.targets.length;
+      report.targets = report.targets.filter(t => !this.#revoked.has(t.source.id));
+      if (!report.targets.length) return;
+      if (count !== report.targets.length) report.partial = true;
+      for (const target of report.targets) {
+        target.live = live.has(target.source.id);
+        if (!target.live) continue;
+        target.sequence = live.get(target.source.id);
+        target.stale = target.sequence !== this.fleet.resolve(target.source)?.input.sequence;
+      }
       const at = new Date().toISOString();
       const result = {...report, statement:run.statement, parameters:run.parameters, at};
       // Keep the previous successful observation even after repeated failures.
       const good = this.#history.find(h => h.targets.some(t => t.status === "done"));
       this.#history = [...new Set([result, this.#history[0], good].filter(Boolean))];
-      el("observation").replaceChildren(...this.#history.map((h, i) => new Option(
-        h.at.slice(11,23) + " UTC · " + (h.targets.some(t => t.status !== "done" || t.truncated)
-          ? "Partial" : "Complete"), i)));
-      el("observations").hidden = false;
       this.message(report.targets.map(description).join(" | "));
-      this.draw();
+      this.showHistory();
     } catch (error) {
       this.message(error.message || String(error));
     } finally {
@@ -191,6 +260,11 @@ export class QueryEditor {
     const answers = el("answers");
     answers.replaceChildren();
     el("row-detail").hidden = true;
+    el("row-detail").replaceChildren();
+    if (!result) {
+      el("provenance").querySelector("pre").textContent = "";
+      return;
+    }
     el("provenance").querySelector("pre").textContent =
       result.statement + "\n" + result.parameters + "\n" + result.targets.map(t => t.label).join(" · ");
     const grouped = el("view-mode").value === "Grouped";
@@ -208,7 +282,7 @@ export class QueryEditor {
         answers.append(container);
         if (target.shown) body = this.table(container, result.columns).createTBody();
       }
-      if (!target.shown || (!grouped && target.truncated)) {
+      if (!target.shown || (!grouped && (target.stale || target.truncated))) {
         const status = text("div", description(target));
         if (target.status !== "done") {
           const retry = group.retry = document.createElement("input");

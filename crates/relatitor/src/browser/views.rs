@@ -273,10 +273,11 @@ impl Render for Viewer {
             .child(HEADING.text("Relatitor"));
         if let Some(store) = &self.db.store {
             top = top.child(short(&store.name, 30)).child(
-                SMALL
-                    .apply(div())
-                    .text_color(t.muted)
-                    .child(format!("Read-only · Relate {}", store.version)),
+                SMALL.apply(div()).text_color(t.muted).child(if store.live {
+                    "Live · App-owned · Read-only".to_string()
+                } else {
+                    format!("Read-only · Relate {}", store.version)
+                }),
             );
         }
         root = root.child(top.child(div().flex_1().h_full().child(slot("files"))));
@@ -339,12 +340,17 @@ impl Render for Viewer {
             self.db.notice.clone()
         } else if let Some(d) = data {
             format!(
-                "{} · {} of {} rows · {} nodes in view · {} selected · Safe mode · 30 s timeout · Show first 1,000 rows",
+                "{} · {} of {} rows · {} nodes in view · {} selected · {}",
                 d.lens.name(),
                 d.result.kept_rows,
                 d.result.total_rows,
                 group_thousands(d.graph.nodes.len()),
-                d.inspected.nodes.len() + d.inspected.relationships.len()
+                d.inspected.nodes.len() + d.inspected.relationships.len(),
+                if self.db.store.as_ref().is_some_and(|store| store.live) {
+                    "Live · App-enforced policy · Independent observation"
+                } else {
+                    "Safe mode · 30 s timeout · Show first 1,000 rows"
+                }
             )
         } else {
             "Local browser session · No API keys or uploads".into()

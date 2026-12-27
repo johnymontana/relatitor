@@ -61,6 +61,8 @@ extern "C" {
 struct Store {
     name: String,
     version: String,
+    #[serde(default)]
+    live: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -267,7 +269,15 @@ impl Viewer {
             .viewports
             .restore(tab, &data.model)
             .map(|(v, p)| (Some(v), p))
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                // An added or removed node invalidates exact positions,
+                // but it need not move the camera during a live refresh.
+                if self.db.store.as_ref().is_some_and(|store| store.live) {
+                    (self.db.viewports.get(tab), Vec::new())
+                } else {
+                    Default::default()
+                }
+            });
         let body = data
             .model
             .snapshot_with_layout(Default::default(), positions);
@@ -475,16 +485,29 @@ impl Viewer {
                         }
                     }
                     op => {
-                        let data = Data::new(result);
+                        let mut data = Data::new(result);
+                        db.notice.clear();
                         if op == Operation::Sample {
+                            if db.store.as_ref().is_some_and(|store| store.live)
+                                && let Some(previous) =
+                                    db.inspection.take().or_else(|| db.sample.take())
+                            {
+                                data.model.record_selection(previous.inspected.clone());
+                                data.inspected = data.model.selection().clone();
+                                if data.inspected != previous.inspected {
+                                    db.notice = "Selection no longer in refreshed sample.".into();
+                                }
+                            }
                             db.sample = Some(data);
+                            if db.tab == Tab::Query && db.result.is_some() {
+                                return Ok(active);
+                            }
                         } else {
                             db.viewports.forget(Tab::Query);
                             db.viewports.forget(Tab::Explore);
                             db.result = Some(data);
                             db.tab = Tab::Query;
                         }
-                        db.notice.clear();
                         db.needs_snapshot = !active;
                         if active {
                             self.show();
