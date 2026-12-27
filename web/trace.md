@@ -66,3 +66,25 @@ across 11 pairs of 24 sequential in-memory `RETURN 1 AS n` calls. The
 reported median per-read times include application JSON decoding in the
 worker and exclude setup, round trips and client rendering. Variance depends
 on hardware, engine workload and contention. These figures are informational.
+
+## Timeline in the workbench
+
+Open **Fleet → Timeline** after connecting. The combined list shows recent
+operations by wall clock. Two workers can report the same millisecond and
+their clocks may differ. Only sequence within one registration orders its
+events. Gaps, pauses, an unsupported source or tracing off mean incomplete
+coverage. Select one source for pause, resume and clear. Clear removes that
+source's trace entries. Revoking trace in the host removes trace details
+even when the inspector stays attached. Revoke the connection to discard
+live results and pinned captures too.
+
+Select an event with Enter to inspect permitted fields. An ordinary app
+`execute` does not certify a read, even when no rows changed. To make a
+retrieval eligible, call `await owner.read(statement, paramsJSON)`. This
+uses Relate's read-only execution option. The owner only marks successful
+reads, including inspector reads. With statement consent, attach that
+source, review the full statement, supply the missing parameters and choose
+**Explain read**. The owner classifies without executing. This is a new
+plan against current state. Hidden or possibly truncated text, errors, writes,
+unattached sources and missing Explain capability disable this action.
+Plans from the original operation appear only when recorded in diagnostics.

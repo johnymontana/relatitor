@@ -48,3 +48,27 @@ RETURN c,r,e ORDER BY c.name LIMIT 10
    three owners and removes only this page's generated OPFS directory.
    If the tab closes beforehand, use the browser's OPFS tools to remove only
    that recorded demo directory under `relate/`. Keep other application data.
+
+## Trace the launch decision
+
+Start from a fresh demo. For the panel, load the unpacked extension and open
+Relatitor in this tab's DevTools. Paste its ID in the demo and choose
+**Offer to DevTools**, then **Connect** in the panel. For the embedded
+version use **Enable inspector**. Use one connection at a time.
+
+1. Attach all three sources and run the first example from Query across.
+   Open **Timeline**. In the host choose **Start trace**, then **Run failing
+   read**. The Knowledge error has no query text. Check **Include statement
+   text** and start tracing again to clear that history and opt in.
+2. **Retrieve evidence** returns Friday from the release memo E-17. Select
+   the Knowledge read. Supply `{"key":"C-17"}` and choose **Explain read**.
+   Look for the separate inspector event. The Conversation write creates
+   the USED edge to E-17. Selecting it runs nothing. Confirm the citation
+   with the second example after comparing captures.
+3. Select Memory in Timeline and **Pin last read**. Stage and roll back.
+   **Capture again**, map Claim.key and Evidence.key, then compare. Expect
+   no changes. Return, stage and commit. Capture again and compare. Expect
+   Launch.day to change from Thursday to Friday. Check the capture times
+   and observed sequence numbers. A stale baseline can show a direct
+   property change but cannot prove global additions or removals.
+4. **Revoke trace**, **Revoke access**, then **Remove demo data**.
