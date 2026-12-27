@@ -33,6 +33,7 @@
       <button id="contents-tab" aria-pressed="false">Contents</button>
       <button id="across-tab" aria-pressed="false">Query across</button>
       <span>Read-only · This browser</span>
+      <button id="timeline-tab" aria-pressed="false" hidden>Timeline</button>
       <button id="schema-tab" aria-pressed="false">Schema</button>
       <button id="back">Back to workspace</button>
     </header>
@@ -68,6 +69,20 @@
       <div id="contents-fields"></div>
       <div class="tools" id="contents-pairs" aria-label="Comparison pairs" role="group"></div>
       <section id="contents-evidence" aria-label="Pair details"></section>
+    </section>
+    <section id="timeline" hidden aria-label="Timeline">
+      <div class="tools">
+        <select id="timeline-source" aria-label="Timeline source"></select>
+        <button id="trace-pause">Pause</button><button id="trace-clear">Clear trace</button>
+      </div>
+      <p id="trace-coverage"></p>
+      <div class="tools">
+        <button id="pin-read">Pin last read</button><button id="capture-after">Capture again</button>
+      </div>
+      <pre id="pin-info"></pre>
+      <p id="trace-message" role="status"></p>
+      <section id="trace-detail" aria-label="Event details" tabindex="-1"></section>
+      <div id="trace-events" aria-label="Recent events" role="group"></div>
     </section>
     <section id="across" hidden aria-label="Query across">
       <div id="targets" aria-label="Reviewed databases"></div>

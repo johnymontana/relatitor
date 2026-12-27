@@ -293,3 +293,7 @@ Differences describe graph elements in returned rows. Include both endpoints
 for each relationship. Different query text, parameters or columns make
 results incompatible. Partial, stale and failed captures cannot establish
 deletion. Missing keys remain unresolved. Duplicate matches stay ambiguous.
+
+## Live inspection
+
+Try the [three-worker launch review](playground.md), the [owner SDK](sdk.md) and the [embedded inspector](embed.md).

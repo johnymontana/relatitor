@@ -23,14 +23,15 @@ export class Catalog {
 
   // Each statement uses the same guarded runWire as Query and yields to
   // the pool. A failed schema procedure does not discard any other facts.
-  async refresh() {
+  async refresh(options) {
     this.#check();
     const request = this.#refresh = Symbol();
     for (const [field, statement] of JSON.parse(this.#reader.summary())) {
       let rows, failure;
       try {
-        rows = await this.#session.runWire(statement);
+        rows = await this.#session.runWire(statement,"{}",options);
       } catch (error) {
+        if (error.code === "busy" || (options?.current && !options.current())) throw error;
         failure = error.message || String(error);
       }
       this.#check();

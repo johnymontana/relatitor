@@ -23,13 +23,22 @@ export interface Owner {
 export function createOwner(options:OwnerOptions):Promise<Owner>;
 
 export interface RegistrationOptions {
+  trace?:boolean;
   name:string;
   kind:Kind;
   port:MessagePort;
   explain?:boolean;
+  changes?:boolean;
 }
 export interface Registration {
   readonly source:Source;
+  readonly trace?:{
+    start(options?:{text?:boolean; diagnostics?:boolean}):void;
+    pause():void;
+    resume():void;
+    clear():void;
+    revoke():void;
+  };
   revoke():void;
 }
 export interface Registry {

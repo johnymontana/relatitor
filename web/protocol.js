@@ -51,12 +51,13 @@ function roster(list) {
 }
 function trace(e) {
   shape(e,["sequence","at","durationMs","rows","dropped","origin","transaction","operation","status","consent"],
-    ["statement","diagnostic","stats"]);
-  check(positive(e.sequence) && [e.at,e.durationMs,e.rows,e.dropped].every(uint));
+    ["statement","diagnostic","stats","readOnly"]);
+  check(positive(e.sequence) && e.at<=8640000000000000 && [e.at,e.durationMs,e.rows,e.dropped].every(uint));
   check(["app","inspector"].includes(e.origin) && ["none","open","failed"].includes(e.transaction));
-  check(["read","explain","execute","script","begin","commit","rollback","reset","start","pause","clear","revoke"].includes(e.operation));
+  check(["read","explain","execute","script","begin","commit","rollback","reset","start","pause","clear","resume","revoke"].includes(e.operation));
   check(["ok","failed","busy","timeout","denied","limit"].includes(e.status));
   check(["off","metadata","text","diagnostics"].includes(e.consent));
+  if ("readOnly" in e) check(e.readOnly===true && ["read","execute"].includes(e.operation));
   if ("statement" in e) check(["text","diagnostics"].includes(e.consent) && str(e.statement,4096));
   if ("diagnostic" in e) check(e.consent==="diagnostics" && str(e.diagnostic,4096));
   if ("stats" in e) {
@@ -219,7 +220,7 @@ export function serve(port,grant,owner) {
   }
   function publish(type,s,event) {
     if (!sources || !sources.some(x=>same(x,s) && x.capabilities.includes(type))) return false;
-    if (deliveries.size>=64 && !["clear","pause","revoke","start"].includes(event.operation)) return false;
+    if (deliveries.size>=64 && !["clear","pause","resume","revoke","start"].includes(event.operation)) return false;
     if (deliveries.size>=72) { close(); return false; }
     try {
       send(type,{...ref(s),event,delivery:++delivery});

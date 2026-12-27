@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Launch review · Agent memory playground</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="./style.css">
+<main>
+<header><span>RELATITOR &nbsp; / &nbsp; LOCAL PLAYGROUND</span><h1>When do we launch?</h1>
+<p>Memory says Thursday. The release memo says Friday. Follow claim C-17 across three application workers.</p></header>
+<div class="stores">
+  <section><h2>Memory</h2><p id="memory">2 nodes · In memory</p>
+    <div><button id="stage">Stage Friday</button><button id="commit">Commit</button><button id="rollback">Roll back</button></div></section>
+  <section><h2>Knowledge</h2><p>2 nodes · OPFS writer</p>
+    <button id="retrieve">Retrieve evidence</button></section>
+  <section><h2>Conversation</h2><p id="conversation">4 nodes · In memory</p>
+    <button id="disconnect">Disconnect conversation</button></section>
+</div>
+<div class="tools">
+  <button id="enable">Enable inspector</button><button id="close">Revoke access</button>
+  <button id="reset">Reset demo</button><button id="cleanup">Remove demo data</button>
+</div>
+<div class="tools">
+  <label>Unpacked extension ID <input id="extension-id" maxlength="32"></label>
+  <button id="pair">Offer to DevTools</button>
+</div>
+<div class="tools">
+  <label><input type="checkbox" id="text"> Include statement text</label>
+  <label><input type="checkbox" id="diagnostics"> Include diagnostics and possible literals</label>
+  <button id="trace">Start trace</button><button id="untrace">Revoke trace</button>
+  <button id="failure">Run failing read</button>
+</div>
+<output id="state" aria-live="polite">Starting three local workers…</output>
+<details><summary>Example reads and expected answers</summary>
+  <p>In Fleet, attach the three registrations, select open databases and choose Query across.</p>
+  <pre id="query">MATCH (c:Claim {key:$key})-[r:CITES]->(e:Evidence) RETURN c,r,e ORDER BY c.name LIMIT 10</pre>
+  <pre id="params">{"key":"C-17"}</pre>
+  <p>Expect one Memory row, one Knowledge row and two Conversation rows. Map Claim.key and Evidence.key in Compare graphs.</p>
+  <pre>MATCH (r:Retrieval)-[:USED]->(e:Evidence) RETURN r.name, e.key ORDER BY r.name LIMIT 10</pre>
+  <p>Conversation starts with one retrieval of E-17. Retrieve evidence to record another.</p>
+</details>
+<div id="inspector"></div>
+</main>
+<script type="module" src="./app.js"></script>
+</html>

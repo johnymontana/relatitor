@@ -36,7 +36,7 @@ function description(target) {
   if (target.live && target.status === "locked") return target.label+" · App busy. Finish the transaction and retry.";
   const count = target.status !== "done" ? target.message :
     target.shown + " of " + target.total + " rows" + (target.truncated ? " · truncated" : "");
-  return target.label + " · " + count + " · " + target.elapsedMs + " ms";
+  return target.label + (target.stale ? " · Stale" : "") + " · " + count + " · " + target.elapsedMs + " ms";
 }
 
 // Only materialized rows in expanded groups are eligible. Omit the query,
@@ -140,6 +140,18 @@ export class QueryEditor {
 
   // File-only observations can survive close. App data is borrowed and
   // must be removed even from hidden tabs, dialogs and completed runs.
+  invalidate(source) {
+    let redraw = false;
+    for (const observation of this.#history) {
+      const target = observation.targets.find(t => t.source.id === source.id);
+      if (!target || target.stale) continue;
+      target.stale = true;
+      if (observation === this.current()) redraw = true;
+    }
+    if (redraw) this.draw();
+    this.difference.review();
+  }
+
   revoke(source) {
     const matches = t => t.source.id === source.id && t.source.generation === source.generation;
     this.#inspect = null;
@@ -191,7 +203,11 @@ export class QueryEditor {
     this.#inspect = null;
     this.#busy = true;
     this.#revoked.clear();
-    const live = new Set(targets.filter(t => this.fleet.resolve(t.source)?.input.kind === "live").map(t => t.source.id));
+    const live = new Map();
+    for (const {source} of targets) {
+      const input = this.fleet.resolve(source)?.input;
+      if (input?.kind === "live") live.set(source.id,input.sequence);
+    }
     this.review(this.fleet.targets());
     this.message("Validating read…");
     try {
@@ -211,7 +227,12 @@ export class QueryEditor {
       report.targets = report.targets.filter(t => !this.#revoked.has(t.source.id));
       if (!report.targets.length) return;
       if (count !== report.targets.length) report.partial = true;
-      for (const target of report.targets) target.live = live.has(target.source.id);
+      for (const target of report.targets) {
+        target.live = live.has(target.source.id);
+        if (!target.live) continue;
+        target.sequence = live.get(target.source.id);
+        target.stale = target.sequence !== this.fleet.resolve(target.source)?.input.sequence;
+      }
       const at = new Date().toISOString();
       const result = {...report, statement:run.statement, parameters:run.parameters, at};
       // Keep the previous successful observation even after repeated failures.
@@ -219,6 +240,7 @@ export class QueryEditor {
       this.#history = [...new Set([result, this.#history[0], good].filter(Boolean))];
       this.message(report.targets.map(description).join(" | "));
       this.showHistory();
+      return result;
     } catch (error) {
       this.message(error.message || String(error));
     } finally {
@@ -261,7 +283,7 @@ export class QueryEditor {
         answers.append(container);
         if (target.shown) body = this.table(container, result.columns).createTBody();
       }
-      if (!target.shown || (!grouped && target.truncated)) {
+      if (!target.shown || (!grouped && (target.stale || target.truncated))) {
         const status = text("div", description(target));
         if (target.status !== "done") {
           const retry = group.retry = document.createElement("input");

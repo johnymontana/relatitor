@@ -1,6 +1,8 @@
+import { createChanges } from "./sdk-changes.js";
 // Development-only, no engine or renderer imports. The app initializes the
 // pinned binding and supplies Rust's wire adapters in its dedicated worker.
 import { ticket, serve } from "./protocol.js";
+import { traceAuthority, workerTrace } from "./sdk-trace.js";
 
 const encoder = new TextEncoder();
 const fail = code => Object.assign(Error("Inspection " + code), {code});
@@ -25,11 +27,17 @@ function ownerBridge(inspect, kind) {
   const emit = (type,event) => {
     if (active) port.postMessage({type,event,grant:active});
   };
+  let revision = 0;
+  const trace = workerTrace(event => port.postMessage({type:"trace",event,grant:active,revision}));
   const observers = [];
+  let changes;
+  observers.push({observe:record => changes?.observe(record)});
 
   function deactivate() {
     active = null;
+    trace.detach();
     queue.clear();
+    changes = null;
     clearTimeout(timer);
     timer = null;
   }
@@ -67,10 +75,16 @@ function ownerBridge(inspect, kind) {
       if (data.kind !== kind) return close();
       deactivate();
       active = data.grant;
+      if (data.changes) changes = createChanges(event => emit("change",event));
       return;
     }
     if (data.grant !== active) return;
     if (data.type === "detach") return deactivate();
+    if (data.type === "trace-control") {
+      revision = data.revision;
+      return trace.configure(data.action,data.consent);
+    }
+    if (data.type === "trace-ack") return trace.ack(data.id,data.accepted);
     if (data.type === "cancel") return void queue.delete(data.id);
     if (data.type !== "inspect" || queue.size >= 8 || !Number.isSafeInteger(data.expires)) return close();
     queue.set(data.id,data);
@@ -79,7 +93,9 @@ function ownerBridge(inspect, kind) {
   return {
     remote, close,
     observe(record) {
-      if (active) for (const observer of observers) {
+      if (!active) return;
+      trace.observe(record);
+      for (const observer of observers) {
         // Instrumentation must never change the app's result or exception.
         try { observer.observe(record); } catch {}
       }
@@ -209,8 +225,23 @@ export async function createOwner({
 // This port is private to the trusted app and its own worker. The external
 // port is separately authenticated and validated by protocol.js.
 function registration(port, source, unregister) {
+  let revision = 0;
+  const trace = source.capabilities.includes("trace") ? traceAuthority((action,consent) => {
+    port.postMessage({type:"trace-control",grant:grant.connection,action,consent,revision:++revision});
+  }) : null;
+
   const pending = new Map();
   let serial = 0, grant, connection;
+  let retry;
+
+  // Keep only the latest invalidation while the port's delivery window
+  // is full. A sequence gap is surfaced explicitly by the viewer.
+  function publish(event) {
+    clearTimeout(retry);
+    if (connection && !connection.change(source,event)) {
+      retry = setTimeout(() => publish(event),100);
+    }
+  }
 
   function read(request,signal) {
     if (!grant || signal.aborted) throw fail("cancelled");
@@ -240,25 +271,32 @@ function registration(port, source, unregister) {
   port.onmessage = ({data}) => {
     if (data?.type === "closed") return unregister();
     if (!grant || data?.grant !== grant.connection) return;
+    if (data.type === "trace") {
+      const accepted = data.revision === revision && connection.trace(source,data.event);
+      if (grant) port.postMessage({type:"trace-ack",grant:grant.connection,id:data.event.sequence,accepted});
+      return;
+    }
     if (data.type === "change") {
-      connection.change(source,data.event);
+      if (source.capabilities.includes("change")) publish(data.event);
       return;
     }
     pending.get(data.id)?.(data.code,data.wire);
   };
 
   function detach() {
+    trace?.reset();
     if (!grant) return;
     for (const finish of pending.values()) finish("closed");
     port.postMessage({type:"detach",grant:grant.connection});
+    clearTimeout(retry);
     grant = connection = null;
   }
   return {
-    source, read, detach,
+    source, read, detach, trace,
     activate(next,server) {
       grant = next;
       connection = server;
-      port.postMessage({type:"activate",grant:grant.connection,kind:source.kind});
+      port.postMessage({type:"activate",grant:grant.connection,kind:source.kind,changes:source.capabilities.includes("change")});
     },
     dispose() {
       detach();
@@ -283,20 +321,22 @@ export function createRegistry() {
     entry.dispose();
   }
 
-  function register({name,kind,port,explain=true}) {
+  function register({name,kind,port,explain=true,changes=false,trace=false}) {
     if (disposed) throw fail("closed");
     if (entries.size >= 8) throw fail("limit");
     if (!validKind(kind) || !within(name,256) || !name.trim() ||
         !(port instanceof MessagePort) || claimed.has(port)) throw fail("unsupported");
     const capabilities = ["read","safe"];
+    if (changes === true) capabilities.push("change");
     if (explain) capabilities.push("explain");
+    if (trace === true) capabilities.push("trace");
     const source = Object.freeze({id:crypto.randomUUID(),generation:++generation,
       name,kind,capabilities:Object.freeze(capabilities)});
     claimed.add(port);
     const revoke = () => unregister(source);
     const entry = registration(port,source,revoke);
     entries.set(source.id,entry);
-    return Object.freeze({source,revoke});
+    return Object.freeze({source,revoke,trace:entry.trace?.host});
   }
 
   function enable(options) {
@@ -308,10 +348,14 @@ export function createRegistry() {
     const {port1,port2} = new MessageChannel();
     const server = serve(port1,grant,{
       sources() {
-        for (const entry of roster) entry.activate(grant,server);
+        for (const entry of roster) {
+          entry.activate(grant,server);
+          entry.trace?.activate();
+        }
         return roster.map(entry => entry.source);
       },
       read:(source,request,signal) => entries.get(source.id).read(request,signal),
+      control:(source,action) => entries.get(source.id).trace.control(action),
       onClose() {
         if (current !== server) return;
         for (const entry of roster) entry.detach();
@@ -319,6 +363,7 @@ export function createRegistry() {
       },
     });
     current = server;
+    for (const entry of roster) entry.trace?.enable();
     return Object.freeze({ticket:grant,port:port2,revoke:server.close});
   }
 

@@ -72,8 +72,11 @@ export class Difference {
   }
 
   freeze(i) {
-    const {statement,parameters,at,columns,targets} = this.editor.current();
-    const target = targets[this.cards[i].select.selectedIndex];
+    const result = this.editor.current();
+    this.capture(i,result,result.targets[this.cards[i].select.selectedIndex]);
+  }
+
+  capture(i,{statement,parameters,at,columns},target) {
     const {source,label,status,truncated,shown,total,rows,message} = target;
     const complete = status === "done" && !truncated && shown === total;
     const wire = stringifyWire({statement,parameters,columns,side:{
@@ -83,12 +86,13 @@ export class Difference {
       this.status.textContent = "Over 8 MiB. Narrow the read. The current capture is unchanged.";
       return;
     }
-    this.set(i,Object.freeze({wire,source,label,at,shown,total,status,complete,statement,parameters,columns,message}));
+    this.set(i,Object.freeze({wire,source,label,at,shown,total,status,complete,statement,parameters,columns,message,sequence:target.sequence}));
+    return true;
   }
 
   stale(capture) {
     const entry = this.editor.fleet.resolve(capture.source);
-    return !entry || !!entry.changed;
+    return !entry || !!entry.changed || (capture.sequence != null && capture.sequence !== entry.input.sequence);
   }
 
   revoke(matches) {
@@ -119,6 +123,7 @@ export class Difference {
       const details = text("details");
       details.append(text("summary","Capture details"),
         text("pre",["Source "+c.source.id+" · generation "+c.source.generation,
+          c.sequence == null ? "" : "Observed sequence "+c.sequence,
           statement,parameters,"Columns · "+columns.join(", "),message].filter(Boolean).join("\n")));
       summary.append(text("strong",c.label+" · "+c.at),
         text("p",c.shown+" of "+c.total+" rows · "+(c.complete ? "Complete result" :

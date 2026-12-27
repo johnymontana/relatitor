@@ -100,3 +100,12 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2p
 #live-review label { display:block; flex-basis:100%; overflow-wrap:anywhere }
 #live-review small { color:var(--muted); margin-left:10px }
 #preview pre { white-space:pre-wrap; overflow-wrap:anywhere }
+
+#timeline { overflow:auto; padding:14px 20px }
+#timeline pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:10rem; overflow:auto }
+#timeline textarea { display:block; background:var(--raised); color:var(--text); border:1px solid var(--line-strong) }
+#timeline-source { max-width:100% }
+#trace-events { display:grid; gap:4px; margin-top:12px }
+#trace-events button { white-space:normal; overflow-wrap:anywhere; text-align:left; height:auto }
+#trace-events [aria-pressed=true] { color:var(--on-strong); background:var(--accent-strong) }
+#trace-detail:focus-visible { outline:2px solid var(--accent) }

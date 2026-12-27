@@ -8,9 +8,9 @@ export type Change = {sequence:number; kind:'commit'|'reset'|'unknown'; bookmark
 export type Trace = {
   sequence:number; at:number; durationMs:number; rows:number; dropped:number;
   origin:'app'|'inspector'; transaction:'none'|'open'|'failed';
-  operation:'read'|'explain'|'execute'|'script'|'begin'|'commit'|'rollback'|'reset'|'start'|'pause'|'clear'|'revoke';
+  operation:'read'|'explain'|'execute'|'script'|'begin'|'commit'|'rollback'|'reset'|'start'|'pause'|'clear'|'resume'|'revoke';
   status:'ok'|'failed'|'busy'|'timeout'|'denied'|'limit'; consent:'off'|'metadata'|'text'|'diagnostics';
-  statement?:string; diagnostic?:string;
+  readOnly?:true; statement?:string; diagnostic?:string;
   stats?:Partial<Record<'nodesCreated'|'nodesDeleted'|'relationshipsCreated'|'relationshipsDeleted'|'propertiesSet',number>>;
 };
 export type Control = 'pause'|'resume'|'clear';

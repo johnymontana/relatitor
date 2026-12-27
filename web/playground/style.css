@@ -1,0 +1,20 @@
+:root { color-scheme:light dark; --ground:Canvas; --text:CanvasText; --accent:LinkText; --line:color-mix(in srgb,CanvasText 24%,transparent); --raised:color-mix(in srgb,CanvasText 4%,Canvas) }
+body { margin:0; background:var(--ground); color:var(--text); font:16px/1.45 system-ui,sans-serif }
+main { max-width:1480px; margin:auto; padding:clamp(12px,3vw,42px) }
+header span { font-weight:700; font-size:.75rem; letter-spacing:.15em; color:var(--accent) }
+h1 { font-size:clamp(1.8rem,4vw,3rem); letter-spacing:-.04em; margin:.25em 0 0 }
+h2 { font-size:1.2rem; margin:0 }
+p { margin:6px 0 18px }
+.stores { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr)); gap:14px }
+section { padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--raised) }
+.tools,section div { display:flex; gap:8px; flex-wrap:wrap }
+.tools { margin:20px 0 12px }
+button,input { background:var(--ground); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 12px; font:inherit }
+button:enabled,summary { cursor:pointer }
+button:disabled { opacity:.5 }
+button:enabled:hover,button:focus-visible { border-color:var(--accent) }
+#enable { background:var(--accent); color:var(--ground); font-weight:600 }
+output { display:block; min-height:1.5em }
+details { margin-top:12px }
+pre { white-space:pre-wrap; overflow-wrap:anywhere }
+#inspector:not(:empty) { height:85vh; min-height:520px; margin-top:16px; border:1px solid var(--line) }
