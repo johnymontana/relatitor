@@ -358,3 +358,18 @@ init().catch(error => {
   mounted.reject(error);
   element("loading").textContent = "Unable to start Relatitor. " + error.message;
 });
+
+// A top-level viewer has no global listener. A mounted viewer only accepts
+// one port, from its same-origin parent, after its model has initialized.
+if (embedded && window.parent !== window) {
+  const tell = state => parent.postMessage(state,location.origin);
+  ready.then(async () => {
+    const { receivePort } = await import("./protocol.js");
+    const cancel = receivePort(parent,location.origin,connection => {
+      acceptLive(connection).then(() => tell("relatitor-attached-v1"),
+        () => tell("relatitor-unavailable-v1"));
+    });
+    addEventListener("pagehide",cancel,{once:true});
+    tell("relatitor-awaiting-v1");
+  }).catch(() => tell("relatitor-unavailable-v1"));
+}
