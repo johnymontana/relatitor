@@ -240,6 +240,7 @@ export class QueryEditor {
       this.#history = [...new Set([result, this.#history[0], good].filter(Boolean))];
       this.message(report.targets.map(description).join(" | "));
       this.showHistory();
+      return result;
     } catch (error) {
       this.message(error.message || String(error));
     } finally {

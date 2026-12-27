@@ -44,6 +44,7 @@ async function act({op,name,kind,store}) {
       return;
     case "commit": return owner.commit();
     case "rollback": return owner.rollback();
+    case "failure": return !!JSON.parse(await owner.execute("RETURN +","{}")).error;
     case "retrieve":
       return (await run("MATCH (c:Claim {key:$key})-[:CITES]->(e:Evidence) RETURN e.key AS evidence, c.day AS day LIMIT 1",
         {key:"C-17"}))[0];

@@ -17,6 +17,16 @@
   <button id="enable">Enable inspector</button><button id="close">Revoke access</button>
   <button id="reset">Reset demo</button><button id="cleanup">Remove demo data</button>
 </div>
+<div class="tools">
+  <label>Unpacked extension ID <input id="extension-id" maxlength="32"></label>
+  <button id="pair">Offer to DevTools</button>
+</div>
+<div class="tools">
+  <label><input type="checkbox" id="text"> Include statement text</label>
+  <label><input type="checkbox" id="diagnostics"> Include diagnostics and possible literals</label>
+  <button id="trace">Start trace</button><button id="untrace">Revoke trace</button>
+  <button id="failure">Run failing read</button>
+</div>
 <output id="state" aria-live="polite">Starting three local workers…</output>
 <details><summary>Example reads and expected answers</summary>
   <p>In Fleet, attach the three registrations, select open databases and choose Query across.</p>
